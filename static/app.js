@@ -261,13 +261,33 @@
     }
   }
   $("rFiles").addEventListener("click", function (e) {
+    if (!recvData || !sel || closest(e.target, ".fbtn") || closest(e.target, ".pvbtn")) return;
+    var row = closest(e.target, "li.pick"); if (!row) return;
+    var id = +row.getAttribute("data-row"), f = null;
+    recvData.files.forEach(function (x) { if (x.id === id) f = x; });
+    if (!f || !selectable(f)) return;
+    if (sel[id]) delete sel[id]; else sel[id] = true;
+    renderReceive();
+  });
+  $("rSelAll").onclick = function () {
+    var avail = recvData.files.filter(selectable), allOn = avail.every(function (f) { return sel[f.id]; });
+    sel = {}; if (!allOn) avail.forEach(function (f) { sel[f.id] = true; });
+    renderReceive();
+  };
+  $("rAll").addEventListener("click", function (e) { if (this.classList.contains("off")) { e.preventDefault(); toast("받을 파일을 하나 이상 고르세요"); } });
+  $("rFiles").addEventListener("click", function (e) {
     var b = closest(e.target, ".pvbtn"); if (!b || !recvData) return;
     var id = +b.getAttribute("data-id");
     recvData.files.forEach(function (f) { if (f.id === id) openPreview(f); });
   });
+  // 여러 파일이면 골라서 받기: 선택 상태는 2초 갱신에도 유지
+  var sel = null;
+  function selectable(f) { return f.left !== 0; }
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
     if (d.kind === "text") return renderText(d);
+    var multi = d.files.length > 1;
+    if (multi && !sel) { sel = {}; d.files.forEach(function (f) { if (selectable(f)) sel[f.id] = true; }); }
     $("rTitle").textContent = (d.sender ? d.sender + "님이 보낸 " : "") + "파일 " + d.files.length + "개";
     $("rSub").textContent = size(d.total) + ", " + until(d.expires) + " 받을 수 있어요." +
       (d.max_downloads === 1 ? " 한 번 받으면 사라져요." : d.max_downloads ? " 파일마다 " + d.max_downloads + "번까지 받을 수 있어요." : "");
@@ -282,14 +302,30 @@
       var act = gone ? '<span class="fstate">다 받음</span>'
         : '<a class="fbtn" href="/d/' + RECV_TID + "/" + f.id + '" download>받기</a>';
       var nm = canPv ? '<button class="pvbtn" data-id="' + f.id + '">' + esc(f.name) + "</button>" : esc(f.name);
-      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + nm +
-        '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
+      if (gone && sel) delete sel[f.id];
+      var on = multi && sel[f.id];
+      var ck = multi ? '<button class="ck' + (on ? " on" : "") + '" role="checkbox" aria-checked="' + (on ? "true" : "false") +
+        '" aria-label="' + esc(f.name) + ' 고르기" data-ck="' + f.id + '"' + (gone ? " disabled" : "") + "></button>" : "";
+      return '<li class="' + (multi ? "pick" : "") + (on ? " on" : "") + '" data-row="' + f.id + '">' + ck + '<span class="ext">' + esc(ext(f.name)) +
+        '</span><div class="fmeta"><div class="fname">' + nm + '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
     }).join("");
-    var all = $("rAll");
+    var all = $("rAll"), pre = ready ? "" : "올라오는 대로 ";
     show(all, left0 < d.files.length);
-    var pre = ready ? "" : "올라오는 대로 ";
-    if (d.files.length > 1) { all.href = "/d/" + RECV_TID + "/all.zip"; all.textContent = pre + "모두 받기 (ZIP, " + size(d.total) + ")"; }
-    else if (d.files.length) { all.href = "/d/" + RECV_TID + "/" + d.files[0].id; all.textContent = pre + "받기 (" + size(d.total) + ")"; }
+    show($("rSel"), multi && left0 < d.files.length);
+    all.classList.remove("off");
+    if (multi) {
+      var avail = d.files.filter(selectable), picked = avail.filter(function (f) { return sel[f.id]; }), bytes = 0;
+      picked.forEach(function (f) { bytes += f.size; });
+      $("rSelCount").textContent = avail.length + "개 중 " + picked.length + "개, " + size(bytes);
+      $("rSelAll").textContent = picked.length === avail.length ? "전체 해제" : "전체 선택";
+      if (!picked.length) { all.href = "#"; all.textContent = "받을 파일을 고르세요"; all.classList.add("off"); }
+      else if (picked.length === 1) { all.href = "/d/" + RECV_TID + "/" + picked[0].id; all.textContent = pre + "고른 1개 받기 (" + size(bytes) + ")"; }
+      else if (picked.length === avail.length) { all.href = "/d/" + RECV_TID + "/all.zip"; all.textContent = pre + "모두 받기 (ZIP, " + size(bytes) + ")"; }
+      else {
+        all.href = "/d/" + RECV_TID + "/all.zip?ids=" + picked.map(function (f) { return f.id; }).join(",");
+        all.textContent = pre + "고른 " + picked.length + "개 받기 (ZIP, " + size(bytes) + ")";
+      }
+    } else if (d.files.length) { all.href = "/d/" + RECV_TID + "/" + d.files[0].id; all.textContent = pre + "받기 (" + size(d.total) + ")"; }
     all.setAttribute("download", "");
     if (!p2pActive && !$("rNote").classList.contains("ok")) {
       note($("rNote"), ready ? "" : "보내는 사람이 아직 올리는 중이에요. 지금 받기를 누르면 올라오는 속도에 맞춰 같이 받아요.", "");

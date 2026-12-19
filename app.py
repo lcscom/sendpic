@@ -716,13 +716,21 @@ def _dl_headers(name, size):
 
 
 @app.get("/d/{tid}/all.zip")
-async def dl_zip(tid: str, req: Request):
+async def dl_zip(tid: str, req: Request, ids: str = ""):
+    """전체 또는 고른 파일만 ZIP으로 (ids=1,2,3)"""
     t = live_transfer(tid)
     if t["kind"] != "files":
         raise HTTPException(404)
     rows = q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))
-    if t["max_dl"] and all(f["downloads"] >= t["max_dl"] for f in rows):
-        raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
+    if ids:
+        want = {int(x) for x in ids.split(",") if x.strip().isdigit()}
+        rows = [f for f in rows if f["id"] in want]
+        if not rows:
+            raise HTTPException(404, "고른 파일이 없습니다.")
+    if t["max_dl"]:   # 횟수를 다 쓴 파일은 ZIP에서도 빼서 제한 우회 방지
+        rows = [f for f in rows if f["downloads"] < t["max_dl"]]
+        if not rows:
+            raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
     seen, items = set(), []
     for f in rows:
         base = f["path"] or f["name"]        # 폴더 보내기면 폴더 구조 그대로
@@ -733,8 +741,9 @@ async def dl_zip(tid: str, req: Request):
             i += 1
         seen.add(name)
         items.append((name, f["id"]))
-    if first_request(req):
-        q("UPDATE files SET downloads=downloads+1 WHERE tid=?", (tid,))
+    if first_request(req):   # 고른 파일만 횟수 차감
+        q(f"UPDATE files SET downloads=downloads+1 WHERE id IN ({','.join('?' * len(rows))})",
+          tuple(f["id"] for f in rows))
     return StreamingResponse(_zip_iter(items), media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="sendpic-{time.strftime("%Y%m%d")}.zip"',
         "Cache-Control": "no-store", "X-Accel-Buffering": "no"})

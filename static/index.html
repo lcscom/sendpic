@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#F1F3EF" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#EEF1FA" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1024" media="(prefers-color-scheme: dark)">
 <meta name="format-detection" content="telephone=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="SendPic">
@@ -17,140 +17,159 @@
 <link rel="stylesheet" href="/static/app.css?v=__V__">
 </head>
 <body>
+<div class="aurora" aria-hidden="true"><i class="o1"></i><i class="o2"></i><i class="o3"></i></div>
 <div class="app">
   <header class="top">
     <a class="brand" href="/" aria-label="SendPic 처음으로">
-      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M9 16.5 22 10l-4.2 13-3-5.3z"/></svg>
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="mk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5B7CFF"/><stop offset="1" stop-color="#8E5BFF"/></linearGradient></defs><rect width="32" height="32" rx="10" fill="url(#mk)"/><path d="M9 16.5 22 10l-4.2 13-3-5.3z" fill="#fff"/></svg>
       <span>SendPic</span>
     </a>
     <div class="account" id="account"></div>
   </header>
 
   <!-- 홈 -->
-  <main id="home" class="view">
-    <nav class="tabs" role="tablist">
-      <button role="tab" class="tab" data-tab="send" aria-selected="true">보내기</button>
-      <button role="tab" class="tab" data-tab="recv" aria-selected="false">받기</button>
-      <button role="tab" class="tab hide" data-tab="mine" aria-selected="false" id="tabMine">내 전송</button>
-    </nav>
+  <main id="home" class="view home">
+    <div class="col-main">
+      <nav class="tabs glass" role="tablist">
+        <button role="tab" class="tab" data-tab="send" aria-selected="true">보내기</button>
+        <button role="tab" class="tab" data-tab="recv" aria-selected="false">받기</button>
+        <button role="tab" class="tab hide" data-tab="mine" aria-selected="false" id="tabMine">내 전송</button>
+      </nav>
 
-    <section class="pane" data-pane="send">
-      <div id="sendLogin" class="hide">
-        <h1 class="title">보내려면 카카오 로그인이 필요해요</h1>
-        <p class="lead">받는 사람은 로그인 없이 번호 6자리만 입력하면 돼요.</p>
-        <a class="btn kakao" href="/auth/kakao/login">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c-5 0-9 3.1-9 7 0 2.5 1.7 4.7 4.2 6l-1 3.7c-.1.3.3.6.6.4l4.4-2.9h.8c5 0 9-3.1 9-7s-4-7.2-9-7.2z"/></svg>
-          카카오 로그인
-        </a>
-      </div>
-
-      <div id="sendReady" class="hide">
-        <label class="picker" id="picker">
-          <input type="file" id="fileInput" multiple>
-          <span class="plus" aria-hidden="true"></span>
-          <span class="picker-t">보낼 파일 고르기</span>
-          <span class="picker-s">고르는 즉시 번호가 나와요. 여러 개도 돼요.</span>
-        </label>
-        <div class="alt">
-          <button class="alt-b hide" id="folderBtn">폴더 보내기</button>
-          <button class="alt-b" id="textBtn">텍스트·링크 보내기</button>
-          <input type="file" id="folderInput" webkitdirectory multiple class="hide">
+      <section class="pane" data-pane="send">
+        <div id="sendLogin" class="hide panel glass">
+          <h1 class="title">보내려면 카카오 로그인이 필요해요</h1>
+          <p class="lead">받는 사람은 로그인 없이 번호 6자리만 넣으면 돼요.</p>
+          <a class="btn kakao" href="/auth/kakao/login">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c-5 0-9 3.1-9 7 0 2.5 1.7 4.7 4.2 6l-1 3.7c-.1.3.3.6.6.4l4.4-2.9h.8c5 0 9-3.1 9-7s-4-7.2-9-7.2z"/></svg>
+            카카오 로그인
+          </a>
         </div>
 
-        <div class="opt">
-          <span class="opt-l">보관</span>
-          <div class="seg" data-name="ttl">
-            <button data-v="3600">1시간</button><button data-v="86400">하루</button><button data-v="604800" class="on">7일</button>
+        <div id="sendReady" class="hide">
+          <label class="picker glass" id="picker">
+            <input type="file" id="fileInput" multiple>
+            <span class="plus" aria-hidden="true"></span>
+            <span class="picker-t">보낼 파일 고르기</span>
+            <span class="picker-s">고르는 즉시 번호가 나와요. 여러 개도 돼요.</span>
+          </label>
+          <div class="alt">
+            <button class="chip hide" id="folderBtn">폴더 보내기</button>
+            <button class="chip" id="textBtn">텍스트·링크 보내기</button>
+            <input type="file" id="folderInput" webkitdirectory multiple class="hide">
+          </div>
+
+          <div class="panel glass opts">
+            <div class="opt">
+              <span class="opt-l">보관</span>
+              <div class="seg" data-name="ttl">
+                <button data-v="3600">1시간</button><button data-v="86400">하루</button><button data-v="604800" class="on">7일</button>
+              </div>
+            </div>
+            <div class="opt">
+              <span class="opt-l">받기 횟수</span>
+              <div class="seg" data-name="dl">
+                <button data-v="0" class="on">제한 없음</button><button data-v="1">1번</button><button data-v="5">5번</button>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="opt">
-          <span class="opt-l">받기 횟수</span>
-          <div class="seg" data-name="dl">
-            <button data-v="0" class="on">제한 없음</button><button data-v="1">1번</button><button data-v="5">5번</button>
-          </div>
-        </div>
-      </div>
+      </section>
 
-      <div class="near">
+      <section class="pane hide" data-pane="recv">
+        <div class="panel glass">
+          <h1 class="title">받을 번호 6자리</h1>
+          <p class="lead">보내는 사람 화면의 번호예요. <span id="pinTtlTxt"></span>초마다 바뀌니 지금 보이는 번호를 넣으세요.</p>
+          <form id="pinForm" class="pin-entry" autocomplete="off">
+            <div class="cells" id="cells" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <input id="pinInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="받을 번호 6자리">
+          </form>
+          <button class="btn primary" id="pinGo" disabled>파일 받기</button>
+          <p class="hint">QR이 보이면 휴대폰 카메라로 찍어도 바로 받아요.</p>
+        </div>
+      </section>
+
+      <section class="pane hide" data-pane="mine">
+        <ul class="mine panel glass" id="mine"></ul>
+      </section>
+    </div>
+
+    <aside class="col-side">
+      <div class="near panel glass">
         <div class="near-h">
           <h2>같은 Wi-Fi 기기</h2>
-          <span class="near-me" id="myAlias"></span>
+          <span class="live"><i></i>실시간</span>
         </div>
         <div class="peers" id="peers"></div>
-        <p class="hint" id="peersEmpty">같은 Wi-Fi에 있는 다른 기기에서 s.withpic.app 을 열면 여기에 나타나요. 누르면 서버를 거치지 않고 바로 보내요.</p>
+        <p class="hint" id="peersEmpty">같은 Wi-Fi의 다른 기기에서 s.withpic.app 을 열면 여기에 나타나요. 누르면 서버를 거치지 않고 바로 보내요.</p>
+        <p class="near-me" id="myAlias"></p>
         <input type="file" id="peerFileInput" multiple class="hide">
       </div>
-    </section>
-
-    <section class="pane hide" data-pane="recv">
-      <h1 class="title">받을 번호 6자리</h1>
-      <p class="lead">보내는 사람 화면에 보이는 번호예요. 번호는 <span id="pinTtlTxt"></span>초마다 바뀌니 지금 보이는 번호를 넣으세요.</p>
-      <form id="pinForm" class="pin-entry" autocomplete="off">
-        <div class="cells" id="cells" aria-hidden="true">
-          <span></span><span></span><span></span><span></span><span></span><span></span>
-        </div>
-        <input id="pinInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="받을 번호 6자리">
-      </form>
-      <button class="btn primary" id="pinGo" disabled>파일 받기</button>
-      <p class="hint">QR이 보이면 휴대폰 카메라로 찍어도 바로 받을 수 있어요.</p>
-    </section>
-
-    <section class="pane hide" data-pane="mine">
-      <ul class="mine" id="mine"></ul>
-    </section>
+    </aside>
   </main>
 
   <!-- 보내는 중 -->
-  <main id="sending" class="view hide">
-    <div class="ticket">
-      <div class="ticket-top">
-        <div class="ticket-row">
-          <span class="ticket-l">받을 번호</span>
-          <span class="ticket-sec" id="sSec"></span>
+  <main id="sending" class="view hide split">
+    <div class="col-main">
+      <div class="ticket glass">
+        <div class="sheen" aria-hidden="true"></div>
+        <div class="ticket-top">
+          <div class="ticket-row">
+            <span class="ticket-l">받을 번호</span>
+            <span class="ticket-sec" id="sSec"></span>
+          </div>
+          <div class="digits" id="sDigits"></div>
+          <div class="fuse"><i id="sFuse"></i></div>
         </div>
-        <div class="digits" id="sDigits"></div>
-        <div class="fuse"><i id="sFuse"></i></div>
-      </div>
-      <div class="perf" aria-hidden="true"></div>
-      <div class="ticket-bot">
-        <img class="qr" id="sQr" alt="받기 QR 코드">
-        <div class="ticket-act">
-          <p>카메라로 찍으면 바로 받아요.</p>
-          <button class="link" id="sCopy">링크 복사</button>
-          <button class="link" id="sShare">공유하기</button>
+        <div class="perf" aria-hidden="true"></div>
+        <div class="ticket-bot">
+          <div class="qr-wrap"><img class="qr" id="sQr" alt="받기 QR 코드"></div>
+          <div class="ticket-act">
+            <p>카메라로 찍으면 바로 받아요.</p>
+            <button class="chip" id="sCopy">링크 복사</button>
+            <button class="chip" id="sShare">공유하기</button>
+          </div>
         </div>
       </div>
     </div>
-
-    <div class="progress">
-      <div class="progress-h">
-        <span id="sStatus">준비 중</span>
-        <span id="sPct"></span>
+    <div class="col-side">
+      <div class="progress panel glass">
+        <div class="progress-h">
+          <span id="sStatus">준비 중</span>
+          <span id="sPct"></span>
+        </div>
+        <div class="meter"><i id="sMeter"></i></div>
+        <div class="speed" id="sSpeed"></div>
+        <ul class="flist" id="sFiles"></ul>
       </div>
-      <div class="meter"><i id="sMeter"></i></div>
-      <div class="speed" id="sSpeed"></div>
-      <ul class="flist" id="sFiles"></ul>
+      <div class="foot-act">
+        <button class="btn ghost" id="sHome">새로 보내기</button>
+        <button class="btn danger" id="sDel">삭제</button>
+      </div>
+      <p class="hint center">다 올라갈 때까지 이 화면을 켜 두세요. 연결이 끊겨도 이어서 올려요.</p>
     </div>
-
-    <div class="foot-act">
-      <button class="btn ghost" id="sHome">새로 보내기</button>
-      <button class="btn danger" id="sDel">삭제</button>
-    </div>
-    <p class="hint center">다 올라갈 때까지 이 화면을 켜 두세요. 연결이 끊겨도 이어서 올려요.</p>
   </main>
 
   <!-- 받기 -->
-  <main id="receive" class="view hide">
-    <h1 class="title" id="rTitle">파일 불러오는 중</h1>
-    <p class="lead" id="rSub"></p>
-    <div class="note hide" id="rNote"></div>
-    <a class="btn primary hide" id="rAll" href="#">모두 받기</a>
-    <button class="btn primary hide" id="rOpen">텍스트 열기</button>
-    <div class="textbox hide" id="rTextBox">
-      <pre id="rText"></pre>
-      <div class="row2"><button class="btn primary" id="rCopy">복사</button><a class="btn ghost hide" id="rGo" href="#" target="_blank" rel="noopener noreferrer">링크 열기</a></div>
+  <main id="receive" class="view hide narrow">
+    <div class="panel glass">
+      <h1 class="title" id="rTitle">파일 불러오는 중</h1>
+      <p class="lead" id="rSub"></p>
+      <div class="note hide" id="rNote"></div>
+      <div class="selbar hide" id="rSel">
+        <span id="rSelCount"></span>
+        <button class="chip" id="rSelAll">전체 해제</button>
+      </div>
+      <a class="btn primary hide" id="rAll" href="#">모두 받기</a>
+      <button class="btn primary hide" id="rOpen">텍스트 열기</button>
+      <div class="textbox hide" id="rTextBox">
+        <pre id="rText"></pre>
+        <div class="row2"><button class="btn primary" id="rCopy">복사</button><a class="btn ghost hide" id="rGo" href="#" target="_blank" rel="noopener noreferrer">링크 열기</a></div>
+      </div>
+      <ul class="flist" id="rFiles"></ul>
     </div>
-    <ul class="flist" id="rFiles"></ul>
     <a class="btn ghost" href="/">처음으로</a>
   </main>
 </div>

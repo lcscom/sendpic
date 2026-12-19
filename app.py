@@ -54,7 +54,8 @@ MAX_FILES = int(E("SENDPIC_MAX_FILES", "200"))
 MIN_FREE = int(float(E("SENDPIC_MIN_FREE_GB", "5")) * 1024**3)
 DEV_INSECURE = E("SENDPIC_DEV", "") == "1"   # 로컬 테스트용(카카오 없이 로그인)
 SESSION_SEC = 30 * 86400
-CHUNK_SIZE = int(float(E("SENDPIC_CHUNK_MB", "8")) * 1024 * 1024)  # 병렬 업로드 조각 (Cloudflare 요청 100MB 제한 이하)
+CHUNK_SIZE = int(float(E("SENDPIC_CHUNK_MB", "8")) * 1024 * 1024)  # 병렬 업로드 조각 기본값
+CHUNK_MIN, CHUNK_LIMIT = 1024 * 1024, 64 * 1024 * 1024            # 파일별 조각 크기 허용 범위 (Cloudflare 100MB 제한 이하)
 FOLLOW_IDLE_SEC = 600                 # 올라오는 대로 받기: 이 시간 동안 새 데이터가 없으면 끊음
 STALE_UPLOAD_SEC = 24 * 3600
 REDIRECT_URI = BASE_URL + "/auth/kakao/callback"
@@ -84,9 +85,14 @@ CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
 """)
 
 
-for _col, _ddl in (("chunk_size", "INTEGER NOT NULL DEFAULT 0"), ("contig", "INTEGER NOT NULL DEFAULT 0")):
-    if _col not in [r[1] for r in _db.execute("PRAGMA table_info(files)").fetchall()]:
-        _db.execute(f"ALTER TABLE files ADD COLUMN {_col} {_ddl}")
+for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
+                         ("files", "contig", "INTEGER NOT NULL DEFAULT 0"),
+                         ("files", "path", "TEXT NOT NULL DEFAULT ''"),      # 폴더 보내기: 상대 경로
+                         ("files", "fp", "TEXT NOT NULL DEFAULT ''"),        # 이어 올리기용 파일 지문
+                         ("transfers", "kind", "TEXT NOT NULL DEFAULT 'files'"),
+                         ("transfers", "text", "TEXT")):
+    if _col not in [r[1] for r in _db.execute(f"PRAGMA table_info({_tbl})").fetchall()]:
+        _db.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_ddl}")
 
 
 def q(sql, args=(), one=False):
@@ -157,6 +163,7 @@ def set_cookie(resp, name, val, ttl):
 
 # ---------------------------------------------------------------- 인증번호 무차별 대입 방지
 _fails: dict = {}
+_locks: dict = {}   # ip -> (잠금 해제 시각, 단계) : 걸릴 때마다 잠금 시간 2배 (최대 24시간)
 FAIL_LIMIT, FAIL_WINDOW = 15, 600
 
 
@@ -166,10 +173,20 @@ def ip_of(headers, client) -> str:
 
 def check_blocked(ip):
     now = time.time()
+    until, level = _locks.get(ip, (0, 0))
+    if until > now:
+        mins = int((until - now) // 60) + 1
+        raise HTTPException(429, f"번호를 너무 많이 틀렸어요. {mins}분 뒤에 다시 넣으세요.",
+                            headers={"Retry-After": str(int(until - now))})
     lst = [t for t in _fails.get(ip, []) if now - t < FAIL_WINDOW]
     _fails[ip] = lst
     if len(lst) >= FAIL_LIMIT:
-        raise HTTPException(429, "시도가 너무 많습니다. 10분 후 다시 시도하세요.")
+        level += 1
+        lock = min(86400, FAIL_WINDOW * 2 ** (level - 1))
+        _locks[ip] = (now + lock, level)
+        _fails[ip] = []
+        raise HTTPException(429, f"번호를 너무 많이 틀렸어요. {lock // 60}분 뒤에 다시 넣으세요.",
+                            headers={"Retry-After": str(lock)})
 
 
 def record_fail(ip):
@@ -177,6 +194,17 @@ def record_fail(ip):
 
 
 # ---------------------------------------------------------------- 공통
+def safe_path(path: str) -> str:
+    """폴더 보내기의 상대 경로: 각 단계를 정리하고 .. / 절대경로 / 빈 단계는 버림"""
+    parts = []
+    for seg in str(path or "").replace("\\", "/").split("/"):
+        seg = re.sub(r"[\x00-\x1f\x7f]", "", seg).strip()
+        if seg in ("", ".", ".."):
+            continue
+        parts.append(seg[:120])
+    return "/".join(parts[-20:])[:600]
+
+
 def safe_name(name: str) -> str:
     name = name.replace("\\", "/").split("/")[-1]
     name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip().strip(".")
@@ -208,6 +236,8 @@ def cleanup():
                   AND NOT EXISTS(SELECT 1 FROM files f WHERE f.tid=t.id AND f.downloads<t.max_dl)"""):
         delete_transfer(t["id"])
     q("DELETE FROM pins WHERE expires<?", (now,))
+    for k in [k for k, v in _locks.items() if v[0] < now - 86400]:
+        del _locks[k]   # 하루 동안 조용하면 단계 초기화
     for k in list(_fails):
         _fails[k] = [x for x in _fails[k] if now - x < FAIL_WINDOW]
         if not _fails[k]:
@@ -280,6 +310,23 @@ def index():
 @app.get("/r/{tid}")
 def receive_page(tid: str):
     return page()
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(STATIC_DIR / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json",
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/share-target")
+def share_target_fallback():
+    """서비스 워커가 아직 없을 때(처음 설치 직후 등) 공유가 들어오면 안내만"""
+    return RedirectResponse("/?e=share", status_code=303)
 
 
 @app.get("/healthz")
@@ -362,6 +409,8 @@ def me(req: Request):
 async def create_transfer(req: Request):
     u = require_user(req)
     body = await req.json()
+    if body.get("text") is not None:
+        return create_text(u, body)
     files = body.get("files") or []
     if not files or len(files) > MAX_FILES:
         raise HTTPException(400, f"파일은 1~{MAX_FILES}개까지 보낼 수 있습니다.")
@@ -383,15 +432,68 @@ async def create_transfer(req: Request):
     out = []
     for f in files:
         size = int(f["size"])
-        fid = insert("INSERT INTO files(tid,name,size,chunk_size) VALUES(?,?,?,?)",
-                     (tid, safe_name(str(f.get("name", "file"))), size, CHUNK_SIZE))
+        cs = int(f.get("chunk_size") or CHUNK_SIZE)
+        cs = max(CHUNK_MIN, min(cs, CHUNK_LIMIT))       # 파일 크기별 조각 크기 (클라이언트 제안, 서버가 범위 제한)
+        name = safe_name(str(f.get("name", "file")))
+        path = safe_path(f.get("path") or "")
+        if path and not path.endswith(name):
+            path = ""
+        fid = insert("INSERT INTO files(tid,name,size,chunk_size,path,fp) VALUES(?,?,?,?,?,?)",
+                     (tid, name, size, cs, path, str(f.get("fp") or "")[:128]))
         with open(fpath(fid), "wb") as fh:
             fh.truncate(size)   # 희소 파일로 미리 크기 확보 → 조각을 순서와 무관하게 제자리에 기록
-        out.append({"id": fid})
+        out.append({"id": fid, "chunk_size": cs})
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl,
            "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out}
     res.update(issue_pin(tid))
     return res
+
+
+TEXT_MAX = 100_000
+
+
+def create_text(u, body):
+    """텍스트·링크 보내기 (airbridge의 클립보드 공유를 번호 방식으로)"""
+    text = str(body.get("text") or "")
+    if not text.strip():
+        raise HTTPException(400, "보낼 내용을 입력하세요.")
+    if len(text) > TEXT_MAX:
+        raise HTTPException(413, f"텍스트는 {TEXT_MAX:,}자까지 보낼 수 있습니다.")
+    ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
+    max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
+    now = int(time.time())
+    tid = secrets.token_urlsafe(16)
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,kind,text) VALUES(?,?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "ready", len(text.encode()), max_dl, "text", text))
+    q("INSERT INTO files(tid,name,size,received,contig,chunk_size) VALUES(?,?,?,?,?,?)",
+      (tid, "텍스트", len(text.encode()), len(text.encode()), len(text.encode()), CHUNK_SIZE))
+    res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "max_downloads": max_dl,
+           "kind": "text", "files": []}
+    res.update(issue_pin(tid))
+    return res
+
+
+@app.post("/api/transfers/resumable")
+async def find_resumable(req: Request):
+    """같은 파일들(지문 일치)을 다시 고르면, 끊긴 업로드를 찾아 이어 올린다 (새로고침·앱 종료 대비)"""
+    u = require_user(req)
+    fps = sorted(str(x) for x in ((await req.json()).get("fps") or []))
+    if not fps or "" in fps:
+        return {"found": False}
+    now = int(time.time())
+    for t in q("SELECT * FROM transfers WHERE owner=? AND status='uploading' AND kind='files' AND expires>? "
+               "ORDER BY created DESC LIMIT 20", (u["kakao_id"], now)):
+        fs = q("SELECT * FROM files WHERE tid=? ORDER BY id", (t["id"],))
+        if sorted(f["fp"] for f in fs) != fps:
+            continue
+        q("UPDATE transfers SET created=? WHERE id=?", (now, t["id"]))   # 미완료 정리 시계 다시 시작
+        out = [{"id": f["id"], "fp": f["fp"], "chunk_size": f["chunk_size"] or CHUNK_SIZE,
+                "chunks": [r["idx"] for r in q("SELECT idx FROM chunks WHERE fid=?", (f["id"],))]} for f in fs]
+        res = {"found": True, "id": t["id"], "link": f"{BASE_URL}/r/{t['id']}", "expires": t["expires"],
+               "received": sum(f["received"] for f in fs), "total": t["total"], "files": out}
+        res.update(issue_pin(t["id"]))
+        return res
+    return {"found": False}
 
 
 def _pwrite(path, data, off):
@@ -482,7 +584,7 @@ def my(req: Request):
     for t in q("SELECT * FROM transfers WHERE owner=? AND expires>=? ORDER BY created DESC LIMIT 50",
                (u["kakao_id"], int(time.time()))):
         fs = q("SELECT name,size,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
-        out.append({"id": t["id"], "status": t["status"], "created": t["created"], "expires": t["expires"],
+        out.append({"id": t["id"], "status": t["status"], "created": t["created"], "expires": t["expires"], "kind": t["kind"],
                     "total": t["total"], "max_downloads": t["max_dl"], "count": len(fs),
                     "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0])})
     return nocache(JSONResponse({"items": out}))
@@ -500,12 +602,68 @@ def info(tid: str):
     t = live_transfer(tid)
     m = t["max_dl"]
     owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
-    files = [dict(id=f["id"], name=f["name"], size=f["size"], received=f["received"], contig=f["contig"],
-                  left=(max(0, m - f["downloads"]) if m else None))
+    files = [dict(id=f["id"], name=f["name"], path=f["path"], size=f["size"], received=f["received"],
+                  contig=f["contig"], left=(max(0, m - f["downloads"]) if m else None),
+                  preview=(not m and t["kind"] == "files" and preview_type(f["name"]) or None))
              for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
-    return nocache(JSONResponse({"id": tid, "status": t["status"], "expires": t["expires"], "total": t["total"],
+    return nocache(JSONResponse({"id": tid, "kind": t["kind"], "status": t["status"], "expires": t["expires"], "total": t["total"],
                                  "max_downloads": m, "sender": owner["nickname"] if owner else "",
                                  "files": files}))
+
+
+@app.post("/api/r/{tid}/text")
+def open_text(tid: str, req: Request):
+    t = live_transfer(tid)
+    if t["kind"] != "text":
+        raise HTTPException(404)
+    f = q("SELECT * FROM files WHERE tid=?", (tid,), one=True)
+    if t["max_dl"] and f["downloads"] >= t["max_dl"]:
+        raise HTTPException(410, "열람 가능 횟수를 모두 사용했습니다.")
+    q("UPDATE files SET downloads=downloads+1 WHERE id=?", (f["id"],))
+    return nocache(JSONResponse({"text": t["text"]}))
+
+
+# 미리보기(Quick Look): 브라우저가 바로 보여줄 수 있는 형식만, 스크립트 실행 불가(CSP sandbox + nosniff)
+PREVIEW = {
+    "image": {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif",
+              "webp": "image/webp", "heic": "image/heic", "avif": "image/avif", "bmp": "image/bmp"},
+    "video": {"mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime", "webm": "video/webm"},
+    "audio": {"mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac", "wav": "audio/wav",
+              "ogg": "audio/ogg", "flac": "audio/flac"},
+    "pdf": {"pdf": "application/pdf"},
+    "text": {e: "text/plain; charset=utf-8" for e in ("txt", "md", "csv", "log", "json", "xml", "yaml", "yml",
+                                                      "ini", "conf", "py", "js", "ts", "java", "c", "cpp",
+                                                      "h", "go", "rs", "sh", "sql", "css", "html", "htm")},
+}
+
+
+def preview_type(name):
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    for kind, m in PREVIEW.items():
+        if ext in m:
+            return kind
+    return None
+
+
+@app.get("/p/{tid}/{fid}")
+def preview(tid: str, fid: int):
+    t = live_transfer(tid)
+    if t["max_dl"]:
+        raise HTTPException(403, "받기 횟수가 정해진 파일은 미리 볼 수 없어요.")   # 미리보기로 횟수 제한 우회 방지
+    f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
+    kind = f and preview_type(f["name"])
+    if not kind:
+        raise HTTPException(404)
+    if f["contig"] < f["size"]:
+        raise HTTPException(409, "아직 올라오는 중이에요.")
+    ext = f["name"].rsplit(".", 1)[-1].lower()
+    resp = FileResponse(fpath(fid), media_type=PREVIEW[kind][ext], content_disposition_type="inline",
+                        filename=f["name"])
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "private, max-age=300"
+    if kind != "pdf":   # 브라우저 내장 PDF 뷰어는 sandbox에서 막히므로 PDF만 제외
+        resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'"
+    return resp
 
 
 @app.get("/api/qr.svg")
@@ -560,15 +718,18 @@ def _dl_headers(name, size):
 @app.get("/d/{tid}/all.zip")
 async def dl_zip(tid: str, req: Request):
     t = live_transfer(tid)
+    if t["kind"] != "files":
+        raise HTTPException(404)
     rows = q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))
     if t["max_dl"] and all(f["downloads"] >= t["max_dl"] for f in rows):
         raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
     seen, items = set(), []
     for f in rows:
-        name, i = f["name"], 1
-        stem, dot, ext = f["name"].rpartition(".")
+        base = f["path"] or f["name"]        # 폴더 보내기면 폴더 구조 그대로
+        name, i = base, 1
+        stem, dot, ext = base.rpartition(".")
         while name in seen:
-            name = f"{stem} ({i}).{ext}" if dot else f"{f['name']} ({i})"
+            name = f"{stem} ({i}).{ext}" if dot and "/" not in ext else f"{base} ({i})"
             i += 1
         seen.add(name)
         items.append((name, f["id"]))
@@ -615,6 +776,8 @@ async def _zip_iter(items):
 @app.get("/d/{tid}/{fid}")
 async def dl_file(tid: str, fid: int, req: Request):
     t = live_transfer(tid)
+    if t["kind"] != "files":
+        raise HTTPException(404)
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     if not f:
         raise HTTPException(404)
@@ -661,6 +824,10 @@ async def _broadcast_peers(room):
 
 @app.websocket("/ws")
 async def ws_signal(ws: WebSocket):
+    origin = ws.headers.get("origin")
+    if origin and origin.rstrip("/") != BASE_URL:      # 다른 사이트가 사용자 쿠키로 접속하는 것 차단
+        await ws.close(code=1008)
+        return
     await ws.accept()
     ip = ip_of(ws.headers, ws.client)
     room = room_of(ip)

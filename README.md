@@ -9,7 +9,12 @@
 | 같은 Wi-Fi | LocalSend처럼 "같은 Wi-Fi 기기" 목록 표시. 기기를 누르면 상대가 받기를 누른 뒤 WebRTC로 바로 전송(서버 미경유) |
 | 번호 + 같은 Wi-Fi | 받는 사람이 같은 망이면 서버 업로드를 잠시 멈추고 기기끼리 바로 보낸 뒤, 보관용 서버 업로드를 이어감 |
 | 보관 | VM 디스크 `/var/lib/sendpic`에 1시간/하루/7일(기본). 받기 횟수 제한(1번/5번) |
-| 보안 | 번호 30초 만료, IP당 10분에 15번 틀리면 차단, 받기 링크는 추측 불가한 22자 ID, HMAC 서명 세션 쿠키 |
+| 폴더 보내기 | PC에서 폴더를 고르거나 끌어놓으면 하위 폴더까지 경로 유지, ZIP으로 받을 때 폴더 구조 그대로 |
+| 텍스트·링크 보내기 | 붙여 넣은 텍스트를 번호로 전달, 받는 쪽은 바로 보기·복사·링크 열기 (최대 10만 자) |
+| 미리보기 | 받는 쪽에서 파일 이름을 누르면 사진·동영상·음악·PDF·텍스트를 받기 전에 확인 (받기 횟수 제한 파일은 제외) |
+| 이어 올리기 | 업로드 도중 새로고침·앱 종료 후 같은 파일을 다시 고르면 서버에 있는 조각은 건너뛰고 남은 부분만 올림 |
+| Android 공유 | 홈 화면에 추가(PWA)하면 갤러리·브라우저의 "공유 → SendPic"으로 바로 보내기 (iOS Safari는 웹앱 공유 대상 미지원) |
+| 보안 | 번호 30초 만료, 틀린 번호 15번이면 10분 잠금 → 반복 시 2배씩 최대 24시간, 받기 링크는 추측 불가한 22자 ID, HMAC 서명 세션 쿠키, WebSocket 출처 검사, 미리보기는 CSP sandbox + nosniff |
 
 ## 1. 설치 (Ubuntu VM)
 
@@ -67,8 +72,9 @@ WebSocket(`/ws`)은 Cloudflare Tunnel에서 기본 통과합니다. 업로드는
 
 | 방법 | 동작 |
 |---|---|
-| 병렬 조각 업로드 | 파일을 8MB 조각으로 나눠 **동시에 여러 개** 올림. 서버는 미리 크기를 잡아 둔 파일에 조각을 제자리(`pwrite`)로 기록해서 순서가 섞여도 됨 (S3 multipart / tus concatenation 방식) |
-| 동시 개수 자동 조절 | 휴대폰 2→최대 4개, PC 3→최대 6개. 3초마다 속도를 재서 빨라지면 늘리고 느려지면 되돌림. 오류가 나면 절반으로 줄이고 그 조각만 다시 보냄 |
+| 파일 크기별 조각 | 64MB 미만 4MB, 256MB 미만 8MB, 1GB 미만 16MB, 그 이상 32MB (휴대폰은 최대 8MB). 큰 파일일수록 요청 수와 왕복이 줄어듦 |
+| 병렬 조각 업로드 | 파일을 조각으로 나눠 **동시에 여러 개** 올림. 서버는 미리 크기를 잡아 둔 파일에 조각을 제자리(`pwrite`)로 기록해서 순서가 섞여도 됨 (S3 multipart / tus concatenation 방식) |
+| 동시 개수 자동 조절 | 휴대폰 2→최대 4개, PC 3→최대 6개. 3초마다 속도를 재서 빨라지면 늘리고 느려지면 되돌림. 오류가 나면 절반으로 줄이고 그 조각만 다시 보냄. 429/503이면 `Retry-After`만큼 쉬었다가 재개 |
 | 올라오는 대로 받기 | 받는 사람이 업로드 완료를 기다리지 않음. 앞에서부터 이어진 부분까지 바로 흘려보내므로 전체 시간이 "업로드+다운로드"에서 "둘 중 긴 쪽" 정도로 줄어듦. ZIP도 같은 방식 |
 | 이어받기 | 다 올라온 파일은 HTTP Range 지원 → 끊기면 이어받기, 다운로드 관리자의 분할 받기 가능 |
 | 서버 처리 | 디스크 쓰기를 별도 스레드로 넘겨 동시 요청끼리 막지 않음, uvloop + httptools |
@@ -118,5 +124,6 @@ SENDPIC_DEV=1 SENDPIC_DATA=./data SENDPIC_BASE_URL=http://localhost:8095 SENDPIC
 - [PairDrop](https://github.com/schlagmichdoch/PairDrop): 브라우저에서 공인 IP 기준 같은 망 묶기 + WebRTC 신호 중계
 - [PsiTransfer](https://github.com/psi-4ward/psitransfer): 오프셋 기반 이어 올리기(tus 방식), 1회 다운로드
 - [Send (timvisee)](https://github.com/timvisee/send) / [SkySend](https://github.com/Skyfay/SkySend): 받기 횟수 제한, 보낸 사람 삭제, 내 전송 기록
+- [AirBridge](https://github.com/ursishant/airbridge) (MIT): 파일 크기별 조각 크기, 파일 지문으로 서버의 받은 조각을 조회해 이어 올리기, 폴더 트리 유지, 클립보드(텍스트) 공유, Quick Look 미리보기(sandbox CSP·nosniff), PWA 공유 대상, WebSocket 출처 검사(CSWSH), 점진적 잠금, Retry-After 처리
 
 코드는 새로 작성했으며 위 프로젝트의 소스를 포함하지 않습니다.

@@ -8,6 +8,25 @@
   var IS_MOBILE = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   var PAR_MAX = IS_MOBILE ? 4 : 6;    // 동시에 올리는 조각 수 상한 (휴대폰은 메모리 고려)
   var PAR_START = IS_MOBILE ? 2 : 3;
+  // 파일 크기별 조각 크기: 큰 파일일수록 크게 (요청 수·왕복 감소). 휴대폰은 메모리를 고려해 8MB까지
+  function chunkSizeFor(n) {
+    var MB = 1024 * 1024;
+    if (n < 64 * MB) return 4 * MB;
+    if (IS_MOBILE || n < 256 * MB) return 8 * MB;
+    if (n < 1024 * MB) return 16 * MB;
+    return 32 * MB;
+  }
+  // 이어 올리기용 파일 지문 (이름·경로·크기·수정 시각·조각 크기) — cyrb53 해시
+  function fingerprint(file, path, cs) {
+    var str = [path || file.name, file.size, file.lastModified || 0, cs].join("|"), h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return "f" + (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
+  }
   var DC_PIECE = 16 * 1024;           // WebRTC 메시지 크기 (구형 Safari 호환)
   var ICE = [{ urls: "stun:stun.l.google.com:19302" }];
   var HAS_RTC = typeof window.RTCPeerConnection === "function";
@@ -150,7 +169,8 @@
     pin: "번호가 맞지 않거나 " + PIN_TTL + "초가 지났어요. 지금 화면의 번호를 넣으세요.",
     limit: "번호를 너무 많이 틀렸어요. 10분 뒤에 다시 넣으세요.",
     login: "카카오 로그인을 마치지 못했어요. 다시 로그인하세요.",
-    denied: "이 카카오 계정은 보내기 권한이 없어요."
+    denied: "이 카카오 계정은 보내기 권한이 없어요.",
+    share: "공유한 항목을 받지 못했어요. SendPic을 한 번 연 뒤 다시 공유하세요."
   };
   $("pinTtlTxt").textContent = PIN_TTL;
   loadMe();
@@ -203,8 +223,51 @@
     });
   }
   function note(el, msg, cls) { el.className = "note " + (cls || ""); el.textContent = msg; show(el, !!msg); }
+  var textOpened = false;
+  function renderText(d) {
+    $("rTitle").textContent = (d.sender ? d.sender + "님이 보낸 " : "") + "텍스트";
+    $("rSub").textContent = until(d.expires) + " 볼 수 있어요." + (d.max_downloads === 1 ? " 한 번 열면 사라져요." : "");
+    show($("rAll"), false); $("rFiles").innerHTML = "";
+    if (textOpened) return;
+    var open = $("rOpen");
+    show(open, true);
+    open.onclick = function () {
+      api("POST", "/api/r/" + RECV_TID + "/text").then(function (r) {
+        textOpened = true; show(open, false);
+        $("rText").textContent = r.text; show($("rTextBox"), true);
+        var url = (/https?:\/\/[^\s<>"']+/.exec(r.text) || [])[0], go = $("rGo");
+        show(go, !!url); if (url) go.href = url;
+        $("rCopy").onclick = function () { copyPlain(r.text); };
+      }).catch(function (e) { toast(e.message); });
+    };
+    if (!d.max_downloads) open.onclick();   // 횟수 제한이 없으면 바로 보여줌
+  }
+  function copyPlain(t) {
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast("복사했어요"); }, function () { copyText(t); });
+    else copyText(t);
+  }
+  function openPreview(f) {
+    var url = "/p/" + RECV_TID + "/" + f.id, dl = '<a class="btn primary" href="/d/' + RECV_TID + "/" + f.id + '" download>받기 (' + size(f.size) + ")</a>", body = "";
+    if (f.preview === "pdf") { window.open(url, "_blank"); return; }
+    if (f.preview === "image") body = '<img class="pv-img" src="' + url + '" alt="">';
+    if (f.preview === "video") body = '<video class="pv-media" src="' + url + '" controls playsinline preload="metadata"></video>';
+    if (f.preview === "audio") body = '<audio class="pv-audio" src="' + url + '" controls preload="metadata"></audio>';
+    if (f.preview === "text") body = '<pre class="pv-text" id="pvText">불러오는 중</pre>';
+    openSheet("<h3>" + esc(f.name) + '</h3><div class="pv">' + body + '</div><div class="row">' + dl + "</div>");
+    if (f.preview === "text") {
+      fetch(url, { headers: { Range: "bytes=0-262143" }, credentials: "same-origin" }).then(function (r) { return r.text(); })
+        .then(function (t) { $("pvText").textContent = t + (f.size > 262144 ? "\n\n… 앞부분만 보여요. 전체는 받아서 보세요." : ""); })
+        .catch(function () { $("pvText").textContent = "미리 볼 수 없어요."; });
+    }
+  }
+  $("rFiles").addEventListener("click", function (e) {
+    var b = closest(e.target, ".pvbtn"); if (!b || !recvData) return;
+    var id = +b.getAttribute("data-id");
+    recvData.files.forEach(function (f) { if (f.id === id) openPreview(f); });
+  });
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
+    if (d.kind === "text") return renderText(d);
     $("rTitle").textContent = (d.sender ? d.sender + "님이 보낸 " : "") + "파일 " + d.files.length + "개";
     $("rSub").textContent = size(d.total) + ", " + until(d.expires) + " 받을 수 있어요." +
       (d.max_downloads === 1 ? " 한 번 받으면 사라져요." : d.max_downloads ? " 파일마다 " + d.max_downloads + "번까지 받을 수 있어요." : "");
@@ -212,11 +275,14 @@
       var done = f.received >= f.size, pct = f.size ? Math.floor(f.received * 100 / f.size) : 100;
       var gone = f.left === 0, got = p2pGot[f.name + "|" + f.size];
       if (gone) left0++;
-      var sub = size(f.size) + (done ? "" : ", 올리는 중 " + pct + "%") + (got ? ", 이 기기에 받음" : "") +
+      var dir = f.path && f.path.lastIndexOf("/") > 0 ? f.path.slice(0, f.path.lastIndexOf("/")) + ", " : "";
+      var sub = dir + size(f.size) + (done ? "" : ", 올리는 중 " + pct + "%") + (got ? ", 이 기기에 받음" : "") +
         (f.left != null && !gone ? ", " + f.left + "번 남음" : "");
+      var canPv = f.preview && f.contig >= f.size;
       var act = gone ? '<span class="fstate">다 받음</span>'
         : '<a class="fbtn" href="/d/' + RECV_TID + "/" + f.id + '" download>받기</a>';
-      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) +
+      var nm = canPv ? '<button class="pvbtn" data-id="' + f.id + '">' + esc(f.name) + "</button>" : esc(f.name);
+      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + nm +
         '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
     }).join("");
     var all = $("rAll");
@@ -234,35 +300,116 @@
   var picker = $("picker"), fileInput = $("fileInput");
   ["dragenter", "dragover"].forEach(function (ev) { picker.addEventListener(ev, function (e) { e.preventDefault(); picker.classList.add("over"); }); });
   ["dragleave", "drop"].forEach(function (ev) { picker.addEventListener(ev, function () { picker.classList.remove("over"); }); });
-  picker.addEventListener("drop", function (e) { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) startSend(e.dataTransfer.files); });
-  fileInput.addEventListener("change", function () { if (fileInput.files.length) startSend(fileInput.files); fileInput.value = ""; });
-
-  var S = null;
-  function startSend(list) {
-    var files = Array.prototype.slice.call(list);
-    api("POST", "/api/transfers", {
-      files: files.map(function (f) { return { name: f.name, size: f.size }; }),
-      ttl: opts.ttl, max_downloads: opts.dl
-    }).then(function (r) {
-      var total = 0; files.forEach(function (f) { total += f.size; });
-      S = { id: r.id, link: r.link, files: files, total: total, ids: r.files.map(function (x) { return x.id; }),
-        cs: r.chunk_size || CHUNK, doneB: files.map(function () { return 0; }), live: {},
-        speed: 0, lastSent: 0, lastT: Date.now(), par: PAR_START, paused: false, done: false, canceled: false };
-      show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
-      S.started = Date.now();
-      setPin(r); renderSendFiles(); keepAwake(true);
-      wsSend({ type: "watch", tid: r.id });
-      uploadAll();
-    }).catch(function (e) {
-      if (e.status === 401) { toast("카카오 로그인이 풀렸어요. 다시 로그인하세요."); loadMe(); } else toast(e.message);
+  function plainItems(list) { return Array.prototype.slice.call(list).map(function (f) { return { file: f, path: f.webkitRelativePath || "" }; }); }
+  // 끌어놓은 폴더를 하위 폴더까지 펼쳐 경로를 유지 (webkitGetAsEntry)
+  function readEntries(entry, prefix, out) {
+    return new Promise(function (resolve) {
+      if (entry.isFile) {
+        entry.file(function (f) { out.push({ file: f, path: prefix + f.name }); resolve(); }, function () { resolve(); });
+      } else if (entry.isDirectory) {
+        var rd = entry.createReader(), all = [];
+        (function more() {
+          rd.readEntries(function (ents) {
+            if (!ents.length) {
+              var chain = Promise.resolve();
+              all.forEach(function (en) { chain = chain.then(function () { return readEntries(en, prefix + entry.name + "/", out); }); });
+              chain.then(resolve);
+            } else { all = all.concat(Array.prototype.slice.call(ents)); more(); }
+          }, function () { resolve(); });
+        })();
+      } else resolve();
     });
   }
+  picker.addEventListener("drop", function (e) {
+    e.preventDefault();
+    var dt = e.dataTransfer; if (!dt) return;
+    var its = dt.items && dt.items.length && dt.items[0].webkitGetAsEntry ? Array.prototype.slice.call(dt.items) : null;
+    if (!its) { if (dt.files.length) startSend(plainItems(dt.files)); return; }
+    var out = [], entries = its.map(function (it) { return it.webkitGetAsEntry(); }).filter(Boolean);
+    var chain = Promise.resolve();
+    entries.forEach(function (en) { chain = chain.then(function () { return readEntries(en, "", out); }); });
+    chain.then(function () { if (out.length) startSend(out); });
+  });
+  fileInput.addEventListener("change", function () { if (fileInput.files.length) startSend(plainItems(fileInput.files)); fileInput.value = ""; });
+  var folderInput = $("folderInput");
+  if ("webkitdirectory" in folderInput && !IS_MOBILE) show($("folderBtn"), true);   // 휴대폰 브라우저는 폴더 선택 미지원
+  $("folderBtn").onclick = function () { folderInput.click(); };
+  folderInput.addEventListener("change", function () { if (folderInput.files.length) startSend(plainItems(folderInput.files)); folderInput.value = ""; });
+
+  var S = null;
+  function enterSending(r, items, resume) {
+    var files = items.map(function (x) { return x.file; }), total = 0;
+    files.forEach(function (f) { total += f.size; });
+    S = { id: r.id, link: r.link, files: files, total: total, live: {},
+      ids: r.files.map(function (x) { return x.id; }),
+      csz: r.files.map(function (x) { return x.chunk_size || CHUNK; }),
+      have: r.files.map(function () { return {}; }), doneB: files.map(function () { return 0; }),
+      speed: 0, lastSent: 0, lastT: Date.now(), par: PAR_START, paused: false, done: false, canceled: false };
+    if (resume) {   // 서버에 이미 있는 조각은 건너뜀
+      r.files.forEach(function (x, i) {
+        x.chunks.forEach(function (c) { S.have[i][c] = 1; S.doneB[i] += Math.min(S.csz[i], files[i].size - c * S.csz[i]); });
+      });
+      S.lastSent = 0;
+    }
+    show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
+    S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
+    setPin(r); renderSendFiles(); keepAwake(true);
+    wsSend({ type: "watch", tid: r.id });
+    uploadAll();
+  }
+  function startSend(items) {
+    if (!items.length) return;
+    var meta = items.map(function (x) {
+      var cs = chunkSizeFor(x.file.size);
+      return { name: x.file.name, size: x.file.size, path: x.path, chunk_size: cs, fp: fingerprint(x.file, x.path, cs) };
+    });
+    // 같은 파일을 다시 골랐으면 끊긴 업로드를 이어서 (airbridge 방식: 지문으로 서버의 받은 조각 조회)
+    api("POST", "/api/transfers/resumable", { fps: meta.map(function (m) { return m.fp; }) }).then(function (r) {
+      if (!r.found) return create();
+      var byFp = {}; items.forEach(function (x, i) { byFp[meta[i].fp] = x; });
+      var ordered = r.files.map(function (f) { return byFp[f.fp]; });
+      var pct = r.total ? Math.floor(r.received * 100 / r.total) : 0;
+      openSheet('<h3>끊긴 업로드가 있어요</h3><p class="sub">같은 파일을 ' + pct + "% 올리다 멈췄어요. 남은 부분만 올릴까요?</p>" +
+        '<div class="row"><button class="btn ghost" id="shNew">처음부터</button><button class="btn primary" id="shResume">이어 올리기</button></div>');
+      $("shResume").onclick = function () { closeSheet(); enterSending(r, ordered, true); toast("남은 " + (100 - pct) + "%만 올려요"); };
+      $("shNew").onclick = function () { closeSheet(); create(); };
+    }).catch(function (e) { if (e.status === 401) fail(e); else create(); });
+    function create() {
+      api("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl })
+        .then(function (r) { enterSending(r, items, false); }).catch(fail);
+    }
+    function fail(e) { if (e.status === 401) { toast("카카오 로그인이 풀렸어요. 다시 로그인하세요."); loadMe(); } else toast(e.message); }
+  }
+
+  // 텍스트·링크 보내기 (airbridge 클립보드 공유를 번호 방식으로)
+  function openTextSheet(prefill) {
+    openSheet('<h3>텍스트·링크 보내기</h3><p class="sub">받는 사람은 번호를 넣으면 바로 보고 복사할 수 있어요.</p>' +
+      '<textarea class="ta" id="taText" rows="6" maxlength="100000" placeholder="보낼 내용을 붙여 넣으세요"></textarea>' +
+      '<div class="row"><button class="btn ghost" id="taCancel">취소</button><button class="btn primary" id="taSend">보내기</button></div>');
+    var ta = $("taText"); ta.value = prefill || ""; setTimeout(function () { ta.focus(); }, 60);
+    $("taCancel").onclick = closeSheet;
+    $("taSend").onclick = function () {
+      var text = ta.value;
+      if (!text.trim()) { toast("보낼 내용을 입력하세요"); return; }
+      api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl }).then(function (r) {
+        closeSheet();
+        S = { id: r.id, link: r.link, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
+        show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
+        setPin(r);
+        sendProgress("텍스트를 보냈어요. 받는 사람이 번호를 넣으면 바로 봐요.", 100, "done");
+        $("sSpeed").textContent = text.length.toLocaleString() + "자";
+        $("sFiles").innerHTML = '<li><span class="ext">txt</span><div class="fmeta"><div class="fname">' + esc(text.slice(0, 80)) + "</div></div></li>";
+      }).catch(function (e) { toast(e.message); });
+    };
+  }
+  $("textBtn").onclick = function () { openTextSheet(""); };
   function fileSent(i) {
     var n = S.doneB[i];
     for (var k in S.live) if (S.live[k].i === i) n += S.live[k].loaded;
     return Math.min(n, S.files[i].size);
   }
   function totalSent() { var n = 0; for (var i = 0; i < S.files.length; i++) n += fileSent(i); return n; }
+  function bytesOf(i, c) { return Math.min(S.csz[i], S.files[i].size - c * S.csz[i]); }
   function renderSendFiles() {
     $("sFiles").innerHTML = S.files.map(function (f, i) {
       var pct = f.size ? Math.floor(fileSent(i) * 100 / f.size) : 100;
@@ -350,7 +497,12 @@
       x.onload = function () {
         if (x.status === 200) return resolve();
         var j = {}; try { j = JSON.parse(x.responseText); } catch (e) { }
-        var er = new Error(j.detail || "올리지 못했어요 (" + x.status + ")"); er.status = x.status; reject(er);
+        var er = new Error(j.detail || "올리지 못했어요 (" + x.status + ")"); er.status = x.status;
+        if (x.status === 429 || x.status === 503) {
+          var ra = parseFloat(x.getResponseHeader("Retry-After") || "");
+          er.retryAfter = Math.min(30000, Math.max(1000, (isNaN(ra) ? 3 : ra) * 1000));
+        }
+        reject(er);
       };
       x.onerror = x.ontimeout = function () { reject(new Error("net")); };
       x.send(blob);
@@ -361,7 +513,7 @@
   function uploadParallel() {
     var jobs = [];
     S.files.forEach(function (f, i) {
-      for (var c = 0, n = Math.ceil(f.size / S.cs); c < n; c++) jobs.push({ i: i, c: c, tries: 0 });
+      for (var c = 0, n = Math.ceil(f.size / S.csz[i]); c < n; c++) if (!S.have[i][c]) jobs.push({ i: i, c: c, tries: 0 });
     });
     var next = 0, active = 0, retry = [], tune = { t: Date.now(), speed: 0, up: false };
     return new Promise(function (resolve, reject) {
@@ -383,7 +535,7 @@
       }
       function run(job) {
         active++;
-        var f = S.files[job.i], off = job.c * S.cs, end = Math.min(off + S.cs, f.size), key = job.i + ":" + job.c;
+        var f = S.files[job.i], cs = S.csz[job.i], off = job.c * cs, end = Math.min(off + cs, f.size), key = job.i + ":" + job.c;
         S.live[key] = { i: job.i, loaded: 0 };
         putChunk(job.i, job.c, f.slice(off, end), key).then(function () {
           delete S.live[key]; active--;
@@ -392,6 +544,11 @@
         }, function (e) {
           delete S.live[key]; active--;
           if (e.status === 401 || e.status === 403 || e.status === 404 || e.status === 410 || e.status === 400) return finish(false, e);
+          if (e.retryAfter) {   // 429/503: 서버·Cloudflare가 알려준 만큼 쉬고 다시 (동시 개수도 줄임)
+            S.par = Math.max(1, S.par - 1); retry.push(job);
+            sendProgress("요청이 많아 잠시 쉬는 중", null, "err");
+            setTimeout(pump, e.retryAfter); return;
+          }
           job.tries++;
           S.par = Math.max(1, Math.floor(S.par / 2));                              // 오류 → 동시 개수 절반
           tune.t = Date.now(); tune.up = false;
@@ -411,7 +568,8 @@
       await uploadParallel();
       await api("POST", "/api/transfers/" + S.id + "/complete");
       S.done = true; keepAwake(false); renderSendFiles();
-      $("sSpeed").textContent = S.speed ? "평균 " + size(Math.round(S.total / Math.max(1, (Date.now() - S.started) / 1000))) + "/s" : "";
+      var moved = S.total - (S.startSent || 0);
+      $("sSpeed").textContent = moved > 0 ? "평균 " + size(Math.round(moved / Math.max(1, (Date.now() - S.started) / 1000))) + "/s" : "";
       if (!p2pActive) sendProgress("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done");
     } catch (e) {
       if (e.message !== "canceled") sendProgress(e.message === "net" ? "올리지 못했어요. 연결을 확인하세요." : e.message, null, "err");
@@ -691,6 +849,34 @@
       note($("rNote"), "같은 Wi-Fi로 바로 받았어요. 서버에서도 " + until(recvData ? recvData.expires : 0) + " 다시 받을 수 있어요.", "ok");
       if (recvData) renderReceive();
     }
+  }
+
+  // Android 공유 → SendPic (PWA share_target, 서비스 워커가 받은 항목을 IndexedDB에 잠시 보관)
+  function takeShared() {
+    return new Promise(function (resolve) {
+      if (!window.indexedDB) return resolve(null);
+      var rq = indexedDB.open("sendpic-share", 1);
+      rq.onupgradeneeded = function () { rq.result.createObjectStore("items"); };
+      rq.onerror = function () { resolve(null); };
+      rq.onsuccess = function () {
+        var db = rq.result, tx = db.transaction("items", "readwrite"), st = tx.objectStore("items"), g = st.get("last");
+        g.onsuccess = function () { var v = g.result; st.delete("last"); resolve(v && v.at > Date.now() - 3600000 ? v : null); };
+        g.onerror = function () { resolve(null); };
+      };
+    });
+  }
+  if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(function () { });
+  if (/[?&]share=1/.test(location.search) || localStorage.getItem("sp_share") === "1") {
+    history.replaceState(null, "", "/");
+    loadMe().then(function () {
+      if (!me) { try { localStorage.setItem("sp_share", "1"); } catch (e) { } toast("보내려면 카카오 로그인을 먼저 하세요"); return; }
+      try { localStorage.removeItem("sp_share"); } catch (e) { }
+      takeShared().then(function (v) {
+        if (!v) return;
+        if (v.files && v.files.length) startSend(plainItems(v.files));
+        else if (v.text) openTextSheet(v.text);
+      });
+    });
   }
 
   wsConnect();

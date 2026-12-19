@@ -130,7 +130,8 @@
       me = r.user;
       var acc = $("account");
       if (me) {
-        acc.innerHTML = (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "") + '<span class="name">' + esc(me.nickname) + '</span><button id="logout">로그아웃</button>';
+        acc.innerHTML = (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "") + '<span class="name">' + esc(me.nickname) + "</span>" +
+          (me.admin ? '<a class="chip" href="/admin" style="margin-left:10px;height:30px">관리</a>' : "") + '<button id="logout">로그아웃</button>';
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
       } else acc.innerHTML = "";
       show($("sendLogin"), !me); show($("sendReady"), !!me); show($("tabMine"), !!me);
@@ -306,8 +307,10 @@
       var on = multi && sel[f.id];
       var ck = multi ? '<button class="ck' + (on ? " on" : "") + '" role="checkbox" aria-checked="' + (on ? "true" : "false") +
         '" aria-label="' + esc(f.name) + ' 고르기" data-ck="' + f.id + '"' + (gone ? " disabled" : "") + "></button>" : "";
-      return '<li class="' + (multi ? "pick" : "") + (on ? " on" : "") + '" data-row="' + f.id + '">' + ck + '<span class="ext">' + esc(ext(f.name)) +
-        '</span><div class="fmeta"><div class="fname">' + nm + '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
+      var icon = f.thumb && f.contig >= f.size
+        ? '<span class="ext thumb"><img src="/t/' + RECV_TID + "/" + f.id + '" alt="" loading="lazy" onerror="this.parentNode.className=\'ext\';this.parentNode.textContent=\'' + esc(ext(f.name)) + '\'"></span>'
+        : '<span class="ext">' + esc(ext(f.name)) + "</span>";
+      return '<li class="' + (multi ? "pick" : "") + (on ? " on" : "") + '" data-row="' + f.id + '">' + ck + icon + '<div class="fmeta"><div class="fname">' + nm + '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
     }).join("");
     var all = $("rAll"), pre = ready ? "" : "올라오는 대로 ";
     show(all, left0 < d.files.length);
@@ -390,6 +393,7 @@
     show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
     S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
     setPin(r); renderSendFiles(); keepAwake(true);
+    $("sLog").innerHTML = ""; show($("sLogPanel"), false);
     wsSend({ type: "watch", tid: r.id });
     uploadAll();
   }
@@ -430,6 +434,7 @@
       api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl }).then(function (r) {
         closeSheet();
         S = { id: r.id, link: r.link, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
+        $("sLog").innerHTML = ""; show($("sLogPanel"), false); wsSend({ type: "watch", tid: r.id });
         show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
         setPin(r);
         sendProgress("텍스트를 보냈어요. 받는 사람이 번호를 넣으면 바로 봐요.", 100, "done");
@@ -508,6 +513,32 @@
   }
   document.addEventListener("visibilitychange", function () { if (!document.hidden) tickPin(); });
   $("sCopy").onclick = function () { copyText(S.link); };
+  if (C.kakaoJs) show($("sKakao"), true);
+  var kakaoReady = null;
+  function loadKakao() {
+    if (kakaoReady) return kakaoReady;
+    kakaoReady = new Promise(function (resolve, reject) {
+      var sc = document.createElement("script");
+      sc.src = "https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js";
+      sc.integrity = "sha384-zt/G7/KfaRQ9dT/QIkS0ujMtzouJqzuSJcXVQu50x0rl/+mD1dc70AeOejVbMD9E";
+      sc.crossOrigin = "anonymous";
+      sc.onload = function () { try { if (!window.Kakao.isInitialized()) window.Kakao.init(C.kakaoJs); resolve(window.Kakao); } catch (e) { reject(e); } };
+      sc.onerror = function () { kakaoReady = null; reject(new Error("load")); };
+      document.head.appendChild(sc);
+    });
+    return kakaoReady;
+  }
+  $("sKakao").onclick = function () {
+    var n = S.text ? "텍스트" : "파일 " + S.files.length + "개";
+    loadKakao().then(function (K) {
+      K.Share.sendDefault({
+        objectType: "feed",
+        content: { title: (me ? me.nickname + "님이 보낸 " : "") + n, description: "링크를 누르면 바로 받아요.",
+          imageUrl: BASE + "/static/og.jpg", link: { mobileWebUrl: S.link, webUrl: S.link } },
+        buttons: [{ title: "받기", link: { mobileWebUrl: S.link, webUrl: S.link } }]
+      });
+    }).catch(function () { toast("카카오톡 공유를 열지 못했어요. 링크 복사를 이용하세요."); });
+  };
   $("sShare").onclick = function () {
     if (navigator.share) navigator.share({ title: "SendPic", text: "SendPic으로 파일을 보냈어요", url: S.link }).catch(function () { });
     else copyText(S.link);
@@ -620,8 +651,9 @@
       ul.innerHTML = r.items.map(function (t) {
         var dl = t.max_downloads ? t.downloads + "/" + t.max_downloads + "번 받음" : t.downloads + "번 받음";
         return '<li data-id="' + t.id + '"><div class="fname">' + esc(t.first) + (t.count > 1 ? " 외 " + (t.count - 1) + "개" : "") + "</div>" +
-          '<div class="fsub">' + size(t.total) + ", " + (t.status === "ready" ? until(t.expires) : "올리다 멈춤") + ", " + dl + '<span class="livepin"></span></div>' +
-          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button>' : "") +
+          '<div class="fsub">' + (t.kind === "text" ? "텍스트" : size(t.total)) + ", " + (t.status === "ready" ? until(t.expires) : "올리다 멈춤") + ", " + dl +
+          (t.last_at ? ", 최근 " + esc(t.last_device) + " " + hm(t.last_at) : "") + '<span class="livepin"></span></div>' +
+          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button><button data-a="ext">기간 연장</button><button data-a="log">받은 기록</button>' : "") +
           '<button data-a="del" class="rm">삭제</button></div></li>';
       }).join("");
     }).catch(function () { });
@@ -630,6 +662,12 @@
     var b = closest(e.target, "button"); if (!b) return;
     var li = closest(b, "li"), id = li.getAttribute("data-id"), a = b.getAttribute("data-a");
     if (a === "copy") copyText(BASE + "/r/" + id);
+    if (a === "ext") api("POST", "/api/transfers/" + id + "/extend").then(function (r) { toast(until(r.expires) + " 보관해요"); loadMine(); }).catch(function (er) { toast(er.message); });
+    if (a === "log") api("GET", "/api/transfers/" + id + "/events").then(function (r) {
+      openSheet("<h3>받은 기록</h3>" + (r.events.length ? '<ul class="log">' + r.events.map(function (e) { return logLine(e, false); }).join("") + "</ul>"
+        : '<p class="sub">아직 아무도 받지 않았어요.</p>') + '<div class="row"><button class="btn ghost" id="shClose2">닫기</button></div>');
+      $("shClose2").onclick = closeSheet;
+    }).catch(function (er) { toast(er.message); });
     if (a === "del" && confirm("이 전송을 삭제할까요?")) api("DELETE", "/api/transfers/" + id).then(loadMine);
     if (a === "pin") api("POST", "/api/transfers/" + id + "/pin").then(function (r) {
       var sp = li.querySelector(".livepin"); sp.textContent = r.pin;
@@ -646,7 +684,7 @@
     ws.onopen = function () {
       wsRetry = 0;
       while (wsQueue.length) ws.send(wsQueue.shift());
-      if (S && !S.done) wsSend({ type: "watch", tid: S.id });
+      if (S && !S.canceled) wsSend({ type: "watch", tid: S.id });   // 재연결해도 받기 알림 계속
       clearInterval(pingT); pingT = setInterval(function () { wsSend({ type: "ping" }); }, 25000);
     };
     ws.onmessage = function (e) { var m; try { m = JSON.parse(e.data); } catch (x) { return; } onSignal(m); };
@@ -675,7 +713,23 @@
 
   // ---------------------------------------------------------- WebRTC 직접 전송
   var sessions = {};
+  // 받은 기록: 받는 사람이 받기 시작/다 받음 → 보낸 사람 화면에 바로 표시
+  function hm(ts) { var d = new Date(ts * 1000); return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); }
+  function logLine(e, fresh) {
+    var what = e.kind === "zip" ? e.name : e.kind === "text" ? "텍스트" : e.name;
+    var verb = e.state === "done" ? (e.kind === "text" ? "열어 봤어요" : "다 받았어요") : "받기 시작";
+    return '<li class="' + (fresh ? "new" : "") + '"><span class="dot' + (e.state === "done" ? " done" : "") + '"></span><span class="lt">' +
+      esc(e.device) + "에서 " + esc(what) + " " + verb + '</span><span class="lw">' + hm(e.at) + "</span></li>";
+  }
+  function addLog(e) {
+    if (!S || e.tid !== S.id) return;
+    show($("sLogPanel"), true);
+    $("sLog").insertAdjacentHTML("afterbegin", logLine(e, true));
+    toast(e.device + "에서 " + (e.state === "done" ? (e.kind === "text" ? "텍스트를 열어 봤어요" : "다 받았어요") : "받기 시작했어요"));
+    if (e.state === "done" && navigator.vibrate) { try { navigator.vibrate(40); } catch (x) { } }
+  }
   function onSignal(m) {
+    if (m.type === "dl") { addLog(m); return; }
     if (m.type === "hello") { $("myAlias").textContent = "이 기기: " + m.alias; return; }
     if (m.type === "peers") { peers = m.peers; renderPeers(); return; }
     if (m.type === "error") { toast(m.message); return; }

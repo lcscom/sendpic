@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>SendPic 관리</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/fonts/pretendard.css">
+<link rel="stylesheet" href="/static/app.css?v=__V__">
+<style>
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}
+@media (min-width:720px){.stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.stat{border-radius:var(--r-l);padding:16px 18px}
+.stat b{display:block;font-size:clamp(20px,5vw,26px);font-weight:780;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--ink-3)}
+.disk{height:8px;border-radius:8px;background:var(--tile);overflow:hidden;margin:10px 0 6px}
+.disk i{display:block;height:100%;background:linear-gradient(90deg,var(--a1),var(--a2))}
+.disk.warn i{background:var(--bad)}
+.rows{list-style:none;margin:0;padding:0}
+.rows li{display:flex;align-items:center;padding:12px 0;border-top:1px solid var(--edge-2)}
+.rows li:first-child{border-top:0}
+.rows .m{flex:1;min-width:0}
+.rows .t{font-weight:640;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rows .s{font-size:13px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.rows button{flex:0 0 auto;margin-left:10px;color:var(--bad);font-size:14px;font-weight:620}
+.badge{display:inline-block;font-size:11.5px;padding:1px 7px;border-radius:7px;background:var(--tile);border:1px solid var(--tile-edge);color:var(--ink-2);margin-left:6px;vertical-align:1px}
+.filter{display:block;width:100%;height:44px;border-radius:14px;border:1px solid var(--tile-edge);background:var(--tile);padding:0 14px;margin-bottom:6px;font-size:15px;color:var(--ink);-webkit-appearance:none}
+</style>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><i class="o1"></i><i class="o2"></i><i class="o3"></i></div>
+<div class="app" style="max-width:1080px">
+  <header class="top">
+    <a class="brand" href="/"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#5B6CFF"/><path d="M9 16.5 22 10l-4.2 13-3-5.3z" fill="#fff"/></svg><span>SendPic 관리</span></a>
+    <a class="chip" href="/">서비스로</a>
+  </header>
+  <div id="denied" class="panel glass hide"><h1 class="title">관리자만 볼 수 있어요</h1><p class="lead">SENDPIC_ADMIN_KAKAO_IDS에 등록된 카카오 계정으로 로그인하세요.</p><a class="btn kakao" href="/auth/kakao/login">카카오 로그인</a></div>
+  <main id="main" class="hide">
+    <div class="stats">
+      <div class="stat glass"><span>디스크</span><b id="sDisk">-</b><div class="disk" id="sDiskBar"><i></i></div><span id="sDiskSub"></span></div>
+      <div class="stat glass"><span>보관 중인 전송</span><b id="sTr">-</b><span id="sTrSub"></span></div>
+      <div class="stat glass"><span>최근 24시간 받기</span><b id="sRecv">-</b><span id="sOnline"></span></div>
+      <div class="stat glass"><span>가입 사용자</span><b id="sUsers">-</b><span id="sQuota"></span></div>
+    </div>
+    <nav class="tabs glass" role="tablist">
+      <button role="tab" class="tab" data-tab="tr" aria-selected="true">전송</button>
+      <button role="tab" class="tab" data-tab="us" aria-selected="false">사용자</button>
+    </nav>
+    <section class="panel glass" id="paneTr">
+      <input class="filter" id="q" placeholder="보낸 사람·종류로 찾기" aria-label="전송 찾기">
+      <ul class="rows" id="trs"></ul>
+    </section>
+    <section class="panel glass hide" id="paneUs"><ul class="rows" id="uss"></ul></section>
+  </main>
+</div>
+<div class="toast hide" id="toast" role="status" aria-live="polite"></div>
+<script>
+(function () {
+  "use strict";
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function size(n) { if (n < 1024) return n + "B"; var u = ["KB", "MB", "GB", "TB"], i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < 3); return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + u[i]; }
+  function when(ts) { if (!ts) return "-"; var d = new Date(ts * 1000); return (d.getMonth() + 1) + "/" + d.getDate() + " " + ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); }
+  function api(m, u) { return fetch(u, { method: m, credentials: "same-origin" }).then(function (r) { return r.json().then(function (j) { if (!r.ok) { var e = new Error(j.detail || r.status); e.status = r.status; throw e; } return j; }); }); }
+  function toast(t) { var el = $("toast"); el.textContent = t; el.classList.remove("hide"); setTimeout(function () { el.classList.add("hide"); }, 2400); }
+  var items = [];
+  function stats() {
+    return api("GET", "/api/admin/stats").then(function (s) {
+      var pct = Math.round(s.disk.used * 100 / s.disk.total);
+      $("sDisk").textContent = pct + "%"; $("sDiskBar").firstChild.style.width = pct + "%";
+      $("sDiskBar").className = "disk" + (pct > 85 ? " warn" : "");
+      $("sDiskSub").textContent = size(s.disk.free) + " 남음, SendPic " + size(s.stored);
+      $("sTr").textContent = s.transfers; $("sTrSub").textContent = size(s.transfer_bytes) + ", 올리는 중 " + s.uploading;
+      $("sRecv").textContent = s.received_24h + "회"; $("sOnline").textContent = "지금 접속 " + s.online + "대";
+      $("sUsers").textContent = s.users; $("sQuota").textContent = "1인 한도 " + size(s.quota);
+      $("main").classList.remove("hide");
+    });
+  }
+  function renderTr() {
+    var k = $("q").value.trim().toLowerCase();
+    var list = items.filter(function (t) { return !k || (t.owner + " " + t.kind + " " + t.status).toLowerCase().indexOf(k) > -1; });
+    $("trs").innerHTML = list.length ? list.map(function (t) {
+      return '<li><div class="m"><div class="t">' + esc(t.owner) + '<span class="badge">' + (t.kind === "text" ? "텍스트" : "파일 " + t.files + "개") + "</span>" +
+        (t.status !== "ready" ? '<span class="badge">올리는 중</span>' : "") + (t.max_dl ? '<span class="badge">' + t.max_dl + "회 제한</span>" : "") + '</div><div class="s">' +
+        size(t.total) + ", " + when(t.created) + " 보냄, " + when(t.expires) + " 만료, " + t.received + "회 받음</div></div>" +
+        '<button data-id="' + t.id + '">삭제</button></li>';
+    }).join("") : '<li class="empty">보관 중인 전송이 없어요.</li>';
+  }
+  function trs() { return api("GET", "/api/admin/transfers").then(function (r) { items = r.items; renderTr(); }); }
+  function uss() {
+    return api("GET", "/api/admin/users").then(function (r) {
+      $("uss").innerHTML = r.items.map(function (u) {
+        return '<li><div class="m"><div class="t">' + esc(u.nickname) + (r.allowlist && !u.allowed ? '<span class="badge">업로드 권한 없음</span>' : "") +
+          '</div><div class="s">회원번호 ' + esc(u.kakao_id) + ", 최근 로그인 " + when(u.last_login) + ", 전송 " + u.transfers + "건 " + size(u.bytes) + "</div></div></li>";
+      }).join("") || '<li class="empty">사용자가 없어요.</li>';
+    });
+  }
+  $("trs").addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (!b) return;
+    if (!confirm("이 전송을 삭제할까요? 받는 사람도 더 이상 받을 수 없어요.")) return;
+    api("DELETE", "/api/admin/transfers/" + b.getAttribute("data-id")).then(function () { toast("삭제했어요"); trs(); stats(); }, function (er) { toast(er.message); });
+  });
+  $("q").addEventListener("input", renderTr);
+  document.querySelector(".tabs").addEventListener("click", function (e) {
+    var b = e.target.closest(".tab"); if (!b) return;
+    var tabs = document.querySelectorAll(".tab"); for (var i = 0; i < tabs.length; i++) tabs[i].setAttribute("aria-selected", tabs[i] === b ? "true" : "false");
+    var us = b.getAttribute("data-tab") === "us";
+    $("paneTr").classList.toggle("hide", us); $("paneUs").classList.toggle("hide", !us);
+    if (us) uss();
+  });
+  stats().then(trs).catch(function (e) { $("denied").classList.remove("hide"); if (e.status === 401) $("denied").querySelector(".lead").textContent = "카카오 로그인 후 다시 열어 주세요."; });
+  setInterval(function () { if (!document.hidden && !$("main").classList.contains("hide")) stats(); }, 15000);
+})();
+</script>
+</body>
+</html>

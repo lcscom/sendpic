@@ -13,6 +13,7 @@
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
 <link rel="manifest" href="/manifest.webmanifest">
+<!--OG-->
 <link rel="stylesheet" href="/static/fonts/pretendard.css">
 <link rel="stylesheet" href="/static/app.css?v=__V__">
 </head>
@@ -130,6 +131,7 @@
             <p>카메라로 찍으면 바로 받아요.</p>
             <button class="chip" id="sCopy">링크 복사</button>
             <button class="chip" id="sShare">공유하기</button>
+            <button class="chip kakao hide" id="sKakao">카카오톡</button>
           </div>
         </div>
       </div>
@@ -143,6 +145,10 @@
         <div class="meter"><i id="sMeter"></i></div>
         <div class="speed" id="sSpeed"></div>
         <ul class="flist" id="sFiles"></ul>
+      </div>
+      <div class="panel glass hide" id="sLogPanel">
+        <h2 class="sh">받은 기록</h2>
+        <ul class="log" id="sLog"></ul>
       </div>
       <div class="foot-act">
         <button class="btn ghost" id="sHome">새로 보내기</button>

@@ -9,6 +9,12 @@
 | 같은 Wi-Fi | LocalSend처럼 "같은 Wi-Fi 기기" 목록 표시. 기기를 누르면 상대가 받기를 누른 뒤 WebRTC로 바로 전송(서버 미경유) |
 | 번호 + 같은 Wi-Fi | 받는 사람이 같은 망이면 서버 업로드를 잠시 멈추고 기기끼리 바로 보낸 뒤, 보관용 서버 업로드를 이어감 |
 | 보관 | VM 디스크 `/var/lib/sendpic`에 1시간/하루/7일(기본). 받기 횟수 제한(1번/5번) |
+| 받기 알림 | 받는 사람이 받기 시작·다 받음 → 보낸 사람 화면에 실시간 표시(기기 종류, 시각), 내 전송에서 받은 기록 다시 보기. IP 원문은 저장하지 않음 |
+| 사진 썸네일 | 받는 목록에 서버가 240px로 줄인 썸네일 표시(첫 요청 때 만들어 저장, 휴대폰 회전 정보 반영) |
+| 카카오톡 공유 | `KAKAO_JS_KEY`를 넣으면 번호 화면에 카카오톡 버튼. 링크를 메신저에 붙이면 미리보기 카드(파일 개수·보관 기한만, 파일 이름은 숨김) |
+| 기간 연장 | 내 전송에서 보관 기간을 지금부터 다시 최대 기간으로 |
+| 용량 한도 | 사용자별 보관 용량 한도 `SENDPIC_USER_QUOTA_GB` (기본 30GB) |
+| 관리자 | `/admin` — 디스크·보관 전송·24시간 받기·접속 기기 수, 전송 검색·삭제, 사용자 목록. `SENDPIC_ADMIN_KAKAO_IDS`에 등록한 계정만 |
 | 골라 받기 | 여러 파일을 받을 때 체크박스로 필요한 것만 선택 → 1개면 그 파일, 여러 개면 고른 것만 ZIP (`/d/<id>/all.zip?ids=…`), 받기 횟수도 고른 파일만 차감 |
 | 화면 | 크리스탈 글래스 UI(오로라 배경·유리 패널, 라이트=펄/다크=나이트), 폰 320px~태블릿·PC 반응형(720px 이상 두 단), 동작 줄이기 설정 존중 |
 | 폴더 보내기 | PC에서 폴더를 고르거나 끌어놓으면 하위 폴더까지 경로 유지, ZIP으로 받을 때 폴더 구조 그대로 |
@@ -35,7 +41,8 @@ sudo systemctl restart sendpic
 2. 앱 설정 → 플랫폼 → Web → 사이트 도메인 `https://s.withpic.app`
 3. 카카오 로그인 → 활성화 ON → Redirect URI `https://s.withpic.app/auth/kakao/callback`
 4. 동의항목 → 닉네임, 프로필 사진
-5. 보안 → Client Secret 사용 시 `KAKAO_CLIENT_SECRET`에 입력
+5. (선택) 카카오톡 공유: 앱 키 → JavaScript 키를 `KAKAO_JS_KEY`에, JavaScript SDK 도메인에 `https://s.withpic.app` 등록
+6. 보안 → Client Secret 사용 시 `KAKAO_CLIENT_SECRET`에 입력
 
 업로드를 특정 계정만 하게 하려면 `SENDPIC_ALLOWED_KAKAO_IDS`에 카카오 회원번호를 쉼표로 넣으세요. 막힌 로그인의 회원번호는 `journalctl -u sendpic`에 `blocked kakao id:`로 남습니다.
 
@@ -109,6 +116,15 @@ sudo systemctl restart sendpic
 ```
 
 만료된 전송, 받기 횟수를 다 쓴 전송, 24시간 넘게 완료되지 않은 업로드는 5분마다 자동 삭제됩니다.
+
+## 테스트
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest -q          # API 자동 테스트 14개 (병렬 업로드·골라 받기·횟수 제한·폴더 경로·텍스트·이어 올리기·미리보기·썸네일·받기 기록·용량 한도·번호 잠금·WebSocket 출처·관리자)
+```
+
+GitHub에 올릴 때마다 `.github/workflows/test.yml`이 같은 테스트를 돌립니다.
 
 ## 로컬 개발
 

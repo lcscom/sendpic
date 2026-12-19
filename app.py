@@ -36,6 +36,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, RedirectResponse,
                                Response, StreamingResponse)
 
@@ -46,6 +47,9 @@ BASE_URL = E("SENDPIC_BASE_URL", "https://s.withpic.app").rstrip("/")
 SECRET = (E("SENDPIC_SECRET") or secrets.token_hex(32)).encode()
 KAKAO_KEY = E("KAKAO_REST_API_KEY", "")
 KAKAO_SECRET = E("KAKAO_CLIENT_SECRET", "")
+KAKAO_JS_KEY = E("KAKAO_JS_KEY", "")                       # 카카오톡 공유 버튼용 (선택)
+ADMIN_IDS = {x.strip() for x in E("SENDPIC_ADMIN_KAKAO_IDS", "").split(",") if x.strip()}
+USER_QUOTA = int(float(E("SENDPIC_USER_QUOTA_GB", "30")) * 1024**3)   # 사용자별 보관 용량 한도
 ALLOWED_IDS = {x.strip() for x in E("SENDPIC_ALLOWED_KAKAO_IDS", "").split(",") if x.strip()}
 TTL_SEC = int(float(E("SENDPIC_TTL_DAYS", "7")) * 86400)
 PIN_TTL = int(E("SENDPIC_PIN_SECONDS", "30"))
@@ -80,6 +84,9 @@ CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT 
 CREATE TABLE IF NOT EXISTS pins(pin TEXT PRIMARY KEY, tid TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chunks(fid INTEGER NOT NULL, idx INTEGER NOT NULL, len INTEGER NOT NULL,
     PRIMARY KEY(fid, idx));
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT NOT NULL, fid INTEGER,
+    kind TEXT NOT NULL, name TEXT, device TEXT, who TEXT, state TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS events_tid ON events(tid);
 CREATE INDEX IF NOT EXISTS files_tid ON files(tid);
 CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
 """)
@@ -215,12 +222,18 @@ def fpath(fid) -> Path:
     return FILES_DIR / str(fid)
 
 
+def thumb_path(fid) -> Path:
+    return FILES_DIR / f"{fid}.thumb.jpg"
+
+
 def delete_transfer(tid):
     for f in q("SELECT id FROM files WHERE tid=?", (tid,)):
-        try:
-            fpath(f["id"]).unlink()
-        except FileNotFoundError:
-            pass
+        for pth in (fpath(f["id"]), thumb_path(f["id"])):
+            try:
+                pth.unlink()
+            except FileNotFoundError:
+                pass
+    q("DELETE FROM events WHERE tid=?", (tid,))
     q("DELETE FROM chunks WHERE fid IN (SELECT id FROM files WHERE tid=?)", (tid,))
     q("DELETE FROM files WHERE tid=?", (tid,))
     q("DELETE FROM pins WHERE tid=?", (tid,))
@@ -292,10 +305,29 @@ def _ver():
     return str(int(max((STATIC_DIR / n).stat().st_mtime for n in ("app.js", "app.css"))))
 
 
-def page():
+def _esc(v):
+    return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def page(tid=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    cfg = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400)})
-    html = html.replace("__CONFIG__", cfg).replace("__V__", _ver())
+    cfg = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "kakaoJs": KAKAO_JS_KEY})
+    # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
+    title, desc, url = "SendPic", "파일을 올리면 6자리 번호로 바로 받는 파일 전송", BASE_URL + "/"
+    t = q("SELECT * FROM transfers WHERE id=? AND expires>?", (tid, int(time.time())), one=True) if tid and TID_RE.match(tid) else None
+    if t:
+        owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
+        who = (owner["nickname"] + "님이 보낸 ") if owner else ""
+        n = q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"]
+        title = f"{who}{'텍스트' if t['kind'] == 'text' else f'파일 {n}개'}"
+        desc = "링크를 누르면 바로 받을 수 있어요. " + time.strftime("%m월 %d일 %H:%M까지", time.localtime(t["expires"]))
+        url = f"{BASE_URL}/r/{tid}"
+    og = (f'<meta property="og:type" content="website"><meta property="og:site_name" content="SendPic">'
+          f'<meta property="og:title" content="{_esc(title)}"><meta property="og:description" content="{_esc(desc)}">'
+          f'<meta property="og:url" content="{_esc(url)}"><meta property="og:image" content="{BASE_URL}/static/og.jpg">'
+          f'<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
+          f'<meta name="twitter:card" content="summary_large_image">')
+    html = html.replace("__CONFIG__", cfg).replace("__V__", _ver()).replace("<!--OG-->", og)
     return nocache(HTMLResponse(html))
 
 
@@ -309,7 +341,7 @@ def index():
 
 @app.get("/r/{tid}")
 def receive_page(tid: str):
-    return page()
+    return page(tid)
 
 
 @app.get("/sw.js")
@@ -401,7 +433,11 @@ def logout():
 @app.get("/api/me")
 def me(req: Request):
     u = user_from_cookies(req.cookies)
-    return nocache(JSONResponse({"user": dict(nickname=u["nickname"], image=u["image"]) if u else None}))
+    return nocache(JSONResponse({"user": dict(nickname=u["nickname"], image=u["image"], admin=is_admin(u)) if u else None}))
+
+
+def is_admin(u):
+    return bool(u) and (u["kakao_id"] in ADMIN_IDS or (DEV_INSECURE and u["kakao_id"] == "dev-user"))
 
 
 # ---------------------------------------------------------------- 보내기 (로그인 필요)
@@ -421,6 +457,11 @@ async def create_transfer(req: Request):
         total += int(f["size"])
     if total > MAX_TRANSFER:
         raise HTTPException(413, f"전송 1건은 최대 {MAX_TRANSFER / 1024**3:g}GB까지입니다.")
+    used = q("SELECT COALESCE(SUM(total),0) s FROM transfers WHERE owner=? AND expires>?",
+             (u["kakao_id"], int(time.time())), one=True)["s"]
+    if used + total > USER_QUOTA:
+        raise HTTPException(413, f"보관 용량 한도({USER_QUOTA / 1024**3:g}GB)를 넘어요. 지금 {used / 1024**3:.1f}GB 사용 중이에요. "
+                                 "내 전송에서 다 받은 전송을 지우세요.")
     if shutil.disk_usage(FILES_DIR).free - total < MIN_FREE:
         raise HTTPException(507, "서버 저장 공간이 부족합니다.")
     ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
@@ -584,7 +625,9 @@ def my(req: Request):
     for t in q("SELECT * FROM transfers WHERE owner=? AND expires>=? ORDER BY created DESC LIMIT 50",
                (u["kakao_id"], int(time.time()))):
         fs = q("SELECT name,size,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
+        last = q("SELECT at, device FROM events WHERE tid=? AND state='done' ORDER BY id DESC LIMIT 1", (t["id"],), one=True)
         out.append({"id": t["id"], "status": t["status"], "created": t["created"], "expires": t["expires"], "kind": t["kind"],
+                    "last_at": last["at"] if last else None, "last_device": last["device"] if last else None,
                     "total": t["total"], "max_downloads": t["max_dl"], "count": len(fs),
                     "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0])})
     return nocache(JSONResponse({"items": out}))
@@ -604,15 +647,75 @@ def info(tid: str):
     owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
     files = [dict(id=f["id"], name=f["name"], path=f["path"], size=f["size"], received=f["received"],
                   contig=f["contig"], left=(max(0, m - f["downloads"]) if m else None),
-                  preview=(not m and t["kind"] == "files" and preview_type(f["name"]) or None))
+                  preview=(not m and t["kind"] == "files" and preview_type(f["name"]) or None),
+                  thumb=bool(not m and t["kind"] == "files" and f["name"].rsplit(".", 1)[-1].lower() in THUMB_EXT))
              for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
     return nocache(JSONResponse({"id": tid, "kind": t["kind"], "status": t["status"], "expires": t["expires"], "total": t["total"],
                                  "max_downloads": m, "sender": owner["nickname"] if owner else "",
                                  "files": files}))
 
 
+# ---------------------------------------------------------------- 받기 기록 · 보낸 사람 실시간 알림
+_watchers: dict = {}   # tid -> set(WebSocket) : 보낸 사람(소유자)의 열린 화면들
+
+
+def device_of(ua: str) -> str:
+    ua = ua or ""
+    if "iPad" in ua or ("Macintosh" in ua and "Mobile" in ua):
+        return "iPad"
+    for key, name in (("iPhone", "iPhone"), ("Android", "Android"), ("Windows", "Windows PC"),
+                      ("Macintosh", "Mac"), ("CrOS", "Chromebook"), ("Linux", "Linux")):
+        if key in ua:
+            return name
+    if ua.startswith("curl") or "Wget" in ua:
+        return "명령줄"
+    return "기기"
+
+
+def who_of(req: Request) -> str:
+    """같은 사람이 여러 번 받았는지 구분용 (IP 원문은 저장하지 않음)"""
+    ip = ip_of(req.headers, req.client)
+    return hmac.new(SECRET, ip.encode(), hashlib.sha256).hexdigest()[:10]
+
+
+async def notify(tid, payload):
+    for ws in list(_watchers.get(tid, ())):
+        try:
+            await ws.send_text(json.dumps(payload))
+        except Exception:
+            _watchers.get(tid, set()).discard(ws)
+
+
+async def log_event(tid, fid, kind, name, req_meta, state):
+    device, who = req_meta
+    now = int(time.time())
+    q("INSERT INTO events(tid,fid,kind,name,device,who,state,at) VALUES(?,?,?,?,?,?,?,?)",
+      (tid, fid, kind, name, device, who, state, now))
+    await notify(tid, {"type": "dl", "tid": tid, "kind": kind, "name": name, "device": device, "state": state, "at": now})
+
+
+def meta_of(req: Request):
+    return device_of(req.headers.get("user-agent", "")), who_of(req)
+
+
+@app.get("/api/transfers/{tid}/events")
+def events(tid: str, req: Request):
+    owned(tid, require_user(req))
+    rows = q("SELECT kind,name,device,state,at FROM events WHERE tid=? ORDER BY id DESC LIMIT 200", (tid,))
+    return nocache(JSONResponse({"events": [dict(r) for r in rows]}))
+
+
+@app.post("/api/transfers/{tid}/extend")
+def extend(tid: str, req: Request):
+    """보관 기간을 지금부터 최대 기간(기본 7일)으로 다시 늘림"""
+    t = owned(tid, require_user(req))
+    new = max(t["expires"], int(time.time()) + TTL_SEC)
+    q("UPDATE transfers SET expires=? WHERE id=?", (new, tid))
+    return {"expires": new}
+
+
 @app.post("/api/r/{tid}/text")
-def open_text(tid: str, req: Request):
+async def open_text(tid: str, req: Request):
     t = live_transfer(tid)
     if t["kind"] != "text":
         raise HTTPException(404)
@@ -620,6 +723,7 @@ def open_text(tid: str, req: Request):
     if t["max_dl"] and f["downloads"] >= t["max_dl"]:
         raise HTTPException(410, "열람 가능 횟수를 모두 사용했습니다.")
     q("UPDATE files SET downloads=downloads+1 WHERE id=?", (f["id"],))
+    await log_event(tid, f["id"], "text", "텍스트", meta_of(req), "done")
     return nocache(JSONResponse({"text": t["text"]}))
 
 
@@ -664,6 +768,45 @@ def preview(tid: str, fid: int):
     if kind != "pdf":   # 브라우저 내장 PDF 뷰어는 sandbox에서 막히므로 PDF만 제외
         resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'"
     return resp
+
+
+THUMB_EXT = {"jpg", "jpeg", "png", "gif", "webp", "bmp"}
+
+
+def _make_thumb(src, dst):
+    from PIL import Image, ImageOps
+    Image.MAX_IMAGE_PIXELS = 80_000_000          # 압축 폭탄 방지
+    with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im)         # 휴대폰 사진 회전 정보 반영
+        im.thumbnail((240, 240))
+        if im.mode not in ("RGB", "L"):
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.convert("RGBA").split()[-1])
+            im = bg
+        tmp = dst.with_suffix(".tmp")
+        im.convert("RGB").save(tmp, "JPEG", quality=78, optimize=False)
+        os.replace(tmp, dst)
+
+
+@app.get("/t/{tid}/{fid}")
+async def thumbnail(tid: str, fid: int):
+    """사진 목록용 작은 썸네일 (서버에서 240px로 줄여 저장, 데이터 절약)"""
+    t = live_transfer(tid)
+    if t["max_dl"]:
+        raise HTTPException(403)
+    f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
+    if not f or f["name"].rsplit(".", 1)[-1].lower() not in THUMB_EXT or f["size"] > 60 * 1024 * 1024:
+        raise HTTPException(404)
+    if f["contig"] < f["size"]:
+        raise HTTPException(409)
+    dst = thumb_path(fid)
+    if not dst.exists():
+        try:
+            await asyncio.to_thread(_make_thumb, fpath(fid), dst)
+        except Exception:
+            raise HTTPException(404)
+    return FileResponse(dst, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400",
+                                                               "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/qr.svg")
@@ -741,10 +884,15 @@ async def dl_zip(tid: str, req: Request, ids: str = ""):
             i += 1
         seen.add(name)
         items.append((name, f["id"]))
+    bg = None
     if first_request(req):   # 고른 파일만 횟수 차감
         q(f"UPDATE files SET downloads=downloads+1 WHERE id IN ({','.join('?' * len(rows))})",
           tuple(f["id"] for f in rows))
-    return StreamingResponse(_zip_iter(items), media_type="application/zip", headers={
+        label = f"ZIP {len(rows)}개" + ("" if len(rows) == len(q("SELECT id FROM files WHERE tid=?", (tid,))) else " (골라 받기)")
+        m = meta_of(req)
+        await log_event(tid, None, "zip", label, m, "start")
+        bg = BackgroundTask(log_event, tid, None, "zip", label, m, "done")   # 스트림을 끝까지 보낸 뒤 실행
+    return StreamingResponse(_zip_iter(items), background=bg, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="sendpic-{time.strftime("%Y%m%d")}.zip"',
         "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
@@ -793,13 +941,83 @@ async def dl_file(tid: str, fid: int, req: Request):
     first = first_request(req)
     if first and t["max_dl"] and f["downloads"] >= t["max_dl"]:
         raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
+    bg = None
     if first:
         q("UPDATE files SET downloads=downloads+1 WHERE id=?", (fid,))
+        m = meta_of(req)
+        await log_event(tid, fid, "file", f["name"], m, "start")
+        bg = BackgroundTask(log_event, tid, fid, "file", f["name"], m, "done")   # 끝까지 보낸 뒤에만 '다 받음'
     if f["contig"] >= f["size"]:   # 다 올라온 파일: Range(이어받기·다운로드 관리자 분할 받기) 지원
-        return nocache(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream"))
+        return nocache(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream", background=bg))
     # 아직 올라오는 중: 크기를 미리 알려주고 올라오는 대로 흘려보냄 (업로드 끝날 때까지 기다리지 않음)
-    return StreamingResponse(_follow(fid), media_type="application/octet-stream",
+    return StreamingResponse(_follow(fid), media_type="application/octet-stream", background=bg,
                              headers=_dl_headers(f["name"], f["size"]))
+
+
+# ---------------------------------------------------------------- 관리자 (SENDPIC_ADMIN_KAKAO_IDS)
+def require_admin(req: Request):
+    u = require_user(req)
+    if not is_admin(u):
+        raise HTTPException(403, "관리자만 볼 수 있어요.")
+    return u
+
+
+@app.get("/admin")
+def admin_page():
+    html = (STATIC_DIR / "admin.html").read_text(encoding="utf-8").replace("__V__", _ver())
+    return nocache(HTMLResponse(html))
+
+
+def _dir_size(d):
+    return sum(e.stat().st_blocks * 512 for e in os.scandir(d) if e.is_file())   # 희소 파일은 실제 사용량 기준
+
+
+@app.get("/api/admin/stats")
+async def admin_stats(req: Request):
+    require_admin(req)
+    du = shutil.disk_usage(FILES_DIR)
+    now = int(time.time())
+    row = q("""SELECT COUNT(*) n, COALESCE(SUM(total),0) bytes,
+                      SUM(CASE WHEN status='uploading' THEN 1 ELSE 0 END) up FROM transfers WHERE expires>?""", (now,), one=True)
+    day = q("SELECT COUNT(*) c FROM events WHERE state='done' AND at>?", (now - 86400,), one=True)["c"]
+    return nocache(JSONResponse({
+        "disk": {"total": du.total, "used": du.used, "free": du.free},
+        "stored": await asyncio.to_thread(_dir_size, FILES_DIR),
+        "transfers": row["n"], "transfer_bytes": row["bytes"], "uploading": row["up"] or 0,
+        "users": q("SELECT COUNT(*) c FROM users", one=True)["c"], "received_24h": day,
+        "online": sum(len(r) for r in _rooms.values()), "quota": USER_QUOTA}))
+
+
+@app.get("/api/admin/transfers")
+def admin_transfers(req: Request):
+    require_admin(req)
+    rows = q("""SELECT t.*, u.nickname, (SELECT COUNT(*) FROM files f WHERE f.tid=t.id) n,
+                       (SELECT COUNT(*) FROM events e WHERE e.tid=t.id AND e.state='done') got
+                FROM transfers t LEFT JOIN users u ON u.kakao_id=t.owner WHERE t.expires>? ORDER BY t.created DESC LIMIT 500""",
+             (int(time.time()),))
+    return nocache(JSONResponse({"items": [{"id": r["id"], "owner": r["nickname"] or r["owner"], "kind": r["kind"],
+                                            "status": r["status"], "files": r["n"], "total": r["total"], "created": r["created"],
+                                            "expires": r["expires"], "max_dl": r["max_dl"], "received": r["got"]} for r in rows]}))
+
+
+@app.delete("/api/admin/transfers/{tid}")
+def admin_delete(tid: str, req: Request):
+    require_admin(req)
+    delete_transfer(tid)
+    return {"ok": True}
+
+
+@app.get("/api/admin/users")
+def admin_users(req: Request):
+    require_admin(req)
+    now = int(time.time())
+    rows = q("""SELECT u.*, (SELECT COUNT(*) FROM transfers t WHERE t.owner=u.kakao_id AND t.expires>?) n,
+                       (SELECT COALESCE(SUM(total),0) FROM transfers t WHERE t.owner=u.kakao_id AND t.expires>?) bytes
+                FROM users u ORDER BY u.last_login DESC LIMIT 500""", (now, now))
+    return nocache(JSONResponse({"items": [{"kakao_id": r["kakao_id"], "nickname": r["nickname"], "last_login": r["last_login"],
+                                            "transfers": r["n"], "bytes": r["bytes"],
+                                            "allowed": (not ALLOWED_IDS) or r["kakao_id"] in ALLOWED_IDS} for r in rows],
+                                 "allowlist": bool(ALLOWED_IDS)}))
 
 
 # ---------------------------------------------------------------- 같은 망 직접 전송 (LocalSend 방식)
@@ -874,6 +1092,7 @@ async def ws_signal(ws: WebSocket):
                     row = q("SELECT owner FROM transfers WHERE id=?", (t,), one=True)
                     if row and row["owner"] == u["kakao_id"]:
                         peer["sending"] = t
+                        _watchers.setdefault(t, set()).add(ws)
                         # 이미 같은 망에서 이 전송을 기다리는 받는 사람이 있으면 알림
                         for o in _rooms.get(room, {}).values():
                             if o["tid"] == t:
@@ -896,6 +1115,10 @@ async def ws_signal(ws: WebSocket):
         print("ws error:", e)
     finally:
         _rooms.get(room, {}).pop(pid, None)
+        for t_, set_ in list(_watchers.items()):
+            set_.discard(ws)
+            if not set_:
+                _watchers.pop(t_, None)
         if room in _rooms and not _rooms[room]:
             del _rooms[room]
         await _broadcast_peers(room)

@@ -6,3 +6,4 @@ data/
 *.db-shm
 .env
 /etc/
+.pytest_cache/

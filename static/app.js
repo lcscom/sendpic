@@ -1,0 +1,631 @@
+/* SendPic 클라이언트 — iOS 15 Safari(아이폰 6s) / Android 10 Chrome(픽셀 1) 이상 호환
+   ES2017까지만 사용: optional chaining(?.) / nullish(??) / Blob.arrayBuffer 미사용 */
+(function () {
+  "use strict";
+  var C = window.SP || {}, BASE = C.base, PIN_TTL = C.pinTtl || 30;
+  var P2P_MAX = 1024 * 1024 * 1024;  // 직접 전송은 받는 기기 메모리에 모으므로 1GB까지
+  var CHUNK = 8 * 1024 * 1024;        // 서버 업로드 청크 (Cloudflare 100MB 제한 회피)
+  var DC_PIECE = 16 * 1024;           // WebRTC 메시지 크기 (구형 Safari 호환)
+  var ICE = [{ urls: "stun:stun.l.google.com:19302" }];
+  var HAS_RTC = typeof window.RTCPeerConnection === "function";
+
+  // ---------------------------------------------------------- 유틸
+  function $(id) { return document.getElementById(id); }
+  function show(el, on) { el.classList[on ? "remove" : "add"]("hide"); }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function size(n) {
+    if (n < 1024) return n + "B";
+    var u = ["KB", "MB", "GB", "TB"], i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + u[i];
+  }
+  function until(ts) {
+    var d = new Date(ts * 1000), now = new Date();
+    var hm = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+    if (d.toDateString() === now.toDateString()) return "오늘 " + hm + "까지";
+    return (d.getMonth() + 1) + "월 " + d.getDate() + "일 " + hm + "까지";
+  }
+  function ext(name) {
+    var m = /\.([A-Za-z0-9]{1,5})$/.exec(name);
+    return m ? m[1] : "file";
+  }
+  var toastT;
+  function toast(msg) {
+    var t = $("toast"); t.textContent = msg; show(t, true);
+    clearTimeout(toastT); toastT = setTimeout(function () { show(t, false); }, 2600);
+  }
+  function api(method, url, body) {
+    return fetch(url, {
+      method: method, credentials: "same-origin",
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.text().then(function (t) {
+        var j = {}; try { j = t ? JSON.parse(t) : {}; } catch (e) { }
+        if (!r.ok) { var e = new Error(j.detail || "요청을 처리하지 못했어요 (" + r.status + ")"); e.status = r.status; throw e; }
+        return j;
+      });
+    });
+  }
+  function copyText(t) {
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = t; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.top = "-1000px";
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+      var ok = false; try { ok = document.execCommand("copy"); } catch (e) { }
+      document.body.removeChild(ta);
+      if (ok) toast("링크를 복사했어요"); else window.prompt("링크를 복사하세요", t);
+    }
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast("링크를 복사했어요"); }, fallback);
+    else fallback();
+  }
+  function deviceName() {
+    var ua = navigator.userAgent;
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+    if (/iPhone|iPod/.test(ua)) return "iPhone";
+    if (/Android/.test(ua)) return /Mobile/.test(ua) ? "Android" : "태블릿";
+    if (/Mac/.test(ua)) return "Mac";
+    if (/Windows/.test(ua)) return "PC";
+    return "기기";
+  }
+  var ICONS = {
+    phone: '<svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
+    desk: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg>'
+  };
+  function saveBlob(blob, name) {
+    var url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = name; a.rel = "noopener";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+  function canShareFile(f) { try { return !!(navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { return false; } }
+  var wakeLock = null;
+  function keepAwake(on) {
+    try {
+      if (on && navigator.wakeLock && !wakeLock) navigator.wakeLock.request("screen").then(function (w) { wakeLock = w; }, function () { });
+      if (!on && wakeLock) { wakeLock.release(); wakeLock = null; }
+    } catch (e) { }
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function closest(el, sel) {
+    while (el && el.nodeType === 1) { if (el.matches ? el.matches(sel) : el.webkitMatchesSelector(sel)) return el; el = el.parentNode; }
+    return null;
+  }
+
+  // ---------------------------------------------------------- 시트
+  function openSheet(html) { $("sheet").innerHTML = html; show($("sheet"), true); show($("sheetBg"), true); }
+  function closeSheet() { show($("sheet"), false); show($("sheetBg"), false); }
+  $("sheetBg").addEventListener("click", function () { if (!p2pActive) closeSheet(); });
+
+  // ---------------------------------------------------------- 로그인 상태
+  var me = null;
+  function loadMe() {
+    return api("GET", "/api/me").then(function (r) {
+      me = r.user;
+      var acc = $("account");
+      if (me) {
+        acc.innerHTML = (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "") + '<span class="name">' + esc(me.nickname) + '</span><button id="logout">로그아웃</button>';
+        $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
+      } else acc.innerHTML = "";
+      show($("sendLogin"), !me); show($("sendReady"), !!me); show($("tabMine"), !!me);
+    }).catch(function () { show($("sendLogin"), true); });
+  }
+
+  // ---------------------------------------------------------- 탭
+  function setTab(name) {
+    var tabs = document.querySelectorAll(".tab"), panes = document.querySelectorAll(".pane"), i;
+    for (i = 0; i < tabs.length; i++) tabs[i].setAttribute("aria-selected", tabs[i].getAttribute("data-tab") === name ? "true" : "false");
+    for (i = 0; i < panes.length; i++) show(panes[i], panes[i].getAttribute("data-pane") === name);
+    if (name === "recv") setTimeout(function () { $("pinInput").focus(); }, 50);
+    if (name === "mine") loadMine();
+  }
+  document.querySelector(".tabs").addEventListener("click", function (e) {
+    var b = closest(e.target, ".tab"); if (b) setTab(b.getAttribute("data-tab"));
+  });
+
+  // 옵션 세그먼트
+  var opts = { ttl: 604800, dl: 0 };
+  var segs = document.querySelectorAll(".seg");
+  for (var si = 0; si < segs.length; si++) {
+    segs[si].addEventListener("click", function (e) {
+      var b = closest(e.target, "button"); if (!b) return;
+      var bs = this.querySelectorAll("button");
+      for (var k = 0; k < bs.length; k++) bs[k].classList.remove("on");
+      b.classList.add("on"); opts[this.getAttribute("data-name")] = +b.getAttribute("data-v");
+    });
+  }
+
+  // ---------------------------------------------------------- 라우팅
+  var rm = location.pathname.match(/^\/r\/([A-Za-z0-9_-]{16,40})\/?$/);
+  var RECV_TID = rm ? rm[1] : null;
+  var err = (location.search.match(/[?&]e=(\w+)/) || [])[1];
+  var ERRS = {
+    pin: "번호가 맞지 않거나 " + PIN_TTL + "초가 지났어요. 지금 화면의 번호를 넣으세요.",
+    limit: "번호를 너무 많이 틀렸어요. 10분 뒤에 다시 넣으세요.",
+    login: "카카오 로그인을 마치지 못했어요. 다시 로그인하세요.",
+    denied: "이 카카오 계정은 보내기 권한이 없어요."
+  };
+  $("pinTtlTxt").textContent = PIN_TTL;
+  loadMe();
+  if (RECV_TID) { show($("home"), false); show($("receive"), true); loadReceive(); }
+  else if (err) { if (err === "pin" || err === "limit") setTab("recv"); toast(ERRS[err] || "문제가 생겼어요. 다시 시도하세요."); history.replaceState(null, "", "/"); }
+  else if (location.hash === "#recv") setTab("recv");
+
+  // ---------------------------------------------------------- 받기: 번호 입력
+  var pinInput = $("pinInput"), cells = $("cells").children, redeeming = false;
+  function paintCells() {
+    var v = pinInput.value, focused = document.activeElement === pinInput;
+    for (var i = 0; i < 6; i++) {
+      cells[i].textContent = v.charAt(i);
+      cells[i].className = focused && i === Math.min(v.length, 5) ? "cur" : "";
+    }
+    $("pinGo").disabled = v.length !== 6;
+  }
+  pinInput.addEventListener("input", function () {
+    var v = pinInput.value.replace(/\D/g, "").slice(0, 6);
+    if (v !== pinInput.value) pinInput.value = v;
+    $("cells").classList.remove("err"); paintCells();
+    if (v.length === 6) redeem(v);
+  });
+  pinInput.addEventListener("focus", paintCells);
+  pinInput.addEventListener("blur", paintCells);
+  $("pinForm").addEventListener("submit", function (e) { e.preventDefault(); redeem(pinInput.value); });
+  $("pinGo").onclick = function () { redeem(pinInput.value); };
+  function redeem(pin) {
+    if (pin.length !== 6 || redeeming) return;
+    redeeming = true; $("pinGo").disabled = true; $("pinGo").textContent = "확인 중";
+    api("POST", "/api/redeem", { pin: pin }).then(function (r) { location.href = "/r/" + r.id; })
+      .catch(function (e) {
+        toast(e.status === 404 ? ERRS.pin : e.message);
+        $("cells").classList.add("err"); pinInput.value = ""; pinInput.focus(); paintCells();
+      }).then(function () { redeeming = false; $("pinGo").textContent = "파일 받기"; });
+  }
+  paintCells();
+
+  // ---------------------------------------------------------- 받기 화면
+  var recvData = null, recvTimer = null, p2pGot = {}, p2pActive = false;
+  function loadReceive() {
+    api("GET", "/api/r/" + RECV_TID).then(function (d) {
+      recvData = d; renderReceive();
+      clearTimeout(recvTimer);
+      if (d.status !== "ready") recvTimer = setTimeout(loadReceive, 2000);
+    }).catch(function (e) {
+      $("rTitle").textContent = "받을 수 없는 파일이에요";
+      $("rSub").textContent = e.status === 404 ? "보관 기간이 끝났거나 보낸 사람이 삭제했어요." : e.message;
+      show($("rAll"), false); $("rFiles").innerHTML = "";
+    });
+  }
+  function note(el, msg, cls) { el.className = "note " + (cls || ""); el.textContent = msg; show(el, !!msg); }
+  function renderReceive() {
+    var d = recvData, ready = d.status === "ready", left0 = 0;
+    $("rTitle").textContent = (d.sender ? d.sender + "님이 보낸 " : "") + "파일 " + d.files.length + "개";
+    $("rSub").textContent = size(d.total) + ", " + until(d.expires) + " 받을 수 있어요." +
+      (d.max_downloads === 1 ? " 한 번 받으면 사라져요." : d.max_downloads ? " 파일마다 " + d.max_downloads + "번까지 받을 수 있어요." : "");
+    $("rFiles").innerHTML = d.files.map(function (f) {
+      var done = f.received >= f.size, pct = f.size ? Math.floor(f.received * 100 / f.size) : 100;
+      var gone = f.left === 0, got = p2pGot[f.name + "|" + f.size];
+      if (gone) left0++;
+      var sub = size(f.size) + (done ? "" : ", 올리는 중 " + pct + "%") + (got ? ", 이 기기에 받음" : "") +
+        (f.left != null && !gone ? ", " + f.left + "번 남음" : "");
+      var act = gone ? '<span class="fstate">다 받음</span>'
+        : done ? '<a class="fbtn" href="/d/' + RECV_TID + "/" + f.id + '" download>받기</a>'
+        : '<span class="fstate">' + pct + "%</span>";
+      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) +
+        '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
+    }).join("");
+    var all = $("rAll");
+    show(all, ready && left0 < d.files.length);
+    if (d.files.length > 1) { all.href = "/d/" + RECV_TID + "/all.zip"; all.textContent = "모두 받기 (ZIP, " + size(d.total) + ")"; }
+    else if (d.files.length) { all.href = "/d/" + RECV_TID + "/" + d.files[0].id; all.textContent = "받기 (" + size(d.total) + ")"; }
+    all.setAttribute("download", "");
+    if (!p2pActive && !$("rNote").classList.contains("ok")) {
+      note($("rNote"), ready ? "" : "보내는 사람이 아직 올리고 있어요. 다 올라간 파일부터 받을 수 있어요.", "");
+    }
+  }
+
+  // ---------------------------------------------------------- 보내기
+  var picker = $("picker"), fileInput = $("fileInput");
+  ["dragenter", "dragover"].forEach(function (ev) { picker.addEventListener(ev, function (e) { e.preventDefault(); picker.classList.add("over"); }); });
+  ["dragleave", "drop"].forEach(function (ev) { picker.addEventListener(ev, function () { picker.classList.remove("over"); }); });
+  picker.addEventListener("drop", function (e) { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) startSend(e.dataTransfer.files); });
+  fileInput.addEventListener("change", function () { if (fileInput.files.length) startSend(fileInput.files); fileInput.value = ""; });
+
+  var S = null;
+  function startSend(list) {
+    var files = Array.prototype.slice.call(list);
+    api("POST", "/api/transfers", {
+      files: files.map(function (f) { return { name: f.name, size: f.size }; }),
+      ttl: opts.ttl, max_downloads: opts.dl
+    }).then(function (r) {
+      var total = 0; files.forEach(function (f) { total += f.size; });
+      S = { id: r.id, link: r.link, files: files, total: total, ids: r.files.map(function (x) { return x.id; }),
+        sent: files.map(function () { return 0; }), paused: false, done: false, canceled: false };
+      show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
+      setPin(r); renderSendFiles(); keepAwake(true);
+      wsSend({ type: "watch", tid: r.id });
+      uploadAll();
+    }).catch(function (e) {
+      if (e.status === 401) { toast("카카오 로그인이 풀렸어요. 다시 로그인하세요."); loadMe(); } else toast(e.message);
+    });
+  }
+  function renderSendFiles() {
+    $("sFiles").innerHTML = S.files.map(function (f, i) {
+      var pct = f.size ? Math.floor(S.sent[i] * 100 / f.size) : 100;
+      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) +
+        '</div><div class="fsub">' + size(f.size) + '</div></div><span class="fstate">' + (pct >= 100 ? "완료" : pct + "%") + "</span></li>";
+    }).join("");
+  }
+  function sendProgress(label, pct, cls) {
+    $("sStatus").textContent = label;
+    $("sPct").textContent = pct == null ? "" : pct + "%";
+    $("sMeter").style.width = (pct == null ? 100 : pct) + "%";
+    $("sMeter").parentNode.parentNode.className = "progress " + (cls || "");
+  }
+  function updateSendStatus() {
+    if (!S || p2pActive || S.done) return;
+    var sent = 0; S.sent.forEach(function (n) { sent += n; });
+    sendProgress("올리는 중 " + size(sent) + " / " + size(S.total), S.total ? Math.floor(sent * 100 / S.total) : 100, "");
+  }
+
+  // 번호 (30초마다 새로 발급)
+  var pinTick = null, pinBusy = false;
+  function setPin(r) {
+    S.pinEnd = Date.now() + r.pin_ttl * 1000;
+    var d = $("sDigits");
+    d.innerHTML = r.pin.split("").map(function (c) { return "<b>" + c + "</b>"; }).join("");
+    d.setAttribute("aria-label", "받을 번호 " + r.pin.split("").join(" "));
+    d.classList.remove("fresh"); void d.offsetWidth; d.classList.add("fresh");
+    $("sQr").src = "/api/qr.svg?d=" + encodeURIComponent(r.pin_url);
+    clearInterval(pinTick); pinTick = setInterval(tickPin, 250); tickPin();
+  }
+  function tickPin() {
+    if (!S) return;
+    var left = Math.max(0, S.pinEnd - Date.now()), sec = Math.ceil(left / 1000);
+    $("sFuse").style.width = (left / (PIN_TTL * 10)) + "%";
+    $("sFuse").parentNode.className = "fuse" + (sec <= 5 ? " low" : "");
+    $("sSec").textContent = sec + "초 뒤 새 번호";
+    if (left <= 0 && !pinBusy && !document.hidden && !S.canceled) {
+      pinBusy = true;
+      api("POST", "/api/transfers/" + S.id + "/pin").then(setPin)
+        .catch(function (e) { $("sSec").textContent = e.status === 410 ? "보관 기간이 끝났어요" : "새 번호를 받지 못했어요"; })
+        .then(function () { pinBusy = false; });
+    }
+  }
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) tickPin(); });
+  $("sCopy").onclick = function () { copyText(S.link); };
+  $("sShare").onclick = function () {
+    if (navigator.share) navigator.share({ title: "SendPic", text: "SendPic으로 파일을 보냈어요", url: S.link }).catch(function () { });
+    else copyText(S.link);
+  };
+  $("sHome").onclick = function () {
+    if (S && !S.done && !confirm("아직 올리는 중이에요. 나가면 올리기가 멈춰요. 나갈까요?")) return;
+    S && (S.canceled = !S.done); location.href = "/";
+  };
+  $("sDel").onclick = function () {
+    if (!confirm("이 전송을 삭제할까요? 받는 사람도 더 이상 받을 수 없어요.")) return;
+    S.canceled = true;
+    api("DELETE", "/api/transfers/" + S.id).then(function () { location.href = "/"; }).catch(function (e) { toast(e.message); });
+  };
+  window.addEventListener("beforeunload", function (e) { if (S && !S.done && !S.canceled) { e.preventDefault(); e.returnValue = ""; } });
+
+  function putChunk(i, offset, blob) {
+    return new Promise(function (resolve, reject) {
+      var x = new XMLHttpRequest();
+      x.open("PUT", "/api/transfers/" + S.id + "/files/" + S.ids[i] + "?offset=" + offset);
+      x.withCredentials = true; x.timeout = 120000;
+      x.upload.onprogress = function (e) { S.sent[i] = offset + e.loaded; updateSendStatus(); };
+      x.onload = function () {
+        var j = {}; try { j = JSON.parse(x.responseText); } catch (e) { }
+        if (x.status === 200 || x.status === 409) resolve(j.received);
+        else { var er = new Error(j.detail || "올리지 못했어요 (" + x.status + ")"); er.status = x.status; reject(er); }
+      };
+      x.onerror = x.ontimeout = function () { reject(new Error("net")); };
+      x.send(blob);
+    });
+  }
+  async function uploadAll() {
+    for (var i = 0; i < S.files.length; i++) {
+      var f = S.files[i], off = 0, fails = 0;
+      while (off < f.size) {
+        if (S.canceled) return;
+        while (S.paused) await sleep(400);
+        try {
+          off = await putChunk(i, off, f.slice(off, Math.min(off + CHUNK, f.size)));
+          S.sent[i] = off; fails = 0;
+        } catch (e) {
+          if (e.status === 401 || e.status === 404 || e.status === 413) { sendProgress(e.message, null, "err"); return; }
+          fails++;
+          sendProgress("연결이 끊겼어요. 다시 잇는 중 (" + fails + "번째)", null, "err");
+          await sleep(Math.min(30000, 1000 * Math.pow(2, Math.min(fails, 5))));
+        }
+      }
+      renderSendFiles();
+    }
+    try {
+      await api("POST", "/api/transfers/" + S.id + "/complete");
+      S.done = true; keepAwake(false);
+      if (!p2pActive) sendProgress("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done");
+    } catch (e) { sendProgress(e.message, null, "err"); }
+  }
+
+  // ---------------------------------------------------------- 내 전송
+  function loadMine() {
+    api("GET", "/api/my").then(function (r) {
+      var ul = $("mine");
+      if (!r.items.length) { ul.innerHTML = '<li class="empty">아직 보낸 파일이 없어요. 보내기에서 파일을 고르면 여기에 쌓여요.</li>'; return; }
+      ul.innerHTML = r.items.map(function (t) {
+        var dl = t.max_downloads ? t.downloads + "/" + t.max_downloads + "번 받음" : t.downloads + "번 받음";
+        return '<li data-id="' + t.id + '"><div class="fname">' + esc(t.first) + (t.count > 1 ? " 외 " + (t.count - 1) + "개" : "") + "</div>" +
+          '<div class="fsub">' + size(t.total) + ", " + (t.status === "ready" ? until(t.expires) : "올리다 멈춤") + ", " + dl + '<span class="livepin"></span></div>' +
+          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button>' : "") +
+          '<button data-a="del" class="rm">삭제</button></div></li>';
+      }).join("");
+    }).catch(function () { });
+  }
+  $("mine").addEventListener("click", function (e) {
+    var b = closest(e.target, "button"); if (!b) return;
+    var li = closest(b, "li"), id = li.getAttribute("data-id"), a = b.getAttribute("data-a");
+    if (a === "copy") copyText(BASE + "/r/" + id);
+    if (a === "del" && confirm("이 전송을 삭제할까요?")) api("DELETE", "/api/transfers/" + id).then(loadMine);
+    if (a === "pin") api("POST", "/api/transfers/" + id + "/pin").then(function (r) {
+      var sp = li.querySelector(".livepin"); sp.textContent = r.pin;
+      setTimeout(function () { sp.textContent = ""; }, r.pin_ttl * 1000);
+    }).catch(function (er) { toast(er.message); });
+  });
+
+  // ---------------------------------------------------------- 같은 Wi-Fi: 시그널링
+  var ws = null, peers = [], wsQueue = [], wsRetry = 0, pingT = null;
+  function wsConnect() {
+    if (!("WebSocket" in window)) return;
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?device=" +
+      encodeURIComponent(deviceName()) + (RECV_TID ? "&tid=" + RECV_TID : ""));
+    ws.onopen = function () {
+      wsRetry = 0;
+      while (wsQueue.length) ws.send(wsQueue.shift());
+      if (S && !S.done) wsSend({ type: "watch", tid: S.id });
+      clearInterval(pingT); pingT = setInterval(function () { wsSend({ type: "ping" }); }, 25000);
+    };
+    ws.onmessage = function (e) { var m; try { m = JSON.parse(e.data); } catch (x) { return; } onSignal(m); };
+    ws.onclose = function () { clearInterval(pingT); wsRetry++; setTimeout(wsConnect, Math.min(15000, 1000 * wsRetry)); };
+  }
+  function wsSend(o) { var s = JSON.stringify(o); if (ws && ws.readyState === 1) ws.send(s); else wsQueue.push(s); }
+  function renderPeers() {
+    $("peers").innerHTML = peers.map(function (p) {
+      var mob = /iPhone|iPad|Android|태블릿/.test(p.device);
+      return '<button class="peer' + (p.canSend ? " can" : "") + '" data-id="' + p.id + '"><span class="av">' + (mob ? ICONS.phone : ICONS.desk) +
+        '</span><span class="nm">' + esc(p.alias) + '</span><span class="dv">' + esc(p.device) + "</span></button>";
+    }).join("");
+    show($("peersEmpty"), !peers.length);
+  }
+  var targetPeer = null;
+  $("peers").addEventListener("click", function (e) {
+    var b = closest(e.target, ".peer"); if (!b) return;
+    if (!HAS_RTC) { toast("이 브라우저는 바로 보내기를 지원하지 않아요. 번호로 보내세요."); return; }
+    if (!me) { toast("보내려면 카카오 로그인이 필요해요"); return; }
+    targetPeer = b.getAttribute("data-id"); $("peerFileInput").click();
+  });
+  $("peerFileInput").addEventListener("change", function () {
+    var files = Array.prototype.slice.call(this.files); this.value = "";
+    if (files.length && targetPeer) p2pOffer(targetPeer, files, null);
+  });
+
+  // ---------------------------------------------------------- WebRTC 직접 전송
+  var sessions = {};
+  function onSignal(m) {
+    if (m.type === "hello") { $("myAlias").textContent = "이 기기: " + m.alias; return; }
+    if (m.type === "peers") { peers = m.peers; renderPeers(); return; }
+    if (m.type === "error") { toast(m.message); return; }
+    if (m.type === "waiting") {  // 번호로 들어온 받는 사람이 같은 Wi-Fi에 있음 → 바로 보내기 시작
+      // 서버 업로드가 끝나기 전에만 (끝난 뒤엔 서버에서 바로 받으면 됨)
+      if (S && S.id === m.tid && HAS_RTC && !S.canceled && !S.done && !S.p2pSent && S.total <= P2P_MAX) p2pOffer(m.peer, S.files, S.id);
+      return;
+    }
+    if (m.type === "request") return onRequest(m);
+    var ss = sessions[m.sid]; if (!ss) return;
+    if (m.type === "accept") ss.onAccept();
+    else if (m.type === "decline") ss.fail(m.reason || "상대가 받지 않았어요");
+    else if (m.type === "cancel") ss.fail("상대가 취소했어요");
+    else if (m.type === "offer") ss.onOffer(m.sdp);
+    else if (m.type === "answer") ss.pc.setRemoteDescription(m.sdp).then(ss.flushIce).catch(function () { ss.fail("연결하지 못했어요"); });
+    else if (m.type === "ice") ss.addIce(m.candidate);
+  }
+  function newPc(ss) {
+    var pc = new RTCPeerConnection({ iceServers: ICE });
+    ss.pc = pc; ss.iceQ = [];
+    pc.onicecandidate = function (e) { if (e.candidate) wsSend({ type: "ice", to: ss.peer, sid: ss.sid, candidate: e.candidate }); };
+    pc.oniceconnectionstatechange = function () { if (pc.iceConnectionState === "failed") ss.fail("같은 Wi-Fi로 연결하지 못했어요"); };
+    ss.addIce = function (c) { if (pc.remoteDescription && pc.remoteDescription.type) pc.addIceCandidate(c).catch(function () { }); else ss.iceQ.push(c); };
+    ss.flushIce = function () { ss.iceQ.forEach(function (c) { pc.addIceCandidate(c).catch(function () { }); }); ss.iceQ = []; };
+    return pc;
+  }
+  function readSlice(blob) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.onerror = rej; fr.readAsArrayBuffer(blob);
+    });
+  }
+  function waitLow(dc) {
+    return new Promise(function (res, rej) {
+      if (dc.bufferedAmount < 1024 * 1024) return res();
+      var done = false, iv, last = dc.bufferedAmount, lastT = Date.now();
+      function go(failed) { if (done) return; done = true; clearInterval(iv); dc.onbufferedamountlow = null; if (failed) rej(new Error("stall")); else res(); }
+      dc.onbufferedamountlow = function () { go(false); };
+      iv = setInterval(function () {  // 구형 브라우저 대비 폴링 + 10초 정체 감시
+        if (dc.bufferedAmount < 256 * 1024) return go(false);
+        if (dc.bufferedAmount < last) { last = dc.bufferedAmount; lastT = Date.now(); }
+        if (Date.now() - lastT > 10000 || dc.readyState !== "open") go(true);
+      }, 50);
+    });
+  }
+  async function pumpFiles(dc, files, onProg) {
+    var sent = 0;
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      dc.send(JSON.stringify({ t: "h", i: i, name: f.name, size: f.size, type: f.type || "" }));
+      for (var off = 0; off < f.size; off += 1024 * 1024) {
+        var buf = await readSlice(f.slice(off, Math.min(off + 1024 * 1024, f.size)));
+        for (var p = 0; p < buf.byteLength; p += DC_PIECE) {
+          if (dc.readyState !== "open") throw new Error("closed");
+          await waitLow(dc);
+          dc.send(buf.slice(p, Math.min(p + DC_PIECE, buf.byteLength)));
+        }
+        sent += buf.byteLength; onProg(sent);
+      }
+      dc.send(JSON.stringify({ t: "e", i: i }));
+    }
+    dc.send(JSON.stringify({ t: "fin" }));
+    // 받는 쪽이 끝까지 받았다는 확인(ack)을 받을 때까지 연결을 유지 (버퍼에 남은 데이터 유실 방지)
+    await new Promise(function (res, rej) {
+      var last = dc.bufferedAmount, lastT = Date.now();
+      var iv = setInterval(function () {
+        if (dc.readyState !== "open") { clearInterval(iv); rej(new Error("closed")); return; }
+        if (dc.bufferedAmount < last || dc.bufferedAmount === 0 && Date.now() - lastT < 1000) { last = dc.bufferedAmount; lastT = Date.now(); }
+        if (Date.now() - lastT > 20000) { clearInterval(iv); rej(new Error("stall")); }
+      }, 200);
+      dc.onmessage = function (e) {
+        if (typeof e.data === "string" && e.data.indexOf('"ack"') > -1) { clearInterval(iv); res(); }
+      };
+    });
+  }
+
+  // 보내는 쪽
+  function p2pOffer(peerId, files, tid) {
+    var total = 0; files.forEach(function (f) { total += f.size; });
+    if (total > P2P_MAX) { toast("바로 보내기는 1GB까지예요. 번호로 보내세요."); return; }
+    var sid = Math.random().toString(36).slice(2, 10);
+    var ss = { sid: sid, peer: peerId, ended: false };
+    sessions[sid] = ss;
+    var acceptT = setTimeout(function () { ss.fail("상대가 응답하지 않았어요"); }, tid ? 15000 : 60000);
+    function prog(sent) {
+      var pct = Math.floor(sent * 100 / Math.max(1, total));
+      if (tid && S) sendProgress("같은 Wi-Fi로 바로 보내는 중", pct, "p2p");
+      else openSheet("<h3>보내는 중</h3><p class=\"sub\">" + pct + "%, 상대 기기로 바로 가는 중이에요.</p>");
+    }
+    ss.fail = function (why) {
+      if (ss.ended) return; ss.ended = true; clearTimeout(acceptT);
+      try { if (ss.pc) ss.pc.close(); } catch (e) { }
+      delete sessions[sid];
+      if (tid && S) { S.paused = false; p2pActive = false; if (S.done) sendProgress("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done"); else updateSendStatus(); }
+      else { closeSheet(); toast(why); }
+    };
+    ss.onAccept = function () {
+      clearTimeout(acceptT);
+      var pc = newPc(ss), dc = pc.createDataChannel("sendpic", { ordered: true });
+      dc.binaryType = "arraybuffer"; dc.bufferedAmountLowThreshold = 256 * 1024;
+      var openT = setTimeout(function () { ss.fail("같은 Wi-Fi로 연결하지 못했어요"); }, 15000);
+      dc.onopen = function () {
+        clearTimeout(openT);
+        if (tid && S) { S.paused = true; p2pActive = true; }
+        prog(0);
+        pumpFiles(dc, files, prog).then(function () {
+          ss.ended = true; delete sessions[sid];
+          if (tid && S) {
+            S.paused = false; p2pActive = false; S.p2pSent = true;
+            if (S.done) sendProgress("받는 사람 기기로 바로 보냈어요. 서버에도 다 올렸어요.", 100, "done");
+            else sendProgress("받는 사람 기기로 바로 보냈어요. 보관용으로 서버에 이어서 올려요.", null, "p2p");
+          } else { closeSheet(); toast("보냈어요"); }
+          setTimeout(function () { try { pc.close(); } catch (e) { } }, 3000);
+        }, function () { ss.fail("바로 보내기가 끊겼어요"); });
+      };
+      dc.onerror = function () { ss.fail("바로 보내기가 끊겼어요"); };
+      pc.createOffer().then(function (o) { return pc.setLocalDescription(o); })
+        .then(function () { wsSend({ type: "offer", to: peerId, sid: sid, sdp: pc.localDescription }); })
+        .catch(function () { ss.fail("연결하지 못했어요"); });
+    };
+    wsSend({ type: "request", to: peerId, sid: sid, tid: tid || "", files: files.map(function (f) { return { name: f.name, size: f.size }; }) });
+    if (!tid) openSheet('<h3>상대가 받기를 누르면 보내요</h3><p class="sub">파일 ' + files.length + "개, " + size(total) + '</p><div class="row"><button class="btn ghost" id="shCancel">취소</button></div>');
+    var c = $("shCancel");
+    if (c) c.onclick = function () { wsSend({ type: "cancel", to: peerId, sid: sid }); ss.fail("보내기를 취소했어요"); };
+  }
+
+  // 받는 쪽
+  function onRequest(m) {
+    if (!HAS_RTC) { wsSend({ type: "decline", to: m.from, sid: m.sid, reason: "상대 브라우저가 바로 받기를 지원하지 않아요" }); return; }
+    var total = 0; m.files.forEach(function (f) { total += f.size; });
+    var ss = { sid: m.sid, peer: m.from, ended: false, total: total };
+    sessions[m.sid] = ss;
+    ss.fail = function (why) {
+      if (ss.ended) return; ss.ended = true;
+      try { if (ss.pc) ss.pc.close(); } catch (e) { }
+      delete sessions[ss.sid]; p2pActive = false;
+      if (RECV_TID) { note($("rNote"), "", ""); renderReceive(); } else { closeSheet(); toast(why); }
+    };
+    ss.onOffer = function (sdp) {
+      var pc = newPc(ss);
+      pc.ondatachannel = function (e) { recvChannel(ss, e.channel); };
+      pc.setRemoteDescription(sdp).then(ss.flushIce).then(function () { return pc.createAnswer(); })
+        .then(function (a) { return pc.setLocalDescription(a); })
+        .then(function () { wsSend({ type: "answer", to: ss.peer, sid: ss.sid, sdp: pc.localDescription }); })
+        .catch(function () { ss.fail("연결하지 못했어요"); });
+    };
+    // 번호로 연 받기 화면이면 자동 수락, 주변 기기 요청이면 LocalSend처럼 받을지 묻는다
+    if (RECV_TID && m.tid === RECV_TID) { wsSend({ type: "accept", to: m.from, sid: m.sid }); return; }
+    var names = m.files.slice(0, 4).map(function (f) {
+      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) + '</div><div class="fsub">' + size(f.size) + "</div></div></li>";
+    }).join("") + (m.files.length > 4 ? '<li><div class="fsub">외 ' + (m.files.length - 4) + "개</div></li>" : "");
+    openSheet("<h3>" + esc(m.alias) + '</h3><p class="sub">파일 ' + m.files.length + "개 (" + size(total) + ")를 보내려고 해요.</p>" +
+      '<ul class="flist">' + names + '</ul><div class="row"><button class="btn ghost" id="shNo">거절</button><button class="btn primary" id="shYes">받기</button></div>');
+    $("shYes").onclick = function () { wsSend({ type: "accept", to: m.from, sid: m.sid }); openSheet('<h3>연결하는 중</h3><p class="sub">잠시만 기다리세요.</p>'); };
+    $("shNo").onclick = function () { closeSheet(); wsSend({ type: "decline", to: m.from, sid: m.sid }); delete sessions[m.sid]; };
+  }
+  function recvChannel(ss, dc) {
+    dc.binaryType = "arraybuffer";
+    var cur = null, got = 0, results = [], lastData = Date.now();
+    p2pActive = true;
+    var watch = setInterval(function () {
+      if (ss.ended) return clearInterval(watch);
+      if (Date.now() - lastData > 15000) { clearInterval(watch); ss.fail("바로 받기가 멈췄어요. 서버에서 받을 수 있어요."); }
+    }, 1000);
+    function prog() {
+      var pct = Math.floor(got * 100 / Math.max(1, ss.total));
+      if (RECV_TID) note($("rNote"), "같은 Wi-Fi로 바로 받는 중 " + pct + "% (" + size(got) + ")", "p2p");
+      else openSheet("<h3>받는 중</h3><p class=\"sub\">" + pct + "%, " + size(got) + " / " + size(ss.total) + "</p>");
+    }
+    dc.onmessage = function (e) {
+      lastData = Date.now();
+      if (typeof e.data === "string") {
+        var m = JSON.parse(e.data);
+        if (m.t === "h") cur = { name: m.name, size: m.size, type: m.type, parts: [] };
+        else if (m.t === "e" && cur) {
+          results.push({ name: cur.name, size: cur.size, blob: new Blob(cur.parts, { type: cur.type || "application/octet-stream" }) });
+          p2pGot[cur.name + "|" + cur.size] = true; cur = null; prog();
+        } else if (m.t === "fin") {
+          try { dc.send(JSON.stringify({ t: "ack" })); } catch (x) { }
+          ss.ended = true; p2pActive = false; delete sessions[ss.sid]; clearInterval(watch);
+          finishRecv(results);
+          setTimeout(function () { try { ss.pc.close(); } catch (x) { } }, 2000);
+        }
+      } else if (cur) { cur.parts.push(e.data); got += e.data.byteLength; if (got % (512 * 1024) < DC_PIECE) prog(); }
+    };
+    dc.onclose = function () { if (!ss.ended) ss.fail("바로 받기가 끊겼어요"); };
+    prog();
+  }
+  function finishRecv(results) {
+    var rows = results.map(function (r, i) {
+      var file = null; try { file = new File([r.blob], r.name, { type: r.blob.type }); } catch (e) { }
+      r.file = file;
+      return '<li><span class="ext">' + esc(ext(r.name)) + '</span><div class="fmeta"><div class="fname">' + esc(r.name) +
+        '</div><div class="fsub">' + size(r.size) + "</div></div>" +
+        (file && canShareFile(file) ? '<button class="fbtn" data-share="' + i + '">사진에 저장</button>' : "") +
+        '<button class="fbtn" data-save="' + i + '">저장</button></li>';
+    }).join("");
+    openSheet('<h3>다 받았어요</h3><p class="sub">이 기기에 저장하세요. 저장하기 전에 닫으면 사라져요.</p><ul class="flist">' + rows +
+      '</ul><div class="row"><button class="btn ghost" id="shClose">닫기</button></div>');
+    $("sheet").onclick = function (e) {
+      var t = closest(e.target, "button"); if (!t) return;
+      var s = t.getAttribute("data-save"), sh = t.getAttribute("data-share");
+      if (s != null) saveBlob(results[+s].blob, results[+s].name);
+      if (sh != null) navigator.share({ files: [results[+sh].file] }).catch(function () { });
+      if (t.id === "shClose") { $("sheet").onclick = null; closeSheet(); }
+    };
+    if (RECV_TID) {
+      note($("rNote"), "같은 Wi-Fi로 바로 받았어요. 서버에서도 " + until(recvData ? recvData.expires : 0) + " 다시 받을 수 있어요.", "ok");
+      if (recvData) renderReceive();
+    }
+  }
+
+  wsConnect();
+})();

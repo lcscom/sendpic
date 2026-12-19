@@ -1,0 +1,667 @@
+"""
+샌드픽(SendPic) — s.withpic.app 파일 전송 서버
+
+보내기 : 카카오 로그인 필수. 업로드 시작 즉시 6자리 인증번호(30초마다 갱신) + QR 발급
+받기   : 로그인 없이 인증번호 6자리 입력 또는 QR 스캔 → 바로 다운로드
+같은 망: LocalSend처럼 '주변 기기' 자동 표시 → WebRTC로 기기 간 직접 전송(서버 미경유)
+보관   : 서버 VM 디스크, 기본 7일 후 자동 삭제 (다운로드 횟수 제한 옵션)
+
+참고 오픈소스 로직
+- LocalSend      : 주변 기기 발견(별칭·기기종류), 요청→수락/거절 세션, 같은 망 직접 전송
+- PairDrop       : 브라우저에서는 공인 IP 기준 같은 망 그룹 + WebRTC 시그널링
+- PsiTransfer    : 오프셋 기반 이어 올리기(tus 방식), 1회 다운로드
+- Send/SkySend   : 다운로드 횟수 제한, 보낸 사람 삭제, 내 전송 기록
+"""
+import asyncio
+import base64
+import hashlib
+import hmac
+import io
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import segno
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, RedirectResponse,
+                               Response, StreamingResponse)
+
+# ---------------------------------------------------------------- 설정 (/etc/sendpic.env)
+E = os.environ.get
+DATA_DIR = Path(E("SENDPIC_DATA", "/var/lib/sendpic"))
+BASE_URL = E("SENDPIC_BASE_URL", "https://s.withpic.app").rstrip("/")
+SECRET = (E("SENDPIC_SECRET") or secrets.token_hex(32)).encode()
+KAKAO_KEY = E("KAKAO_REST_API_KEY", "")
+KAKAO_SECRET = E("KAKAO_CLIENT_SECRET", "")
+ALLOWED_IDS = {x.strip() for x in E("SENDPIC_ALLOWED_KAKAO_IDS", "").split(",") if x.strip()}
+TTL_SEC = int(float(E("SENDPIC_TTL_DAYS", "7")) * 86400)
+PIN_TTL = int(E("SENDPIC_PIN_SECONDS", "30"))
+MAX_TRANSFER = int(float(E("SENDPIC_MAX_GB", "10")) * 1024**3)
+MAX_FILES = int(E("SENDPIC_MAX_FILES", "200"))
+MIN_FREE = int(float(E("SENDPIC_MIN_FREE_GB", "5")) * 1024**3)
+DEV_INSECURE = E("SENDPIC_DEV", "") == "1"   # 로컬 테스트용(카카오 없이 로그인)
+SESSION_SEC = 30 * 86400
+CHUNK_MAX = 32 * 1024 * 1024          # Cloudflare 요청 100MB 제한 회피
+STALE_UPLOAD_SEC = 24 * 3600
+REDIRECT_URI = BASE_URL + "/auth/kakao/callback"
+
+FILES_DIR = DATA_DIR / "files"
+STATIC_DIR = Path(__file__).parent / "static"
+PIN_RE = re.compile(r"^\d{6}$")
+TID_RE = re.compile(r"^[A-Za-z0-9_-]{16,40}$")
+FILES_DIR.mkdir(parents=True, exist_ok=True)
+
+_lock = threading.Lock()
+_db = sqlite3.connect(DATA_DIR / "sendpic.db", check_same_thread=False, isolation_level=None)
+_db.row_factory = sqlite3.Row
+_db.executescript("""
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS users(kakao_id TEXT PRIMARY KEY, nickname TEXT, image TEXT,
+    created INTEGER, last_login INTEGER);
+CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, owner TEXT NOT NULL, created INTEGER NOT NULL,
+    expires INTEGER NOT NULL, status TEXT NOT NULL, total INTEGER NOT NULL, max_dl INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT NOT NULL, name TEXT NOT NULL,
+    size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, downloads INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pins(pin TEXT PRIMARY KEY, tid TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS files_tid ON files(tid);
+CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
+""")
+
+
+def q(sql, args=(), one=False):
+    with _lock:
+        rows = _db.execute(sql, args).fetchall()
+    return (rows[0] if rows else None) if one else rows
+
+
+def insert(sql, args):
+    with _lock:
+        return _db.execute(sql, args).lastrowid
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    async def loop():
+        while True:
+            try:
+                cleanup()
+            except Exception as e:  # noqa
+                print("cleanup error:", e)
+            await asyncio.sleep(300)
+    task = asyncio.create_task(loop())
+    yield
+    task.cancel()
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+# ---------------------------------------------------------------- 세션 (HMAC 서명 쿠키)
+def _sign(v: str) -> str:
+    return hmac.new(SECRET, v.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def make_cookie(v: str, ttl: int) -> str:
+    raw = base64.urlsafe_b64encode(f"{v}|{int(time.time()) + ttl}".encode()).decode()
+    return raw + "." + _sign(raw)
+
+
+def read_cookie(c: str):
+    try:
+        raw, sig = c.rsplit(".", 1)
+        if not hmac.compare_digest(sig, _sign(raw)):
+            return None
+        v, exp = base64.urlsafe_b64decode(raw.encode()).decode().rsplit("|", 1)
+        return v if int(exp) > time.time() else None
+    except Exception:
+        return None
+
+
+def user_from_cookies(cookies):
+    kid = read_cookie(cookies.get("sp_sess", ""))
+    return q("SELECT * FROM users WHERE kakao_id=?", (kid,), one=True) if kid else None
+
+
+def require_user(req: Request):
+    u = user_from_cookies(req.cookies)
+    if not u:
+        raise HTTPException(401, "카카오 로그인이 필요합니다.")
+    return u
+
+
+def set_cookie(resp, name, val, ttl):
+    resp.set_cookie(name, val, max_age=ttl, httponly=True, samesite="lax",
+                    secure=BASE_URL.startswith("https"), path="/")
+
+
+# ---------------------------------------------------------------- 인증번호 무차별 대입 방지
+_fails: dict = {}
+FAIL_LIMIT, FAIL_WINDOW = 15, 600
+
+
+def ip_of(headers, client) -> str:
+    return headers.get("cf-connecting-ip") or (client.host if client else "?")
+
+
+def check_blocked(ip):
+    now = time.time()
+    lst = [t for t in _fails.get(ip, []) if now - t < FAIL_WINDOW]
+    _fails[ip] = lst
+    if len(lst) >= FAIL_LIMIT:
+        raise HTTPException(429, "시도가 너무 많습니다. 10분 후 다시 시도하세요.")
+
+
+def record_fail(ip):
+    _fails.setdefault(ip, []).append(time.time())
+
+
+# ---------------------------------------------------------------- 공통
+def safe_name(name: str) -> str:
+    name = name.replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip().strip(".")
+    return name[:200] or "file"
+
+
+def fpath(fid) -> Path:
+    return FILES_DIR / str(fid)
+
+
+def delete_transfer(tid):
+    for f in q("SELECT id FROM files WHERE tid=?", (tid,)):
+        try:
+            fpath(f["id"]).unlink()
+        except FileNotFoundError:
+            pass
+    q("DELETE FROM files WHERE tid=?", (tid,))
+    q("DELETE FROM pins WHERE tid=?", (tid,))
+    q("DELETE FROM transfers WHERE id=?", (tid,))
+
+
+def cleanup():
+    now = int(time.time())
+    for t in q("SELECT id FROM transfers WHERE expires<? OR (status='uploading' AND created<?)",
+               (now, now - STALE_UPLOAD_SEC)):
+        delete_transfer(t["id"])
+    for t in q("""SELECT t.id FROM transfers t WHERE t.max_dl>0 AND t.status='ready'
+                  AND NOT EXISTS(SELECT 1 FROM files f WHERE f.tid=t.id AND f.downloads<t.max_dl)"""):
+        delete_transfer(t["id"])
+    q("DELETE FROM pins WHERE expires<?", (now,))
+    for k in list(_fails):
+        _fails[k] = [x for x in _fails[k] if now - x < FAIL_WINDOW]
+        if not _fails[k]:
+            del _fails[k]
+
+
+def nocache(resp):
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def owned(tid, user):
+    t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True) if TID_RE.match(tid) else None
+    if not t or t["owner"] != user["kakao_id"]:
+        raise HTTPException(404, "전송을 찾을 수 없습니다.")
+    return t
+
+
+def live_transfer(tid):
+    t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True) if TID_RE.match(tid) else None
+    if not t or t["expires"] < time.time():
+        raise HTTPException(404, "없거나 만료된 전송입니다.")
+    return t
+
+
+def issue_pin(tid):
+    now = int(time.time())
+    q("DELETE FROM pins WHERE tid=? OR expires<?", (tid, now))
+    for _ in range(50):
+        pin = f"{secrets.randbelow(1_000_000):06d}"
+        try:
+            q("INSERT INTO pins(pin,tid,expires) VALUES(?,?,?)", (pin, tid, now + PIN_TTL))
+            return {"pin": pin, "pin_ttl": PIN_TTL, "pin_url": f"{BASE_URL}/{pin}"}
+        except sqlite3.IntegrityError:
+            continue
+    raise HTTPException(503, "인증번호 발급 실패, 다시 시도하세요.")
+
+
+def redeem_pin(pin, ip):
+    check_blocked(ip)
+    row = q("SELECT * FROM pins WHERE pin=? AND expires>=?", (pin, int(time.time())), one=True) \
+        if PIN_RE.match(pin) else None
+    if not row:
+        record_fail(ip)
+        raise HTTPException(404, "인증번호가 틀렸거나 만료되었습니다.")
+    live_transfer(row["tid"])
+    return row["tid"]
+
+
+# ---------------------------------------------------------------- 페이지
+def _ver():
+    return str(int(max((STATIC_DIR / n).stat().st_mtime for n in ("app.js", "app.css"))))
+
+
+def page():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    cfg = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400)})
+    html = html.replace("__CONFIG__", cfg).replace("__V__", _ver())
+    return nocache(HTMLResponse(html))
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/")
+def index():
+    return page()
+
+
+@app.get("/r/{tid}")
+def receive_page(tid: str):
+    return page()
+
+
+@app.get("/healthz")
+def health():
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 카카오 로그인
+@app.get("/auth/kakao/login")
+def kakao_login():
+    if DEV_INSECURE and not KAKAO_KEY:
+        return _login_done("dev-user", "테스트 사용자", "")
+    if not KAKAO_KEY:
+        raise HTTPException(500, "KAKAO_REST_API_KEY 미설정")
+    state = secrets.token_urlsafe(16)
+    url = "https://kauth.kakao.com/oauth/authorize?" + urllib.parse.urlencode(
+        {"client_id": KAKAO_KEY, "redirect_uri": REDIRECT_URI, "response_type": "code", "state": state})
+    resp = RedirectResponse(url, status_code=302)
+    set_cookie(resp, "sp_state", make_cookie(state, 600), 600)
+    return resp
+
+
+def _http_json(url, data=None, headers=None):
+    body = urllib.parse.urlencode(data).encode() if data is not None else None
+    r = urllib.request.Request(url, data=body, headers=headers or {})
+    with urllib.request.urlopen(r, timeout=10) as resp:
+        return json.loads(resp.read().decode())
+
+
+def _login_done(kid, nickname, image):
+    now = int(time.time())
+    q("""INSERT INTO users(kakao_id,nickname,image,created,last_login) VALUES(?,?,?,?,?)
+         ON CONFLICT(kakao_id) DO UPDATE SET nickname=excluded.nickname, image=excluded.image,
+         last_login=excluded.last_login""", (kid, nickname, image, now, now))
+    resp = RedirectResponse("/", status_code=302)
+    set_cookie(resp, "sp_sess", make_cookie(kid, SESSION_SEC), SESSION_SEC)
+    resp.delete_cookie("sp_state", path="/")
+    return resp
+
+
+@app.get("/auth/kakao/callback")
+def kakao_callback(req: Request, code: str = "", state: str = "", error: str = ""):
+    if error or not code or not state or read_cookie(req.cookies.get("sp_state", "")) != state:
+        return RedirectResponse("/?e=login", status_code=302)
+    try:
+        data = {"grant_type": "authorization_code", "client_id": KAKAO_KEY,
+                "redirect_uri": REDIRECT_URI, "code": code}
+        if KAKAO_SECRET:
+            data["client_secret"] = KAKAO_SECRET
+        tok = _http_json("https://kauth.kakao.com/oauth/token", data,
+                         {"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
+        me = _http_json("https://kapi.kakao.com/v2/user/me",
+                        headers={"Authorization": "Bearer " + tok["access_token"]})
+    except Exception as e:  # noqa
+        print("kakao error:", e)
+        return RedirectResponse("/?e=login", status_code=302)
+    kid = str(me["id"])
+    if ALLOWED_IDS and kid not in ALLOWED_IDS:
+        print("blocked kakao id:", kid)
+        return RedirectResponse("/?e=denied", status_code=302)
+    prof = (me.get("kakao_account") or {}).get("profile") or {}
+    return _login_done(kid, prof.get("nickname") or "카카오 사용자", prof.get("thumbnail_image_url") or "")
+
+
+@app.post("/auth/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("sp_sess", path="/")
+    return resp
+
+
+@app.get("/api/me")
+def me(req: Request):
+    u = user_from_cookies(req.cookies)
+    return nocache(JSONResponse({"user": dict(nickname=u["nickname"], image=u["image"]) if u else None}))
+
+
+# ---------------------------------------------------------------- 보내기 (로그인 필요)
+@app.post("/api/transfers")
+async def create_transfer(req: Request):
+    u = require_user(req)
+    body = await req.json()
+    files = body.get("files") or []
+    if not files or len(files) > MAX_FILES:
+        raise HTTPException(400, f"파일은 1~{MAX_FILES}개까지 보낼 수 있습니다.")
+    total = 0
+    for f in files:
+        if int(f.get("size", -1)) < 0:
+            raise HTTPException(400, "잘못된 파일 정보")
+        total += int(f["size"])
+    if total > MAX_TRANSFER:
+        raise HTTPException(413, f"전송 1건은 최대 {MAX_TRANSFER / 1024**3:g}GB까지입니다.")
+    if shutil.disk_usage(FILES_DIR).free - total < MIN_FREE:
+        raise HTTPException(507, "서버 저장 공간이 부족합니다.")
+    ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
+    max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
+    now = int(time.time())
+    tid = secrets.token_urlsafe(16)
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl) VALUES(?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl))
+    out = []
+    for f in files:
+        fid = insert("INSERT INTO files(tid,name,size) VALUES(?,?,?)",
+                     (tid, safe_name(str(f.get("name", "file"))), int(f["size"])))
+        fpath(fid).touch()
+        out.append({"id": fid})
+    res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl,
+           "max_downloads": max_dl, "files": out}
+    res.update(issue_pin(tid))
+    return res
+
+
+@app.put("/api/transfers/{tid}/files/{fid}")
+async def put_chunk(tid: str, fid: int, offset: int, req: Request):
+    owned(tid, require_user(req))
+    f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
+    if not f:
+        raise HTTPException(404, "파일을 찾을 수 없습니다.")
+    if offset != f["received"]:  # 이어 올리기: 서버가 가진 위치를 알려줌
+        return JSONResponse({"received": f["received"]}, status_code=409)
+    n = 0
+    with open(fpath(fid), "r+b") as fh:
+        fh.seek(offset)
+        fh.truncate()
+        async for chunk in req.stream():
+            n += len(chunk)
+            if n > CHUNK_MAX or offset + n > f["size"]:
+                fh.truncate(offset)
+                raise HTTPException(413, "청크 크기 초과")
+            fh.write(chunk)
+    q("UPDATE files SET received=? WHERE id=?", (offset + n, fid))
+    return {"received": offset + n}
+
+
+@app.post("/api/transfers/{tid}/complete")
+def complete(tid: str, req: Request):
+    owned(tid, require_user(req))
+    if q("SELECT id FROM files WHERE tid=? AND received<>size", (tid,)):
+        raise HTTPException(400, "아직 업로드되지 않은 파일이 있습니다.")
+    q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
+    return {"ok": True}
+
+
+@app.post("/api/transfers/{tid}/pin")
+def new_pin(tid: str, req: Request):
+    t = owned(tid, require_user(req))
+    if t["expires"] < time.time():
+        raise HTTPException(410, "만료된 전송입니다.")
+    return nocache(JSONResponse(issue_pin(tid)))
+
+
+@app.delete("/api/transfers/{tid}")
+def remove(tid: str, req: Request):
+    owned(tid, require_user(req))
+    delete_transfer(tid)
+    return {"ok": True}
+
+
+@app.get("/api/my")
+def my(req: Request):
+    u = require_user(req)
+    out = []
+    for t in q("SELECT * FROM transfers WHERE owner=? AND expires>=? ORDER BY created DESC LIMIT 50",
+               (u["kakao_id"], int(time.time()))):
+        fs = q("SELECT name,size,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
+        out.append({"id": t["id"], "status": t["status"], "created": t["created"], "expires": t["expires"],
+                    "total": t["total"], "max_downloads": t["max_dl"], "count": len(fs),
+                    "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0])})
+    return nocache(JSONResponse({"items": out}))
+
+
+# ---------------------------------------------------------------- 받기 (로그인 불필요)
+@app.post("/api/redeem")
+async def redeem(req: Request):
+    body = await req.json()
+    return {"id": redeem_pin(str(body.get("pin", "")).strip(), ip_of(req.headers, req.client))}
+
+
+@app.get("/api/r/{tid}")
+def info(tid: str):
+    t = live_transfer(tid)
+    m = t["max_dl"]
+    owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
+    files = [dict(id=f["id"], name=f["name"], size=f["size"], received=f["received"],
+                  left=(max(0, m - f["downloads"]) if m else None))
+             for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
+    return nocache(JSONResponse({"id": tid, "status": t["status"], "expires": t["expires"], "total": t["total"],
+                                 "max_downloads": m, "sender": owner["nickname"] if owner else "",
+                                 "files": files}))
+
+
+@app.get("/api/qr.svg")
+def qr(d: str):
+    if not d.startswith(BASE_URL + "/") or len(d) > 200:
+        raise HTTPException(400)
+    buf = io.BytesIO()
+    segno.make(d, error="m").save(buf, kind="svg", scale=8, border=2, dark="#0f172a", xmldecl=False)
+    svg = buf.getvalue()
+    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+def first_request(req: Request) -> bool:
+    """이어받기(Range) 요청은 다운로드 횟수에 중복 집계하지 않음"""
+    r = req.headers.get("range", "")
+    return req.method == "GET" and (not r or r.replace(" ", "").startswith("bytes=0-"))
+
+
+@app.get("/d/{tid}/all.zip")
+def dl_zip(tid: str, req: Request):
+    t = live_transfer(tid)
+    if t["status"] != "ready":
+        raise HTTPException(409, "아직 업로드 중입니다.")
+    rows = q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))
+    if t["max_dl"] and all(f["downloads"] >= t["max_dl"] for f in rows):
+        raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
+    seen, items = set(), []
+    for f in rows:
+        name, i = f["name"], 1
+        stem, dot, ext = f["name"].rpartition(".")
+        while name in seen:
+            name = f"{stem} ({i}).{ext}" if dot else f"{f['name']} ({i})"
+            i += 1
+        seen.add(name)
+        items.append((name, fpath(f["id"])))
+    if first_request(req):
+        q("UPDATE files SET downloads=downloads+1 WHERE tid=?", (tid,))
+    return StreamingResponse(_zip_iter(items), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="sendpic-{time.strftime("%Y%m%d")}.zip"',
+        "Cache-Control": "no-store"})
+
+
+class _Sink:
+    def __init__(self):
+        self.buf = []
+
+    def write(self, b):
+        self.buf.append(bytes(b))
+        return len(b)
+
+    def flush(self):
+        pass
+
+    def take(self):
+        out = b"".join(self.buf)
+        self.buf = []
+        return out
+
+
+def _zip_iter(items):
+    sink = _Sink()
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+        for name, path in items:
+            zi = zipfile.ZipInfo(name, date_time=time.localtime()[:6])
+            zi.flag_bits |= 0x800  # UTF-8 파일명
+            with z.open(zi, "w", force_zip64=True) as dst, open(path, "rb") as src:
+                while True:
+                    b = src.read(1 << 20)
+                    if not b:
+                        break
+                    dst.write(b)
+                    yield sink.take()
+            yield sink.take()
+    yield sink.take()
+
+
+@app.get("/d/{tid}/{fid}")
+def dl_file(tid: str, fid: int, req: Request):
+    t = live_transfer(tid)
+    f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
+    if not f:
+        raise HTTPException(404)
+    if f["received"] != f["size"]:
+        raise HTTPException(409, "아직 업로드 중입니다.")
+    first = first_request(req)
+    if first and t["max_dl"] and f["downloads"] >= t["max_dl"]:
+        raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
+    if first:
+        q("UPDATE files SET downloads=downloads+1 WHERE id=?", (fid,))
+    return nocache(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream"))
+
+
+# ---------------------------------------------------------------- 같은 망 직접 전송 (LocalSend 방식)
+# 브라우저는 UDP 멀티캐스트를 못 쓰므로, 같은 공인 IP(IPv6는 /64)를 '같은 망'으로 묶고
+# 서버는 WebRTC 시그널링(offer/answer/ice)과 LocalSend식 요청/수락 메시지만 중계한다.
+ADJ = ["반짝이는", "용감한", "조용한", "빠른", "상냥한", "푸른", "따뜻한", "씩씩한", "느긋한", "영리한"]
+NOUN = ["수달", "고래", "여우", "펭귄", "부엉이", "판다", "다람쥐", "돌고래", "고양이", "토끼"]
+_rooms: dict = {}   # room -> {peer_id: peer}
+
+
+def room_of(ip: str) -> str:
+    try:
+        a = ipaddress.ip_address(ip)
+        if a.version == 6:
+            return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+        return ip
+    except ValueError:
+        return ip
+
+
+async def _broadcast_peers(room):
+    peers = _rooms.get(room, {})
+    for p in list(peers.values()):
+        lst = [dict(id=o["id"], alias=o["alias"], device=o["device"], canSend=o["canSend"])
+               for o in peers.values() if o["id"] != p["id"]]
+        try:
+            await p["ws"].send_text(json.dumps({"type": "peers", "peers": lst}))
+        except Exception:
+            pass
+
+
+@app.websocket("/ws")
+async def ws_signal(ws: WebSocket):
+    await ws.accept()
+    ip = ip_of(ws.headers, ws.client)
+    room = room_of(ip)
+    u = user_from_cookies(ws.cookies)
+    pid = secrets.token_hex(6)
+    dev = (ws.query_params.get("device") or "web")[:20]
+    tid = ws.query_params.get("tid") or ""
+    if tid and not TID_RE.match(tid):
+        tid = ""
+    alias = f"{secrets.choice(ADJ)} {secrets.choice(NOUN)}"
+    if u:
+        alias = f"{u['nickname']}의 {dev}"
+    peer = {"id": pid, "ws": ws, "alias": alias, "device": dev, "canSend": bool(u), "tid": tid,
+            "owner": u["kakao_id"] if u else None}
+    _rooms.setdefault(room, {})[pid] = peer
+    await ws.send_text(json.dumps({"type": "hello", "id": pid, "alias": alias}))
+    await _broadcast_peers(room)
+    if tid:  # 인증번호로 들어온 받는 사람 → 같은 망에서 그 전송을 올리는 중인 보낸 사람에게만 알림
+        for o in list(_rooms.get(room, {}).values()):
+            if o.get("sending") == tid:
+                await o["ws"].send_text(json.dumps({"type": "waiting", "peer": pid, "tid": tid}))
+    try:
+        while True:
+            raw = await ws.receive_text()
+            if len(raw) > 64 * 1024:
+                continue
+            msg = json.loads(raw)
+            typ = msg.get("type")
+            if typ == "ping":
+                await ws.send_text('{"type":"pong"}')
+                continue
+            if typ == "watch":          # 보낸 사람이 지금 업로드 중인 전송 id 등록
+                t = msg.get("tid", "")
+                if u and TID_RE.match(t):
+                    row = q("SELECT owner FROM transfers WHERE id=?", (t,), one=True)
+                    if row and row["owner"] == u["kakao_id"]:
+                        peer["sending"] = t
+                        # 이미 같은 망에서 이 전송을 기다리는 받는 사람이 있으면 알림
+                        for o in _rooms.get(room, {}).values():
+                            if o["tid"] == t:
+                                await ws.send_text(json.dumps({"type": "waiting", "peer": o["id"], "tid": t}))
+                continue
+            to = _rooms.get(room, {}).get(msg.get("to", ""))
+            if not to:
+                continue
+            # 파일 전송 요청은 로그인한 사용자만 (업로드 정책과 동일)
+            if typ == "request" and not peer["canSend"]:
+                await ws.send_text(json.dumps({"type": "error", "message": "보내려면 카카오 로그인이 필요합니다."}))
+                continue
+            if typ in ("request", "accept", "decline", "cancel", "offer", "answer", "ice", "done"):
+                msg["from"] = pid
+                msg["alias"] = peer["alias"]
+                await to["ws"].send_text(json.dumps(msg))
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:  # noqa
+        print("ws error:", e)
+    finally:
+        _rooms.get(room, {}).pop(pid, None)
+        if room in _rooms and not _rooms[room]:
+            del _rooms[room]
+        await _broadcast_peers(room)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    return resp
+
+
+@app.get("/{pin}")
+def pin_link(pin: str, req: Request):
+    """QR 스캔용: s.withpic.app/123456 → 받기 화면으로 바로 이동"""
+    if not PIN_RE.match(pin):
+        raise HTTPException(404)
+    try:
+        tid = redeem_pin(pin, ip_of(req.headers, req.client))
+    except HTTPException as e:
+        return RedirectResponse("/?e=" + ("limit" if e.status_code == 429 else "pin"), status_code=302)
+    return RedirectResponse(f"/r/{tid}", status_code=302)

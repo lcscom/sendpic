@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F1F3EF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SendPic">
+<meta name="description" content="파일을 올리면 6자리 번호로 바로 받는 파일 전송">
+<title>SendPic</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="stylesheet" href="/static/fonts/pretendard.css">
+<link rel="stylesheet" href="/static/app.css?v=__V__">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="brand" href="/" aria-label="SendPic 처음으로">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M9 16.5 22 10l-4.2 13-3-5.3z"/></svg>
+      <span>SendPic</span>
+    </a>
+    <div class="account" id="account"></div>
+  </header>
+
+  <!-- 홈 -->
+  <main id="home" class="view">
+    <nav class="tabs" role="tablist">
+      <button role="tab" class="tab" data-tab="send" aria-selected="true">보내기</button>
+      <button role="tab" class="tab" data-tab="recv" aria-selected="false">받기</button>
+      <button role="tab" class="tab hide" data-tab="mine" aria-selected="false" id="tabMine">내 전송</button>
+    </nav>
+
+    <section class="pane" data-pane="send">
+      <div id="sendLogin" class="hide">
+        <h1 class="title">보내려면 카카오 로그인이 필요해요</h1>
+        <p class="lead">받는 사람은 로그인 없이 번호 6자리만 입력하면 돼요.</p>
+        <a class="btn kakao" href="/auth/kakao/login">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c-5 0-9 3.1-9 7 0 2.5 1.7 4.7 4.2 6l-1 3.7c-.1.3.3.6.6.4l4.4-2.9h.8c5 0 9-3.1 9-7s-4-7.2-9-7.2z"/></svg>
+          카카오 로그인
+        </a>
+      </div>
+
+      <div id="sendReady" class="hide">
+        <label class="picker" id="picker">
+          <input type="file" id="fileInput" multiple>
+          <span class="plus" aria-hidden="true"></span>
+          <span class="picker-t">보낼 파일 고르기</span>
+          <span class="picker-s">고르는 즉시 번호가 나와요. 여러 개도 돼요.</span>
+        </label>
+
+        <div class="opt">
+          <span class="opt-l">보관</span>
+          <div class="seg" data-name="ttl">
+            <button data-v="3600">1시간</button><button data-v="86400">하루</button><button data-v="604800" class="on">7일</button>
+          </div>
+        </div>
+        <div class="opt">
+          <span class="opt-l">받기 횟수</span>
+          <div class="seg" data-name="dl">
+            <button data-v="0" class="on">제한 없음</button><button data-v="1">1번</button><button data-v="5">5번</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="near">
+        <div class="near-h">
+          <h2>같은 Wi-Fi 기기</h2>
+          <span class="near-me" id="myAlias"></span>
+        </div>
+        <div class="peers" id="peers"></div>
+        <p class="hint" id="peersEmpty">같은 Wi-Fi에 있는 다른 기기에서 s.withpic.app 을 열면 여기에 나타나요. 누르면 서버를 거치지 않고 바로 보내요.</p>
+        <input type="file" id="peerFileInput" multiple class="hide">
+      </div>
+    </section>
+
+    <section class="pane hide" data-pane="recv">
+      <h1 class="title">받을 번호 6자리</h1>
+      <p class="lead">보내는 사람 화면에 보이는 번호예요. 번호는 <span id="pinTtlTxt"></span>초마다 바뀌니 지금 보이는 번호를 넣으세요.</p>
+      <form id="pinForm" class="pin-entry" autocomplete="off">
+        <div class="cells" id="cells" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <input id="pinInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="받을 번호 6자리">
+      </form>
+      <button class="btn primary" id="pinGo" disabled>파일 받기</button>
+      <p class="hint">QR이 보이면 휴대폰 카메라로 찍어도 바로 받을 수 있어요.</p>
+    </section>
+
+    <section class="pane hide" data-pane="mine">
+      <ul class="mine" id="mine"></ul>
+    </section>
+  </main>
+
+  <!-- 보내는 중 -->
+  <main id="sending" class="view hide">
+    <div class="ticket">
+      <div class="ticket-top">
+        <div class="ticket-row">
+          <span class="ticket-l">받을 번호</span>
+          <span class="ticket-sec" id="sSec"></span>
+        </div>
+        <div class="digits" id="sDigits"></div>
+        <div class="fuse"><i id="sFuse"></i></div>
+      </div>
+      <div class="perf" aria-hidden="true"></div>
+      <div class="ticket-bot">
+        <img class="qr" id="sQr" alt="받기 QR 코드">
+        <div class="ticket-act">
+          <p>카메라로 찍으면 바로 받아요.</p>
+          <button class="link" id="sCopy">링크 복사</button>
+          <button class="link" id="sShare">공유하기</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="progress">
+      <div class="progress-h">
+        <span id="sStatus">준비 중</span>
+        <span id="sPct"></span>
+      </div>
+      <div class="meter"><i id="sMeter"></i></div>
+      <ul class="flist" id="sFiles"></ul>
+    </div>
+
+    <div class="foot-act">
+      <button class="btn ghost" id="sHome">새로 보내기</button>
+      <button class="btn danger" id="sDel">삭제</button>
+    </div>
+    <p class="hint center">다 올라갈 때까지 이 화면을 켜 두세요. 연결이 끊겨도 이어서 올려요.</p>
+  </main>
+
+  <!-- 받기 -->
+  <main id="receive" class="view hide">
+    <h1 class="title" id="rTitle">파일 불러오는 중</h1>
+    <p class="lead" id="rSub"></p>
+    <div class="note hide" id="rNote"></div>
+    <a class="btn primary hide" id="rAll" href="#">모두 받기</a>
+    <ul class="flist" id="rFiles"></ul>
+    <a class="btn ghost" href="/">처음으로</a>
+  </main>
+</div>
+
+<div class="sheet-bg hide" id="sheetBg"></div>
+<div class="sheet hide" id="sheet" role="dialog" aria-modal="true"></div>
+<div class="toast hide" id="toast" role="status" aria-live="polite"></div>
+
+<script>window.SP = __CONFIG__;</script>
+<script src="/static/app.js?v=__V__"></script>
+</body>
+</html>

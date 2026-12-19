@@ -9,6 +9,11 @@
 | 같은 Wi-Fi | LocalSend처럼 "같은 Wi-Fi 기기" 목록 표시. 기기를 누르면 상대가 받기를 누른 뒤 WebRTC로 바로 전송(서버 미경유) |
 | 번호 + 같은 Wi-Fi | 받는 사람이 같은 망이면 서버 업로드를 잠시 멈추고 기기끼리 바로 보낸 뒤, 보관용 서버 업로드를 이어감 |
 | 보관 | VM 디스크 `/var/lib/sendpic`에 1시간/하루/7일(기본). 받기 횟수 제한(1번/5번) |
+| 비밀번호 보호 | 보낼 때 비밀번호를 켜면, 받는 사람은 번호(또는 링크) + 비밀번호를 모두 알아야 받음. 비밀번호 전에는 파일 이름·크기도 비공개, 같은 Wi-Fi 바로 받기도 차단. scrypt 저장, 틀리면 번호와 같은 점진적 잠금 |
+| 사진 앱에 저장 | 받는 화면에서 고른 사진·영상을 받아 공유 시트로 넘김 → 아이폰 "이미지 저장"으로 사진 앱에 바로 (ZIP보다 편함, 500MB까지). 아이폰은 누른 직후에만 공유를 허용해서 "준비 → 저장하기" 두 번 누르기 |
+| 파일 추가 | 보낸 뒤에도 "이 번호로 파일 더 보내기" / 내 전송 "파일 추가" — 번호·링크 그대로, 열려 있는 받는 화면에 자동으로 나타남 |
+| 바이러스 검사(선택) | `SENDPIC_CLAMD`를 넣으면 업로드가 끝난 뒤 clamd(INSTREAM)로 검사, 통과한 파일만 받기. 악성이면 받기 차단·보낸 사람에게 알림 |
+| 운영 지표 | `/metrics` (Prometheus 형식: 전송 수·용량·디스크·접속 기기·받기 횟수). 같은 VM에서는 바로, 외부는 `SENDPIC_METRICS_TOKEN` |
 | 받기 알림 | 받는 사람이 받기 시작·다 받음 → 보낸 사람 화면에 실시간 표시(기기 종류, 시각), 내 전송에서 받은 기록 다시 보기. IP 원문은 저장하지 않음 |
 | 사진 썸네일 | 받는 목록에 서버가 240px로 줄인 썸네일 표시(첫 요청 때 만들어 저장, 휴대폰 회전 정보 반영) |
 | 카카오톡 공유 | `KAKAO_JS_KEY`를 넣으면 번호 화면에 카카오톡 버튼. 링크를 메신저에 붙이면 미리보기 카드(파일 개수·보관 기한만, 파일 이름은 숨김) |
@@ -34,6 +39,24 @@ sudo systemctl restart sendpic
 ```
 
 업데이트: `git pull && sudo bash install.sh` (설정 파일·데이터는 유지)
+
+### Docker로 실행 (선택)
+
+```bash
+cp sendpic.env.example .env      # 카카오 키 등 입력
+docker compose up -d --build     # 127.0.0.1:8095, 데이터는 sendpic-data 볼륨
+```
+
+### 바이러스 검사 켜기 (선택)
+
+```bash
+sudo apt-get install -y clamav-daemon
+# /etc/clamav/clamd.conf 에서 큰 파일도 검사되도록 (기본 25M~100M 이면 큰 파일은 검사 실패로 처리됨)
+#   StreamMaxLength 4000M / MaxScanSize 4000M / MaxFileSize 4000M
+sudo systemctl restart clamav-daemon
+echo "SENDPIC_CLAMD=/run/clamav/clamd.ctl" | sudo tee -a /etc/sendpic.env
+sudo usermod -aG clamav sendpic && sudo systemctl restart sendpic
+```
 
 ## 2. 카카오 디벨로퍼스 설정
 
@@ -121,7 +144,7 @@ sudo systemctl restart sendpic
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest -q          # API 자동 테스트 14개 (병렬 업로드·골라 받기·횟수 제한·폴더 경로·텍스트·이어 올리기·미리보기·썸네일·받기 기록·용량 한도·번호 잠금·WebSocket 출처·관리자)
+pytest -q          # API 자동 테스트 19개 (병렬 업로드·골라 받기·횟수 제한·폴더 경로·텍스트·이어 올리기·미리보기·썸네일·받기 기록·용량 한도·번호 잠금·WebSocket 출처·관리자·비밀번호·파일 추가·바이러스 검사(가짜 clamd)·지표)
 ```
 
 GitHub에 올릴 때마다 `.github/workflows/test.yml`이 같은 테스트를 돌립니다.

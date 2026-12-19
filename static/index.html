@@ -73,6 +73,11 @@
                 <button data-v="0" class="on">제한 없음</button><button data-v="1">1번</button><button data-v="5">5번</button>
               </div>
             </div>
+            <div class="opt">
+              <span class="opt-l">비밀번호</span>
+              <button class="switch" id="pwSwitch" role="switch" aria-checked="false" aria-label="비밀번호로 잠그기"><i></i></button>
+              <input class="pw-in hide" id="pwInput" type="password" autocomplete="new-password" maxlength="64" placeholder="받는 사람이 넣을 비밀번호 (4자 이상)">
+            </div>
           </div>
         </div>
       </section>
@@ -137,6 +142,7 @@
       </div>
     </div>
     <div class="col-side">
+      <div class="lockline hide" id="sLock">비밀번호로 잠긴 전송이에요. 받는 사람에게 비밀번호를 따로 알려 주세요.</div>
       <div class="progress panel glass">
         <div class="progress-h">
           <span id="sStatus">준비 중</span>
@@ -150,6 +156,8 @@
         <h2 class="sh">받은 기록</h2>
         <ul class="log" id="sLog"></ul>
       </div>
+      <button class="btn ghost hide" id="sAdd">이 번호로 파일 더 보내기</button>
+      <input type="file" id="addInput" multiple class="hide">
       <div class="foot-act">
         <button class="btn ghost" id="sHome">새로 보내기</button>
         <button class="btn danger" id="sDel">삭제</button>
@@ -168,7 +176,12 @@
         <span id="rSelCount"></span>
         <button class="chip" id="rSelAll">전체 해제</button>
       </div>
+      <form class="unlock hide" id="rLock" autocomplete="off">
+        <input class="pw-in" id="rPw" type="password" autocomplete="off" maxlength="64" placeholder="비밀번호" aria-label="비밀번호">
+        <button class="btn primary" type="submit">열기</button>
+      </form>
       <a class="btn primary hide" id="rAll" href="#">모두 받기</a>
+      <button class="btn ghost hide" id="rPhotos">사진 앱에 저장</button>
       <button class="btn primary hide" id="rOpen">텍스트 열기</button>
       <div class="textbox hide" id="rTextBox">
         <pre id="rText"></pre>

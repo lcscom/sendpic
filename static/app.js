@@ -152,6 +152,18 @@
 
   // 옵션 세그먼트
   var opts = { ttl: 604800, dl: 0 };
+  $("pwSwitch").onclick = function () {
+    var on = this.getAttribute("aria-checked") !== "true";
+    this.setAttribute("aria-checked", on ? "true" : "false");
+    show($("pwInput"), on); if (on) $("pwInput").focus(); else $("pwInput").value = "";
+  };
+  // 비밀번호를 켰는데 4자 미만이면 보내기 전에 막음 (false 반환)
+  function pwOpt() {
+    if ($("pwSwitch").getAttribute("aria-checked") !== "true") return "";
+    var v = $("pwInput").value;
+    if (v.length < 4) { toast("비밀번호를 4자 이상 넣으세요"); $("pwInput").focus(); return false; }
+    return v;
+  }
   var segs = document.querySelectorAll(".seg");
   for (var si = 0; si < segs.length; si++) {
     segs[si].addEventListener("click", function (e) {
@@ -216,7 +228,11 @@
     api("GET", "/api/r/" + RECV_TID).then(function (d) {
       recvData = d; renderReceive();
       clearTimeout(recvTimer);
-      if (d.status !== "ready") recvTimer = setTimeout(loadReceive, 2000);
+      // 올리는 중·검사 중이면 2초, 준비된 뒤에도 8초마다 확인 (보낸 사람이 파일을 더 보낼 수 있음). 숨겨진 탭에서는 쉼
+      if (!d.locked && d.kind === "files") recvTimer = setTimeout(function again() {
+        if (document.hidden) { recvTimer = setTimeout(again, 8000); return; }
+        loadReceive();
+      }, d.status !== "ready" || d.scan === "pending" || d.scan === "" ? 2000 : 8000);
     }).catch(function (e) {
       $("rTitle").textContent = "받을 수 없는 파일이에요";
       $("rSub").textContent = e.status === 404 ? "보관 기간이 끝났거나 보낸 사람이 삭제했어요." : e.message;
@@ -281,14 +297,91 @@
     var id = +b.getAttribute("data-id");
     recvData.files.forEach(function (f) { if (f.id === id) openPreview(f); });
   });
+  // 비밀번호 열기
+  $("rLock").addEventListener("submit", function (e) {
+    e.preventDefault();
+    api("POST", "/api/r/" + RECV_TID + "/unlock", { password: $("rPw").value }).then(function () {
+      $("rPw").value = ""; loadReceive();
+      if (ws) try { ws.close(); } catch (x) { }      // 쿠키를 가진 채 다시 연결 → 같은 Wi-Fi 바로 받기 가능
+    }).catch(function (er) { toast(er.message); $("rPw").select(); });
+  });
+
+  // 사진 앱에 저장: 고른 사진·영상을 받아서 공유 시트(이미지 저장)로 — 아이폰 Safari는 ZIP보다 편함
+  var MEDIA = /\.(jpe?g|png|gif|heic|heif|webp|mp4|mov|m4v)$/i;
+  var IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  var photoFiles = null, photoBusy = false;
+  function shareFilesSupported() {
+    try { return !!(navigator.share && navigator.canShare && navigator.canShare({ files: [new File([""], "a.jpg", { type: "image/jpeg" })] })); } catch (e) { return false; }
+  }
+  function pickedMedia(d) {
+    return d.files.filter(function (f) { return MEDIA.test(f.name) && f.left !== 0 && f.contig >= f.size && (!sel || d.files.length < 2 || sel[f.id]); });
+  }
+  function mimeOf(name, t) {
+    if (t && t !== "application/octet-stream") return t;
+    if (/\.mov$/i.test(name)) return "video/quicktime";
+    if (/\.(mp4|m4v)$/i.test(name)) return "video/mp4";
+    if (/\.png$/i.test(name)) return "image/png";
+    if (/\.gif$/i.test(name)) return "image/gif";
+    if (/\.webp$/i.test(name)) return "image/webp";
+    if (/\.hei[cf]$/i.test(name)) return "image/heic";
+    return "image/jpeg";
+  }
+  function renderPhotos(d, scanning) {
+    var btn = $("rPhotos"), list = shareFilesSupported() && !scanning ? pickedMedia(d) : [], bytes = 0;
+    list.forEach(function (f) { bytes += f.size; });
+    show(btn, list.length > 0 && bytes <= 500 * 1024 * 1024);
+    if (photoBusy) return;
+    if (photoFiles && photoFiles.length === list.length) btn.textContent = (IS_IOS ? "사진 앱에 저장하기" : "공유·저장하기") + " (" + list.length + "개)";
+    else { photoFiles = null; btn.textContent = (IS_IOS ? "사진 앱에 저장" : "공유로 저장") + " (" + list.length + "개, " + size(bytes) + ")"; }
+  }
+  $("rPhotos").onclick = function () {
+    var btn = this;
+    if (photoFiles) {   // 2단계: 사용자가 누른 순간 바로 공유 시트 (iOS는 탭 직후에만 허용)
+      navigator.share({ files: photoFiles }).catch(function () { });
+      return;
+    }
+    var list = pickedMedia(recvData), got = [], i = 0;
+    photoBusy = true;
+    (function next() {
+      if (i >= list.length) {
+        photoBusy = false; photoFiles = got;
+        btn.textContent = (IS_IOS ? "사진 앱에 저장하기" : "공유·저장하기") + " (" + got.length + "개)";
+        toast("준비됐어요. 한 번 더 누르면 저장할 수 있어요"); return;
+      }
+      var f = list[i];
+      btn.textContent = "준비 중 " + (i + 1) + "/" + list.length;
+      fetch("/d/" + RECV_TID + "/" + f.id, { credentials: "same-origin" }).then(function (r) {
+        if (!r.ok) throw new Error(r.status); return r.blob();
+      }).then(function (b) {
+        got.push(new File([b], f.name, { type: mimeOf(f.name, b.type) })); i++; next();
+      }).catch(function () { photoBusy = false; photoFiles = null; toast("받지 못한 파일이 있어요. 다시 눌러 주세요"); renderPhotos(recvData, false); });
+    })();
+  };
+
   // 여러 파일이면 골라서 받기: 선택 상태는 2초 갱신에도 유지
-  var sel = null;
+  var sel = null, seen = null;
   function selectable(f) { return f.left !== 0; }
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
+    show($("rLock"), !!d.locked);
+    if (d.locked) {
+      $("rTitle").textContent = (d.sender ? d.sender + "님이 보낸 " : "") + (d.kind === "text" ? "텍스트" : "파일 " + d.count + "개");
+      $("rSub").textContent = "비밀번호로 잠겨 있어요. 보낸 사람에게 받은 비밀번호를 넣으세요.";
+      show($("rAll"), false); show($("rSel"), false); show($("rPhotos"), false); show($("rOpen"), false); $("rFiles").innerHTML = "";
+      return;
+    }
+    if (d.scan === "infected") {
+      $("rTitle").textContent = "받을 수 없는 파일이에요";
+      $("rSub").textContent = "바이러스 검사에서 악성 파일이 발견됐어요. " + (d.scan_detail || "");
+      show($("rAll"), false); show($("rSel"), false); show($("rPhotos"), false); $("rFiles").innerHTML = "";
+      return;
+    }
     if (d.kind === "text") return renderText(d);
     var multi = d.files.length > 1;
     if (multi && !sel) { sel = {}; d.files.forEach(function (f) { if (selectable(f)) sel[f.id] = true; }); }
+    // 보낸 사람이 나중에 더한 파일은 선택된 상태로 추가
+    if (!seen) { seen = {}; d.files.forEach(function (f) { seen[f.id] = 1; }); }
+    d.files.forEach(function (f) { if (!seen[f.id]) { seen[f.id] = 1; if (sel && selectable(f)) sel[f.id] = true; toast(f.name + " 파일이 추가됐어요"); } });
     $("rTitle").textContent = (d.sender ? d.sender + "님이 보낸 " : "") + "파일 " + d.files.length + "개";
     $("rSub").textContent = size(d.total) + ", " + until(d.expires) + " 받을 수 있어요." +
       (d.max_downloads === 1 ? " 한 번 받으면 사라져요." : d.max_downloads ? " 파일마다 " + d.max_downloads + "번까지 받을 수 있어요." : "");
@@ -330,9 +423,17 @@
       }
     } else if (d.files.length) { all.href = "/d/" + RECV_TID + "/" + d.files[0].id; all.textContent = pre + "받기 (" + size(d.total) + ")"; }
     all.setAttribute("download", "");
-    if (!p2pActive && !$("rNote").classList.contains("ok")) {
-      note($("rNote"), ready ? "" : "보내는 사람이 아직 올리는 중이에요. 지금 받기를 누르면 올라오는 속도에 맞춰 같이 받아요.", "");
+    var scanning = d.scan === "pending" || d.scan === "";
+    if (scanning) {                                   // 검사 중에는 받기 버튼을 잠시 막음
+      all.classList.add("off"); all.textContent = ready ? "바이러스 검사 중" : "올리는 중 (검사 후 받기)";
+      var fb = document.querySelectorAll("#rFiles .fbtn");
+      for (var k = 0; k < fb.length; k++) fb[k].outerHTML = '<span class="fstate">검사 중</span>';
     }
+    if (!p2pActive && !$("rNote").classList.contains("ok")) {
+      note($("rNote"), scanning ? "보안을 위해 바이러스 검사가 끝나면 받을 수 있어요. 잠시만 기다리세요."
+        : ready ? "" : "보내는 사람이 아직 올리는 중이에요. 지금 받기를 누르면 올라오는 속도에 맞춰 같이 받아요.", "");
+    }
+    renderPhotos(d, scanning);
   }
 
   // ---------------------------------------------------------- 보내기
@@ -394,6 +495,8 @@
     S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
     setPin(r); renderSendFiles(); keepAwake(true);
     $("sLog").innerHTML = ""; show($("sLogPanel"), false);
+    show($("sLock"), !!r.locked); show($("sAdd"), false);
+    if (r.added) toast("같은 번호로 " + items.length + "개를 더 보내요");
     wsSend({ type: "watch", tid: r.id });
     uploadAll();
   }
@@ -415,11 +518,28 @@
       $("shNew").onclick = function () { closeSheet(); create(); };
     }).catch(function (e) { if (e.status === 401) fail(e); else create(); });
     function create() {
-      api("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl })
+      var pw = pwOpt(); if (pw === false) return;
+      api("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw })
         .then(function (r) { enterSending(r, items, false); }).catch(fail);
     }
     function fail(e) { if (e.status === 401) { toast("카카오 로그인이 풀렸어요. 다시 로그인하세요."); loadMe(); } else toast(e.message); }
   }
+
+  // 이미 보낸 전송에 파일 추가 (번호·링크 유지)
+  var addTarget = null;
+  function addFiles(tid, items) {
+    var meta = items.map(function (x) {
+      var cs = chunkSizeFor(x.file.size);
+      return { name: x.file.name, size: x.file.size, path: x.path, chunk_size: cs, fp: fingerprint(x.file, x.path, cs) };
+    });
+    api("POST", "/api/transfers/" + tid + "/files", { files: meta }).then(function (r) { enterSending(r, items, false); })
+      .catch(function (e) { toast(e.message); });
+  }
+  $("sAdd").onclick = function () { addTarget = S.id; $("addInput").click(); };
+  $("addInput").addEventListener("change", function () {
+    if (this.files.length && addTarget) addFiles(addTarget, plainItems(this.files));
+    this.value = "";
+  });
 
   // 텍스트·링크 보내기 (airbridge 클립보드 공유를 번호 방식으로)
   function openTextSheet(prefill) {
@@ -431,9 +551,11 @@
     $("taSend").onclick = function () {
       var text = ta.value;
       if (!text.trim()) { toast("보낼 내용을 입력하세요"); return; }
-      api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl }).then(function (r) {
+      var pw = pwOpt(); if (pw === false) return;
+      api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw }).then(function (r) {
         closeSheet();
         S = { id: r.id, link: r.link, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
+        show($("sLock"), !!r.locked); show($("sAdd"), false);
         $("sLog").innerHTML = ""; show($("sLogPanel"), false); wsSend({ type: "watch", tid: r.id });
         show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
         setPin(r);
@@ -633,11 +755,14 @@
     var ticker = setInterval(function () { updateSendStatus(); renderSendFiles(); }, 400);
     try {
       await uploadParallel();
-      await api("POST", "/api/transfers/" + S.id + "/complete");
+      var cr = await api("POST", "/api/transfers/" + S.id + "/complete"), scanState = cr.scan;
       S.done = true; keepAwake(false); renderSendFiles();
       var moved = S.total - (S.startSent || 0);
       $("sSpeed").textContent = moved > 0 ? "평균 " + size(Math.round(moved / Math.max(1, (Date.now() - S.started) / 1000))) + "/s" : "";
-      if (!p2pActive) sendProgress("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done");
+      show($("sAdd"), true);
+      S.scanning = !!scanState;
+      if (S.scanning) sendProgress("다 올렸어요. 바이러스 검사 중이에요", 100, "p2p");
+      else if (!p2pActive) sendProgress("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done");
     } catch (e) {
       if (e.message !== "canceled") sendProgress(e.message === "net" ? "올리지 못했어요. 연결을 확인하세요." : e.message, null, "err");
     } finally { clearInterval(ticker); }
@@ -653,7 +778,7 @@
         return '<li data-id="' + t.id + '"><div class="fname">' + esc(t.first) + (t.count > 1 ? " 외 " + (t.count - 1) + "개" : "") + "</div>" +
           '<div class="fsub">' + (t.kind === "text" ? "텍스트" : size(t.total)) + ", " + (t.status === "ready" ? until(t.expires) : "올리다 멈춤") + ", " + dl +
           (t.last_at ? ", 최근 " + esc(t.last_device) + " " + hm(t.last_at) : "") + '<span class="livepin"></span></div>' +
-          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button><button data-a="ext">기간 연장</button><button data-a="log">받은 기록</button>' : "") +
+          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button><button data-a="ext">기간 연장</button>' + (t.kind === "files" ? '<button data-a="add">파일 추가</button>' : "") + '<button data-a="log">받은 기록</button>' : "") +
           '<button data-a="del" class="rm">삭제</button></div></li>';
       }).join("");
     }).catch(function () { });
@@ -662,6 +787,7 @@
     var b = closest(e.target, "button"); if (!b) return;
     var li = closest(b, "li"), id = li.getAttribute("data-id"), a = b.getAttribute("data-a");
     if (a === "copy") copyText(BASE + "/r/" + id);
+    if (a === "add") { addTarget = id; $("addInput").click(); }
     if (a === "ext") api("POST", "/api/transfers/" + id + "/extend").then(function (r) { toast(until(r.expires) + " 보관해요"); loadMine(); }).catch(function (er) { toast(er.message); });
     if (a === "log") api("GET", "/api/transfers/" + id + "/events").then(function (r) {
       openSheet("<h3>받은 기록</h3>" + (r.events.length ? '<ul class="log">' + r.events.map(function (e) { return logLine(e, false); }).join("") + "</ul>"
@@ -730,6 +856,14 @@
   }
   function onSignal(m) {
     if (m.type === "dl") { addLog(m); return; }
+    if (m.type === "scan") {
+      if (!S || S.id !== m.tid) return;
+      S.scanning = false;
+      if (m.result === "infected") sendProgress("악성 파일이 발견되어 받기를 막았어요: " + m.detail, null, "err");
+      else if (m.result === "error") sendProgress("바이러스 검사를 끝내지 못했어요. " + (m.detail || ""), 100, "done");
+      else sendProgress("검사까지 끝났어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done");
+      return;
+    }
     if (m.type === "hello") { $("myAlias").textContent = "이 기기: " + m.alias; return; }
     if (m.type === "peers") { peers = m.peers; renderPeers(); return; }
     if (m.type === "error") { toast(m.message); return; }

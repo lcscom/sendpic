@@ -50,6 +50,9 @@ KAKAO_SECRET = E("KAKAO_CLIENT_SECRET", "")
 KAKAO_JS_KEY = E("KAKAO_JS_KEY", "")                       # 카카오톡 공유 버튼용 (선택)
 ADMIN_IDS = {x.strip() for x in E("SENDPIC_ADMIN_KAKAO_IDS", "").split(",") if x.strip()}
 USER_QUOTA = int(float(E("SENDPIC_USER_QUOTA_GB", "30")) * 1024**3)   # 사용자별 보관 용량 한도
+CLAMD = E("SENDPIC_CLAMD", "")                 # 바이러스 검사(선택): /run/clamav/clamd.ctl 또는 127.0.0.1:3310
+SCAN_STRICT = E("SENDPIC_SCAN_STRICT", "") == "1"   # 1이면 검사 실패(크기 초과 등)도 받기 차단
+METRICS_TOKEN = E("SENDPIC_METRICS_TOKEN", "")
 ALLOWED_IDS = {x.strip() for x in E("SENDPIC_ALLOWED_KAKAO_IDS", "").split(",") if x.strip()}
 TTL_SEC = int(float(E("SENDPIC_TTL_DAYS", "7")) * 86400)
 PIN_TTL = int(E("SENDPIC_PIN_SECONDS", "30"))
@@ -97,7 +100,11 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("files", "path", "TEXT NOT NULL DEFAULT ''"),      # 폴더 보내기: 상대 경로
                          ("files", "fp", "TEXT NOT NULL DEFAULT ''"),        # 이어 올리기용 파일 지문
                          ("transfers", "kind", "TEXT NOT NULL DEFAULT 'files'"),
-                         ("transfers", "text", "TEXT")):
+                         ("transfers", "text", "TEXT"),
+                         ("transfers", "pw_hash", "TEXT"),                    # 비밀번호 보호 (scrypt)
+                         ("transfers", "pw_salt", "TEXT"),
+                         ("transfers", "scan", "TEXT NOT NULL DEFAULT ''"),   # ''|pending|clean|infected|error
+                         ("transfers", "scan_detail", "TEXT")):
     if _col not in [r[1] for r in _db.execute(f"PRAGMA table_info({_tbl})").fetchall()]:
         _db.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_ddl}")
 
@@ -267,6 +274,29 @@ def owned(tid, user):
     if not t or t["owner"] != user["kakao_id"]:
         raise HTTPException(404, "전송을 찾을 수 없습니다.")
     return t
+
+
+def hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(16)
+    h = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1, dklen=32).hex()
+    return h, salt
+
+
+def unlocked(t, cookies) -> bool:
+    if not t["pw_hash"]:
+        return True
+    return read_cookie(cookies.get("spu_" + t["id"], "")) == t["id"]
+
+
+def gate(t, req: Request, want_ready=False):
+    """받기 공통 검사: 비밀번호 해제 여부 + 바이러스 검사 결과"""
+    if not unlocked(t, req.cookies):
+        raise HTTPException(401, "비밀번호를 넣어야 받을 수 있어요.")
+    if CLAMD:
+        if t["scan"] == "infected":
+            raise HTTPException(403, "악성 파일이 발견되어 받을 수 없어요.")
+        if t["scan"] != "clean" and not (t["scan"] == "error" and not SCAN_STRICT):
+            raise HTTPException(409, "바이러스 검사가 끝나면 받을 수 있어요.")
 
 
 def live_transfer(tid):
@@ -450,6 +480,33 @@ async def create_transfer(req: Request):
     files = body.get("files") or []
     if not files or len(files) > MAX_FILES:
         raise HTTPException(400, f"파일은 1~{MAX_FILES}개까지 보낼 수 있습니다.")
+    total = check_space(u, files)
+    ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
+    max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
+    pw_hash, pw_salt = password_of(body)
+    now = int(time.time())
+    tid = secrets.token_urlsafe(16)
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt) VALUES(?,?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt))
+    out = insert_files(tid, files)
+    res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "locked": bool(pw_hash),
+           "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out}
+    res.update(issue_pin(tid))
+    return res
+
+
+def password_of(body):
+    pw = str(body.get("password") or "")
+    if not pw:
+        return None, None
+    if not 4 <= len(pw) <= 64:
+        raise HTTPException(400, "비밀번호는 4~64자로 정하세요.")
+    return hash_pw(pw)
+
+
+def check_space(u, files):
+    if not files or len(files) > MAX_FILES:
+        raise HTTPException(400, f"파일은 1~{MAX_FILES}개까지 보낼 수 있습니다.")
     total = 0
     for f in files:
         if int(f.get("size", -1)) < 0:
@@ -464,12 +521,10 @@ async def create_transfer(req: Request):
                                  "내 전송에서 다 받은 전송을 지우세요.")
     if shutil.disk_usage(FILES_DIR).free - total < MIN_FREE:
         raise HTTPException(507, "서버 저장 공간이 부족합니다.")
-    ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
-    max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
-    now = int(time.time())
-    tid = secrets.token_urlsafe(16)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl) VALUES(?,?,?,?,?,?,?)",
-      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl))
+    return total
+
+
+def insert_files(tid, files):
     out = []
     for f in files:
         size = int(f["size"])
@@ -484,8 +539,24 @@ async def create_transfer(req: Request):
         with open(fpath(fid), "wb") as fh:
             fh.truncate(size)   # 희소 파일로 미리 크기 확보 → 조각을 순서와 무관하게 제자리에 기록
         out.append({"id": fid, "chunk_size": cs})
-    res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl,
-           "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out}
+    return out
+
+
+@app.post("/api/transfers/{tid}/files")
+async def add_files(tid: str, req: Request):
+    """이미 보낸 전송에 파일 추가 — 번호·링크·받는 사람 화면은 그대로"""
+    u = require_user(req)
+    t = owned(tid, u)
+    if t["kind"] != "files" or t["expires"] < time.time():
+        raise HTTPException(400, "파일을 더할 수 없는 전송이에요.")
+    files = (await req.json()).get("files") or []
+    if len(files) + q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"] > MAX_FILES:
+        raise HTTPException(400, f"전송 1건에는 파일을 {MAX_FILES}개까지 담을 수 있어요.")
+    total = check_space(u, files)
+    q("UPDATE transfers SET total=total+?, status='uploading', scan=? WHERE id=?", (total, "", tid))
+    out = insert_files(tid, files)
+    res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": t["expires"], "locked": bool(t["pw_hash"]),
+           "max_downloads": t["max_dl"], "chunk_size": CHUNK_SIZE, "files": out, "added": True}
     res.update(issue_pin(tid))
     return res
 
@@ -504,8 +575,10 @@ def create_text(u, body):
     max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,kind,text) VALUES(?,?,?,?,?,?,?,?,?)",
-      (tid, u["kakao_id"], now, now + ttl, "ready", len(text.encode()), max_dl, "text", text))
+    pw_hash, pw_salt = password_of(body)
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,kind,text,pw_hash,pw_salt,scan) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "ready", len(text.encode()), max_dl, "text", text, pw_hash, pw_salt,
+       "clean" if CLAMD else ""))
     q("INSERT INTO files(tid,name,size,received,contig,chunk_size) VALUES(?,?,?,?,?,?)",
       (tid, "텍스트", len(text.encode()), len(text.encode()), len(text.encode()), CHUNK_SIZE))
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "max_downloads": max_dl,
@@ -595,12 +668,67 @@ def list_chunks(tid: str, fid: int, req: Request):
 
 
 @app.post("/api/transfers/{tid}/complete")
-def complete(tid: str, req: Request):
+async def complete(tid: str, req: Request):
     owned(tid, require_user(req))
     if q("SELECT id FROM files WHERE tid=? AND contig<>size", (tid,)):
         raise HTTPException(400, "아직 업로드되지 않은 파일이 있습니다.")
     q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
-    return {"ok": True}
+    if CLAMD:
+        q("UPDATE transfers SET scan='pending', scan_detail=NULL WHERE id=?", (tid,))
+        task = asyncio.create_task(scan_transfer(tid))
+        _bg_tasks.add(task)                      # 참조를 붙잡아 두어 작업이 중간에 사라지지 않게
+        task.add_done_callback(_bg_tasks.discard)
+    return {"ok": True, "scan": "pending" if CLAMD else None}
+
+
+# ---------------------------------------------------------------- 바이러스 검사 (clamd INSTREAM)
+_bg_tasks: set = set()
+def _clamd_scan(path):
+    import socket
+    import struct
+    if ":" in CLAMD and not CLAMD.startswith("/"):
+        host, port = CLAMD.rsplit(":", 1)
+        sock = socket.create_connection((host, int(port)), timeout=60)
+    else:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(60)
+        sock.connect(CLAMD)
+    with sock:
+        sock.sendall(b"zINSTREAM\0")
+        with open(path, "rb") as fh:
+            while True:
+                b = fh.read(1 << 20)
+                if not b:
+                    break
+                sock.sendall(struct.pack("!I", len(b)) + b)
+        sock.sendall(struct.pack("!I", 0))
+        reply = b""
+        while not reply.endswith(b"\0"):
+            part = sock.recv(4096)
+            if not part:
+                break
+            reply += part
+    return reply.rstrip(b"\0").decode(errors="replace")       # "stream: OK" / "stream: Eicar-... FOUND" / "... ERROR"
+
+
+async def scan_transfer(tid):
+    result, detail = "clean", []
+    for f in q("SELECT id, name FROM files WHERE tid=? ORDER BY id", (tid,)):
+        try:
+            r = await asyncio.to_thread(_clamd_scan, fpath(f["id"]))
+        except Exception as e:  # noqa
+            r = f"ERROR {e}"
+        if r.endswith("FOUND"):
+            result = "infected"
+            detail.append(f"{f['name']}: {r.split(':', 1)[-1].replace('FOUND', '').strip()}")
+        elif not r.endswith("OK") and result != "infected":
+            result = "error"
+            detail.append(f"{f['name']}: {r}")
+    if not q("SELECT id FROM transfers WHERE id=?", (tid,), one=True):
+        return
+    q("UPDATE transfers SET scan=?, scan_detail=? WHERE id=?", (result, "; ".join(detail)[:500] or None, tid))
+    print(f"scan {tid}: {result} {detail}")
+    await notify(tid, {"type": "scan", "tid": tid, "result": result, "detail": "; ".join(detail)[:300]})
 
 
 @app.post("/api/transfers/{tid}/pin")
@@ -641,18 +769,42 @@ async def redeem(req: Request):
 
 
 @app.get("/api/r/{tid}")
-def info(tid: str):
+def info(tid: str, req: Request):
     t = live_transfer(tid)
     m = t["max_dl"]
     owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
+    if not unlocked(t, req.cookies):   # 비밀번호 전: 파일 이름·크기는 보여주지 않음
+        return nocache(JSONResponse({"id": tid, "kind": t["kind"], "locked": True, "expires": t["expires"],
+                                     "sender": owner["nickname"] if owner else "",
+                                     "count": q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"]}))
     files = [dict(id=f["id"], name=f["name"], path=f["path"], size=f["size"], received=f["received"],
                   contig=f["contig"], left=(max(0, m - f["downloads"]) if m else None),
                   preview=(not m and t["kind"] == "files" and preview_type(f["name"]) or None),
                   thumb=bool(not m and t["kind"] == "files" and f["name"].rsplit(".", 1)[-1].lower() in THUMB_EXT))
              for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
     return nocache(JSONResponse({"id": tid, "kind": t["kind"], "status": t["status"], "expires": t["expires"], "total": t["total"],
-                                 "max_downloads": m, "sender": owner["nickname"] if owner else "",
+                                 "max_downloads": m, "sender": owner["nickname"] if owner else "", "locked": False,
+                                 "protected": bool(t["pw_hash"]), "scan": t["scan"] if CLAMD else None,
+                                 "scan_detail": t["scan_detail"] if CLAMD and t["scan"] == "infected" else None,
                                  "files": files}))
+
+
+@app.post("/api/r/{tid}/unlock")
+async def unlock(tid: str, req: Request):
+    t = live_transfer(tid)
+    if not t["pw_hash"]:
+        return {"ok": True}
+    ip = ip_of(req.headers, req.client)
+    check_blocked(ip)                                       # 번호와 같은 점진적 잠금 적용
+    pw = str((await req.json()).get("password") or "")
+    h, _ = await asyncio.to_thread(hash_pw, pw, t["pw_salt"])
+    if not hmac.compare_digest(h, t["pw_hash"]):
+        record_fail(ip)
+        raise HTTPException(403, "비밀번호가 맞지 않아요.")
+    resp = JSONResponse({"ok": True})
+    ttl = max(60, t["expires"] - int(time.time()))
+    set_cookie(resp, "spu_" + tid, make_cookie(tid, ttl), ttl)
+    return resp
 
 
 # ---------------------------------------------------------------- 받기 기록 · 보낸 사람 실시간 알림
@@ -717,6 +869,7 @@ def extend(tid: str, req: Request):
 @app.post("/api/r/{tid}/text")
 async def open_text(tid: str, req: Request):
     t = live_transfer(tid)
+    gate(t, req)
     if t["kind"] != "text":
         raise HTTPException(404)
     f = q("SELECT * FROM files WHERE tid=?", (tid,), one=True)
@@ -750,8 +903,9 @@ def preview_type(name):
 
 
 @app.get("/p/{tid}/{fid}")
-def preview(tid: str, fid: int):
+def preview(tid: str, fid: int, req: Request):
     t = live_transfer(tid)
+    gate(t, req)
     if t["max_dl"]:
         raise HTTPException(403, "받기 횟수가 정해진 파일은 미리 볼 수 없어요.")   # 미리보기로 횟수 제한 우회 방지
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
@@ -789,9 +943,11 @@ def _make_thumb(src, dst):
 
 
 @app.get("/t/{tid}/{fid}")
-async def thumbnail(tid: str, fid: int):
+async def thumbnail(tid: str, fid: int, req: Request):
     """사진 목록용 작은 썸네일 (서버에서 240px로 줄여 저장, 데이터 절약)"""
     t = live_transfer(tid)
+    if not unlocked(t, req.cookies) or (CLAMD and t["scan"] == "infected"):
+        raise HTTPException(403)
     if t["max_dl"]:
         raise HTTPException(403)
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
@@ -864,6 +1020,7 @@ async def dl_zip(tid: str, req: Request, ids: str = ""):
     t = live_transfer(tid)
     if t["kind"] != "files":
         raise HTTPException(404)
+    gate(t, req)
     rows = q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))
     if ids:
         want = {int(x) for x in ids.split(",") if x.strip().isdigit()}
@@ -935,6 +1092,7 @@ async def dl_file(tid: str, fid: int, req: Request):
     t = live_transfer(tid)
     if t["kind"] != "files":
         raise HTTPException(404)
+    gate(t, req)
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     if not f:
         raise HTTPException(404)
@@ -952,6 +1110,30 @@ async def dl_file(tid: str, fid: int, req: Request):
     # 아직 올라오는 중: 크기를 미리 알려주고 올라오는 대로 흘려보냄 (업로드 끝날 때까지 기다리지 않음)
     return StreamingResponse(_follow(fid), media_type="application/octet-stream", background=bg,
                              headers=_dl_headers(f["name"], f["size"]))
+
+
+# ---------------------------------------------------------------- Prometheus 지표
+@app.get("/metrics")
+async def metrics(req: Request):
+    """로컬(같은 VM의 Prometheus/node 등)에서만, 또는 Bearer 토큰으로 접근"""
+    local = (req.client and req.client.host in ("127.0.0.1", "::1")) and not req.headers.get("cf-connecting-ip")
+    if not local and not (METRICS_TOKEN and hmac.compare_digest(req.headers.get("authorization", ""), "Bearer " + METRICS_TOKEN)):
+        raise HTTPException(404)
+    now = int(time.time())
+    du = shutil.disk_usage(FILES_DIR)
+    tr = q("SELECT COUNT(*) n, COALESCE(SUM(total),0) b, SUM(CASE WHEN status='uploading' THEN 1 ELSE 0 END) up FROM transfers WHERE expires>?", (now,), one=True)
+    ev = {r["kind"] + "_" + r["state"]: r["c"] for r in q("SELECT kind, state, COUNT(*) c FROM events GROUP BY kind, state")}
+    lines = [
+        "# HELP sendpic_transfers 보관 중인 전송 수", "# TYPE sendpic_transfers gauge", f"sendpic_transfers {tr['n']}",
+        "# TYPE sendpic_transfers_uploading gauge", f"sendpic_transfers_uploading {tr['up'] or 0}",
+        "# TYPE sendpic_transfer_bytes gauge", f"sendpic_transfer_bytes {tr['b']}",
+        "# TYPE sendpic_users gauge", f"sendpic_users {q('SELECT COUNT(*) c FROM users', one=True)['c']}",
+        "# TYPE sendpic_online_devices gauge", f"sendpic_online_devices {sum(len(r) for r in _rooms.values())}",
+        "# TYPE sendpic_disk_free_bytes gauge", f"sendpic_disk_free_bytes {du.free}",
+        "# TYPE sendpic_disk_total_bytes gauge", f"sendpic_disk_total_bytes {du.total}",
+        "# TYPE sendpic_downloads_total counter",
+    ] + [f'sendpic_downloads_total{{kind="{k.rsplit("_", 1)[0]}",state="{k.rsplit("_", 1)[1]}"}} {v}' for k, v in sorted(ev.items())]
+    return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 # ---------------------------------------------------------------- 관리자 (SENDPIC_ADMIN_KAKAO_IDS)
@@ -997,7 +1179,8 @@ def admin_transfers(req: Request):
              (int(time.time()),))
     return nocache(JSONResponse({"items": [{"id": r["id"], "owner": r["nickname"] or r["owner"], "kind": r["kind"],
                                             "status": r["status"], "files": r["n"], "total": r["total"], "created": r["created"],
-                                            "expires": r["expires"], "max_dl": r["max_dl"], "received": r["got"]} for r in rows]}))
+                                            "expires": r["expires"], "max_dl": r["max_dl"], "received": r["got"],
+                                            "locked": bool(r["pw_hash"]), "scan": r["scan"]} for r in rows]}))
 
 
 @app.delete("/api/admin/transfers/{tid}")
@@ -1064,6 +1247,10 @@ async def ws_signal(ws: WebSocket):
     tid = ws.query_params.get("tid") or ""
     if tid and not TID_RE.match(tid):
         tid = ""
+    if tid:
+        _t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True)
+        if not _t or not unlocked(_t, ws.cookies) or (CLAMD and _t["scan"] == "infected"):
+            tid = ""   # 비밀번호를 풀지 않은 받는 사람에게는 직접 전송하지 않음
     alias = f"{secrets.choice(ADJ)} {secrets.choice(NOUN)}"
     if u:
         alias = f"{u['nickname']}의 {dev}"

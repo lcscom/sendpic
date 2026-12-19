@@ -1,0 +1,22 @@
+# docker compose up -d   →  http://localhost:8095 (Cloudflare Tunnel이 이 포트를 가리키게)
+services:
+  sendpic:
+    build: .
+    restart: unless-stopped
+    env_file: .env            # sendpic.env.example 을 복사해서 .env 로 (SENDPIC_DATA 는 /data 고정)
+    environment:
+      SENDPIC_DATA: /data
+    volumes:
+      - sendpic-data:/data
+    ports:
+      - "127.0.0.1:8095:8095"
+  # 바이러스 검사(선택): 아래 주석을 풀고 .env 에 SENDPIC_CLAMD=clamav:3310
+  # clamav:
+  #   image: clamav/clamav:stable
+  #   restart: unless-stopped
+  #   environment:
+  #     CLAMD_CONF_StreamMaxLength: 4000M
+  #     CLAMD_CONF_MaxScanSize: 4000M
+  #     CLAMD_CONF_MaxFileSize: 4000M
+volumes:
+  sendpic-data:

@@ -154,3 +154,115 @@ def test_admin(user, anon):
     tid = items[0]["id"]
     assert user.delete(f"/api/admin/transfers/{tid}").json()["ok"]
     assert anon.get(f"/api/r/{tid}").status_code == 404
+
+
+def test_password_protection(user, anon):
+    data = b"secret-data"
+    t = make(user, [{"name": "s.txt", "size": len(data), "chunk_size": MB}], password="1234abcd")
+    assert t["locked"]
+    upload_all(user, t, [data])
+    fid = t["files"][0]["id"]
+    info = anon.get(f"/api/r/{t['id']}").json()
+    assert info["locked"] and "files" not in info and info["count"] == 1      # 비밀번호 전에는 파일 이름 비공개
+    for url in (f"/d/{t['id']}/{fid}", f"/d/{t['id']}/all.zip", f"/p/{t['id']}/{fid}"):
+        assert anon.get(url).status_code == 401
+    assert anon.post(f"/api/r/{t['id']}/unlock", json={"password": "wrong"}).status_code == 403
+    r = anon.post(f"/api/r/{t['id']}/unlock", json={"password": "1234abcd"})
+    assert r.status_code == 200
+    anon.cookies.set("spu_" + t["id"], r.cookies["spu_" + t["id"]])
+    assert anon.get(f"/d/{t['id']}/{fid}").content == data
+    assert anon.get(f"/api/r/{t['id']}").json()["files"][0]["name"] == "s.txt"
+
+
+def test_password_gates_same_wifi(user, anon, mod):
+    t = make(user, [{"name": "w.txt", "size": 1, "chunk_size": MB}], password="abcd")
+    upload_all(user, t, [b"w"])
+    with user.websocket_connect("/ws") as s:
+        s.receive_text(); s.receive_text()
+        s.send_text('{"type":"watch","tid":"%s"}' % t["id"])
+        with anon.websocket_connect(f"/ws?tid={t['id']}") as r:     # 잠금 해제 안 한 받는 사람
+            r.receive_text()
+            msgs = [s.receive_text() for _ in range(1)]
+            assert all('"waiting"' not in m for m in msgs)
+
+
+def test_add_files_keeps_link(user, anon):
+    t = make(user, [{"name": "1.txt", "size": 1, "chunk_size": MB}])
+    upload_all(user, t, [b"1"])
+    r = user.post(f"/api/transfers/{t['id']}/files", json={"files": [{"name": "2.txt", "size": 2, "chunk_size": MB}]})
+    a = r.json()
+    assert r.status_code == 200 and a["id"] == t["id"] and a["added"] and len(a["pin"]) == 6
+    assert anon.get(f"/api/r/{t['id']}").json()["status"] == "uploading"
+    upload_all(user, a, [b"22"])
+    names = [f["name"] for f in anon.get(f"/api/r/{t['id']}").json()["files"]]
+    assert names == ["1.txt", "2.txt"]
+
+
+@pytest.fixture()
+def fake_clamd(mod):
+    """clamd INSTREAM 흉내: 내용에 EICAR 표식이 있으면 FOUND"""
+    import socket
+    import struct
+    import threading
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(8)
+    port = srv.getsockname()[1]
+
+    def handle(c):
+        with c:
+            buf = b""
+            while not buf.endswith(b"\0"):
+                buf += c.recv(1)
+            data = b""
+            while True:
+                hdr = b""
+                while len(hdr) < 4:
+                    hdr += c.recv(4 - len(hdr))
+                n = struct.unpack("!I", hdr)[0]
+                if n == 0:
+                    break
+                while n:
+                    part = c.recv(min(n, 65536)); data += part; n -= len(part)
+            c.sendall(b"stream: Eicar-Test-Signature FOUND\0" if b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE" in data else b"stream: OK\0")
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=handle, args=(c,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    old = mod.CLAMD
+    mod.CLAMD = f"127.0.0.1:{port}"
+    yield
+    mod.CLAMD = old
+    srv.close()
+
+
+def _wait_scan(anon, tid):
+    import time
+    for _ in range(100):
+        s = anon.get(f"/api/r/{tid}").json().get("scan")
+        if s not in ("pending", ""):
+            return s
+        time.sleep(0.05)
+    return s
+
+
+def test_virus_scan_clean_and_infected(user, anon, fake_clamd):
+    ok = make(user, [{"name": "ok.txt", "size": 5, "chunk_size": MB}])
+    upload_all(user, ok, [b"hello"])
+    bad_data = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+    bad = make(user, [{"name": "bad.com", "size": len(bad_data), "chunk_size": MB}])
+    upload_all(user, bad, [bad_data])
+    assert _wait_scan(anon, ok["id"]) == "clean"
+    assert anon.get(f"/d/{ok['id']}/{ok['files'][0]['id']}").content == b"hello"
+    assert _wait_scan(anon, bad["id"]) == "infected"
+    assert anon.get(f"/d/{bad['id']}/{bad['files'][0]['id']}").status_code == 403
+    assert "Eicar" in anon.get(f"/api/r/{bad['id']}").json()["scan_detail"]
+
+
+def test_metrics(anon):
+    assert anon.get("/metrics").status_code == 404                     # 외부·토큰 없음
+    r = anon.get("/metrics", headers={"Authorization": "Bearer metrics-token"})
+    assert r.status_code == 200 and "sendpic_transfers" in r.text and "sendpic_disk_free_bytes" in r.text

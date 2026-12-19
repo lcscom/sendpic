@@ -10,6 +10,7 @@ _DATA = tempfile.mkdtemp(prefix="sendpic-test-")
 os.environ.update({
     "SENDPIC_DATA": _DATA, "SENDPIC_DEV": "1", "SENDPIC_BASE_URL": "http://testserver",
     "SENDPIC_MIN_FREE_GB": "0", "SENDPIC_USER_QUOTA_GB": "0.05", "SENDPIC_SECRET": "test-secret",
+    "SENDPIC_METRICS_TOKEN": "metrics-token",
 })
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -20,16 +21,17 @@ import app as sendpic  # noqa: E402
 
 @pytest.fixture()
 def anon():
-    return TestClient(sendpic.app)
+    with TestClient(sendpic.app) as c:      # with: 이벤트 루프 유지 (백그라운드 검사 작업용)
+        yield c
 
 
 @pytest.fixture()
 def user():
-    c = TestClient(sendpic.app)
-    r = c.get("/auth/kakao/login", follow_redirects=False)
-    assert r.status_code == 302 and "sp_sess" in r.cookies
-    c.cookies.set("sp_sess", r.cookies["sp_sess"])
-    return c
+    with TestClient(sendpic.app) as c:
+        r = c.get("/auth/kakao/login", follow_redirects=False)
+        assert r.status_code == 302 and "sp_sess" in r.cookies
+        c.cookies.set("sp_sess", r.cookies["sp_sess"])
+        yield c
 
 
 @pytest.fixture()

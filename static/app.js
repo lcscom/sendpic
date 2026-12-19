@@ -4,7 +4,10 @@
   "use strict";
   var C = window.SP || {}, BASE = C.base, PIN_TTL = C.pinTtl || 30;
   var P2P_MAX = 1024 * 1024 * 1024;  // 직접 전송은 받는 기기 메모리에 모으므로 1GB까지
-  var CHUNK = 8 * 1024 * 1024;        // 서버 업로드 청크 (Cloudflare 100MB 제한 회피)
+  var CHUNK = 8 * 1024 * 1024;        // 서버가 정해 주는 조각 크기의 기본값 (Cloudflare 100MB 제한 이하)
+  var IS_MOBILE = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  var PAR_MAX = IS_MOBILE ? 4 : 6;    // 동시에 올리는 조각 수 상한 (휴대폰은 메모리 고려)
+  var PAR_START = IS_MOBILE ? 2 : 3;
   var DC_PIECE = 16 * 1024;           // WebRTC 메시지 크기 (구형 Safari 호환)
   var ICE = [{ urls: "stun:stun.l.google.com:19302" }];
   var HAS_RTC = typeof window.RTCPeerConnection === "function";
@@ -212,18 +215,18 @@
       var sub = size(f.size) + (done ? "" : ", 올리는 중 " + pct + "%") + (got ? ", 이 기기에 받음" : "") +
         (f.left != null && !gone ? ", " + f.left + "번 남음" : "");
       var act = gone ? '<span class="fstate">다 받음</span>'
-        : done ? '<a class="fbtn" href="/d/' + RECV_TID + "/" + f.id + '" download>받기</a>'
-        : '<span class="fstate">' + pct + "%</span>";
+        : '<a class="fbtn" href="/d/' + RECV_TID + "/" + f.id + '" download>받기</a>';
       return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) +
         '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
     }).join("");
     var all = $("rAll");
-    show(all, ready && left0 < d.files.length);
-    if (d.files.length > 1) { all.href = "/d/" + RECV_TID + "/all.zip"; all.textContent = "모두 받기 (ZIP, " + size(d.total) + ")"; }
-    else if (d.files.length) { all.href = "/d/" + RECV_TID + "/" + d.files[0].id; all.textContent = "받기 (" + size(d.total) + ")"; }
+    show(all, left0 < d.files.length);
+    var pre = ready ? "" : "올라오는 대로 ";
+    if (d.files.length > 1) { all.href = "/d/" + RECV_TID + "/all.zip"; all.textContent = pre + "모두 받기 (ZIP, " + size(d.total) + ")"; }
+    else if (d.files.length) { all.href = "/d/" + RECV_TID + "/" + d.files[0].id; all.textContent = pre + "받기 (" + size(d.total) + ")"; }
     all.setAttribute("download", "");
     if (!p2pActive && !$("rNote").classList.contains("ok")) {
-      note($("rNote"), ready ? "" : "보내는 사람이 아직 올리고 있어요. 다 올라간 파일부터 받을 수 있어요.", "");
+      note($("rNote"), ready ? "" : "보내는 사람이 아직 올리는 중이에요. 지금 받기를 누르면 올라오는 속도에 맞춰 같이 받아요.", "");
     }
   }
 
@@ -243,8 +246,10 @@
     }).then(function (r) {
       var total = 0; files.forEach(function (f) { total += f.size; });
       S = { id: r.id, link: r.link, files: files, total: total, ids: r.files.map(function (x) { return x.id; }),
-        sent: files.map(function () { return 0; }), paused: false, done: false, canceled: false };
+        cs: r.chunk_size || CHUNK, doneB: files.map(function () { return 0; }), live: {},
+        speed: 0, lastSent: 0, lastT: Date.now(), par: PAR_START, paused: false, done: false, canceled: false };
       show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
+      S.started = Date.now();
       setPin(r); renderSendFiles(); keepAwake(true);
       wsSend({ type: "watch", tid: r.id });
       uploadAll();
@@ -252,9 +257,15 @@
       if (e.status === 401) { toast("카카오 로그인이 풀렸어요. 다시 로그인하세요."); loadMe(); } else toast(e.message);
     });
   }
+  function fileSent(i) {
+    var n = S.doneB[i];
+    for (var k in S.live) if (S.live[k].i === i) n += S.live[k].loaded;
+    return Math.min(n, S.files[i].size);
+  }
+  function totalSent() { var n = 0; for (var i = 0; i < S.files.length; i++) n += fileSent(i); return n; }
   function renderSendFiles() {
     $("sFiles").innerHTML = S.files.map(function (f, i) {
-      var pct = f.size ? Math.floor(S.sent[i] * 100 / f.size) : 100;
+      var pct = f.size ? Math.floor(fileSent(i) * 100 / f.size) : 100;
       return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) +
         '</div><div class="fsub">' + size(f.size) + '</div></div><span class="fstate">' + (pct >= 100 ? "완료" : pct + "%") + "</span></li>";
     }).join("");
@@ -265,10 +276,27 @@
     $("sMeter").style.width = (pct == null ? 100 : pct) + "%";
     $("sMeter").parentNode.parentNode.className = "progress " + (cls || "");
   }
+  function dur(sec) {
+    sec = Math.round(sec);
+    if (sec < 60) return sec + "초";
+    if (sec < 3600) return Math.floor(sec / 60) + "분 " + (sec % 60) + "초";
+    return Math.floor(sec / 3600) + "시간 " + Math.floor(sec % 3600 / 60) + "분";
+  }
   function updateSendStatus() {
-    if (!S || p2pActive || S.done) return;
-    var sent = 0; S.sent.forEach(function (n) { sent += n; });
+    if (!S || S.done) return;
+    var sent = totalSent(), now = Date.now(), dt = (now - S.lastT) / 1000;
+    if (dt >= 0.8) {   // 속도: 지수 이동 평균
+      var inst = Math.max(0, sent - S.lastSent) / dt;
+      S.speed = S.speed ? S.speed * 0.6 + inst * 0.4 : inst;
+      S.lastSent = sent; S.lastT = now;
+    }
+    if (p2pActive) return;
     sendProgress("올리는 중 " + size(sent) + " / " + size(S.total), S.total ? Math.floor(sent * 100 / S.total) : 100, "");
+    var sp = $("sSpeed");
+    if (S.speed > 0) {
+      sp.textContent = size(Math.round(S.speed)) + "/s, 동시 " + S.par + "개" +
+        (sent < S.total ? ", 약 " + dur((S.total - sent) / S.speed) + " 남음" : "");
+    } else sp.textContent = "속도 재는 중";
   }
 
   // 번호 (30초마다 새로 발급)
@@ -312,44 +340,82 @@
   };
   window.addEventListener("beforeunload", function (e) { if (S && !S.done && !S.canceled) { e.preventDefault(); e.returnValue = ""; } });
 
-  function putChunk(i, offset, blob) {
+  // 조각 하나 올리기 (XHR: 구형 Safari에서도 업로드 진행률 제공)
+  function putChunk(i, c, blob, key) {
     return new Promise(function (resolve, reject) {
       var x = new XMLHttpRequest();
-      x.open("PUT", "/api/transfers/" + S.id + "/files/" + S.ids[i] + "?offset=" + offset);
-      x.withCredentials = true; x.timeout = 120000;
-      x.upload.onprogress = function (e) { S.sent[i] = offset + e.loaded; updateSendStatus(); };
+      x.open("PUT", "/api/transfers/" + S.id + "/files/" + S.ids[i] + "/chunks/" + c);
+      x.withCredentials = true; x.timeout = 180000;
+      x.upload.onprogress = function (e) { if (S.live[key]) S.live[key].loaded = e.loaded; };
       x.onload = function () {
+        if (x.status === 200) return resolve();
         var j = {}; try { j = JSON.parse(x.responseText); } catch (e) { }
-        if (x.status === 200 || x.status === 409) resolve(j.received);
-        else { var er = new Error(j.detail || "올리지 못했어요 (" + x.status + ")"); er.status = x.status; reject(er); }
+        var er = new Error(j.detail || "올리지 못했어요 (" + x.status + ")"); er.status = x.status; reject(er);
       };
       x.onerror = x.ontimeout = function () { reject(new Error("net")); };
       x.send(blob);
     });
   }
-  async function uploadAll() {
-    for (var i = 0; i < S.files.length; i++) {
-      var f = S.files[i], off = 0, fails = 0;
-      while (off < f.size) {
-        if (S.canceled) return;
-        while (S.paused) await sleep(400);
-        try {
-          off = await putChunk(i, off, f.slice(off, Math.min(off + CHUNK, f.size)));
-          S.sent[i] = off; fails = 0;
-        } catch (e) {
-          if (e.status === 401 || e.status === 404 || e.status === 413) { sendProgress(e.message, null, "err"); return; }
-          fails++;
-          sendProgress("연결이 끊겼어요. 다시 잇는 중 (" + fails + "번째)", null, "err");
-          await sleep(Math.min(30000, 1000 * Math.pow(2, Math.min(fails, 5))));
-        }
+
+  // 병렬 업로드: 조각을 동시에 여러 개 올리고, 속도를 재면서 동시 개수를 늘리거나 줄인다 (AIMD)
+  function uploadParallel() {
+    var jobs = [];
+    S.files.forEach(function (f, i) {
+      for (var c = 0, n = Math.ceil(f.size / S.cs); c < n; c++) jobs.push({ i: i, c: c, tries: 0 });
+    });
+    var next = 0, active = 0, retry = [], tune = { t: Date.now(), speed: 0, up: false };
+    return new Promise(function (resolve, reject) {
+      var finished = false;
+      function finish(ok, err) { if (finished) return; finished = true; window.removeEventListener("online", pump); ok ? resolve() : reject(err); }
+      function adapt() {
+        var now = Date.now();
+        if (now - tune.t < 3000 || !S.speed) return;
+        if (tune.up && S.speed < tune.speed * 0.95 && S.par > 1) S.par--;          // 늘렸더니 느려짐 → 되돌림
+        else if (S.par < PAR_MAX && (!tune.speed || S.speed > tune.speed * 1.05)) { S.par++; tune.up = true; tune.speed = S.speed; tune.t = now; return; }
+        tune.up = false; tune.speed = S.speed; tune.t = now;
       }
-      renderSendFiles();
-    }
+      function pump() {
+        if (finished) return;
+        if (S.canceled) return finish(false, new Error("canceled"));
+        if (S.paused) { setTimeout(pump, 400); return; }
+        while (active < S.par && (retry.length || next < jobs.length)) run(retry.length ? retry.shift() : jobs[next++]);
+        if (!active && next >= jobs.length && !retry.length) finish(true);
+      }
+      function run(job) {
+        active++;
+        var f = S.files[job.i], off = job.c * S.cs, end = Math.min(off + S.cs, f.size), key = job.i + ":" + job.c;
+        S.live[key] = { i: job.i, loaded: 0 };
+        putChunk(job.i, job.c, f.slice(off, end), key).then(function () {
+          delete S.live[key]; active--;
+          S.doneB[job.i] += end - off;
+          adapt(); pump();
+        }, function (e) {
+          delete S.live[key]; active--;
+          if (e.status === 401 || e.status === 403 || e.status === 404 || e.status === 410 || e.status === 400) return finish(false, e);
+          job.tries++;
+          S.par = Math.max(1, Math.floor(S.par / 2));                              // 오류 → 동시 개수 절반
+          tune.t = Date.now(); tune.up = false;
+          retry.push(job);
+          sendProgress(navigator.onLine === false ? "인터넷 연결을 기다리는 중" : "연결이 불안정해요. 다시 잇는 중", null, "err");
+          setTimeout(pump, Math.min(30000, 800 * Math.pow(2, Math.min(job.tries, 6))));
+        });
+      }
+      window.addEventListener("online", pump);
+      pump();
+    });
+  }
+
+  async function uploadAll() {
+    var ticker = setInterval(function () { updateSendStatus(); renderSendFiles(); }, 400);
     try {
+      await uploadParallel();
       await api("POST", "/api/transfers/" + S.id + "/complete");
-      S.done = true; keepAwake(false);
+      S.done = true; keepAwake(false); renderSendFiles();
+      $("sSpeed").textContent = S.speed ? "평균 " + size(Math.round(S.total / Math.max(1, (Date.now() - S.started) / 1000))) + "/s" : "";
       if (!p2pActive) sendProgress("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done");
-    } catch (e) { sendProgress(e.message, null, "err"); }
+    } catch (e) {
+      if (e.message !== "canceled") sendProgress(e.message === "net" ? "올리지 못했어요. 연결을 확인하세요." : e.message, null, "err");
+    } finally { clearInterval(ticker); }
   }
 
   // ---------------------------------------------------------- 내 전송

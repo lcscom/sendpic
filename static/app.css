@@ -140,6 +140,7 @@ a{color:inherit}
 #sPct{color:var(--graphite);font-variant-numeric:tabular-nums;font-weight:500;font-size:14px}
 .meter{height:6px;border-radius:6px;background:var(--well);overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:var(--ink);border-radius:6px;-webkit-transition:width .3s;transition:width .3s}
+.speed{font-size:13px;color:var(--mute);margin-top:7px;min-height:20px;font-variant-numeric:tabular-nums}
 .progress.p2p .meter i{background:var(--accent)}
 .progress.done .meter i{background:var(--ok)}
 .progress.err .progress-h span:first-child{color:var(--bad)}

@@ -54,7 +54,8 @@ MAX_FILES = int(E("SENDPIC_MAX_FILES", "200"))
 MIN_FREE = int(float(E("SENDPIC_MIN_FREE_GB", "5")) * 1024**3)
 DEV_INSECURE = E("SENDPIC_DEV", "") == "1"   # 로컬 테스트용(카카오 없이 로그인)
 SESSION_SEC = 30 * 86400
-CHUNK_MAX = 32 * 1024 * 1024          # Cloudflare 요청 100MB 제한 회피
+CHUNK_SIZE = int(float(E("SENDPIC_CHUNK_MB", "8")) * 1024 * 1024)  # 병렬 업로드 조각 (Cloudflare 요청 100MB 제한 이하)
+FOLLOW_IDLE_SEC = 600                 # 올라오는 대로 받기: 이 시간 동안 새 데이터가 없으면 끊음
 STALE_UPLOAD_SEC = 24 * 3600
 REDIRECT_URI = BASE_URL + "/auth/kakao/callback"
 
@@ -76,9 +77,16 @@ CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, owner TEXT NOT NULL, c
 CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT NOT NULL, name TEXT NOT NULL,
     size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, downloads INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS pins(pin TEXT PRIMARY KEY, tid TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chunks(fid INTEGER NOT NULL, idx INTEGER NOT NULL, len INTEGER NOT NULL,
+    PRIMARY KEY(fid, idx));
 CREATE INDEX IF NOT EXISTS files_tid ON files(tid);
 CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
 """)
+
+
+for _col, _ddl in (("chunk_size", "INTEGER NOT NULL DEFAULT 0"), ("contig", "INTEGER NOT NULL DEFAULT 0")):
+    if _col not in [r[1] for r in _db.execute("PRAGMA table_info(files)").fetchall()]:
+        _db.execute(f"ALTER TABLE files ADD COLUMN {_col} {_ddl}")
 
 
 def q(sql, args=(), one=False):
@@ -185,6 +193,7 @@ def delete_transfer(tid):
             fpath(f["id"]).unlink()
         except FileNotFoundError:
             pass
+    q("DELETE FROM chunks WHERE fid IN (SELECT id FROM files WHERE tid=?)", (tid,))
     q("DELETE FROM files WHERE tid=?", (tid,))
     q("DELETE FROM pins WHERE tid=?", (tid,))
     q("DELETE FROM transfers WHERE id=?", (tid,))
@@ -373,42 +382,79 @@ async def create_transfer(req: Request):
       (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl))
     out = []
     for f in files:
-        fid = insert("INSERT INTO files(tid,name,size) VALUES(?,?,?)",
-                     (tid, safe_name(str(f.get("name", "file"))), int(f["size"])))
-        fpath(fid).touch()
+        size = int(f["size"])
+        fid = insert("INSERT INTO files(tid,name,size,chunk_size) VALUES(?,?,?,?)",
+                     (tid, safe_name(str(f.get("name", "file"))), size, CHUNK_SIZE))
+        with open(fpath(fid), "wb") as fh:
+            fh.truncate(size)   # 희소 파일로 미리 크기 확보 → 조각을 순서와 무관하게 제자리에 기록
         out.append({"id": fid})
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl,
-           "max_downloads": max_dl, "files": out}
+           "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out}
     res.update(issue_pin(tid))
     return res
 
 
-@app.put("/api/transfers/{tid}/files/{fid}")
-async def put_chunk(tid: str, fid: int, offset: int, req: Request):
+def _pwrite(path, data, off):
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        view, done = memoryview(data), 0
+        while done < len(view):
+            done += os.pwrite(fd, view[done:], off + done)
+    finally:
+        os.close(fd)
+
+
+def _advance(fid):
+    """조각 기록 후 받은 바이트·앞에서부터 연속으로 채워진 위치(contig)를 갱신"""
+    with _lock:
+        f = _db.execute("SELECT size, chunk_size, contig FROM files WHERE id=?", (fid,)).fetchone()
+        cs = f["chunk_size"] or CHUNK_SIZE
+        idx = f["contig"] // cs
+        have = {r[0] for r in _db.execute("SELECT idx FROM chunks WHERE fid=? AND idx>=?", (fid, idx))}
+        while idx in have:
+            idx += 1
+        contig = min(f["size"], idx * cs)
+        rec = _db.execute("SELECT COALESCE(SUM(len),0) FROM chunks WHERE fid=?", (fid,)).fetchone()[0]
+        _db.execute("UPDATE files SET contig=?, received=? WHERE id=?", (contig, rec, fid))
+    return rec, contig
+
+
+@app.put("/api/transfers/{tid}/files/{fid}/chunks/{idx}")
+async def put_chunk(tid: str, fid: int, idx: int, req: Request):
+    """여러 조각을 동시에 받는다 (S3 multipart / tus concatenation 방식). 같은 조각 재전송은 덮어쓰기."""
     owned(tid, require_user(req))
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     if not f:
         raise HTTPException(404, "파일을 찾을 수 없습니다.")
-    if offset != f["received"]:  # 이어 올리기: 서버가 가진 위치를 알려줌
-        return JSONResponse({"received": f["received"]}, status_code=409)
-    n = 0
-    with open(fpath(fid), "r+b") as fh:
-        fh.seek(offset)
-        fh.truncate()
-        async for chunk in req.stream():
-            n += len(chunk)
-            if n > CHUNK_MAX or offset + n > f["size"]:
-                fh.truncate(offset)
-                raise HTTPException(413, "청크 크기 초과")
-            fh.write(chunk)
-    q("UPDATE files SET received=? WHERE id=?", (offset + n, fid))
-    return {"received": offset + n}
+    cs = f["chunk_size"] or CHUNK_SIZE
+    count = max(1, -(-f["size"] // cs))
+    if idx < 0 or idx >= count:
+        raise HTTPException(400, "잘못된 조각 번호")
+    expect = min(cs, f["size"] - idx * cs)
+    body = bytearray()
+    async for part in req.stream():
+        body += part
+        if len(body) > expect:
+            raise HTTPException(413, "조각 크기 초과")
+    if len(body) != expect:
+        raise HTTPException(400, f"조각 크기가 맞지 않습니다 ({len(body)}/{expect})")
+    await asyncio.to_thread(_pwrite, fpath(fid), body, idx * cs)   # 디스크 쓰기는 별도 스레드 → 동시 요청이 서로 막지 않음
+    q("INSERT OR REPLACE INTO chunks(fid,idx,len) VALUES(?,?,?)", (fid, idx, expect))
+    rec, contig = _advance(fid)
+    return {"received": rec, "contig": contig}
+
+
+@app.get("/api/transfers/{tid}/files/{fid}/chunks")
+def list_chunks(tid: str, fid: int, req: Request):
+    """이미 받은 조각 번호 (재시도·이어 올리기용)"""
+    owned(tid, require_user(req))
+    return {"chunks": [r["idx"] for r in q("SELECT idx FROM chunks WHERE fid=? ORDER BY idx", (fid,))]}
 
 
 @app.post("/api/transfers/{tid}/complete")
 def complete(tid: str, req: Request):
     owned(tid, require_user(req))
-    if q("SELECT id FROM files WHERE tid=? AND received<>size", (tid,)):
+    if q("SELECT id FROM files WHERE tid=? AND contig<>size", (tid,)):
         raise HTTPException(400, "아직 업로드되지 않은 파일이 있습니다.")
     q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
     return {"ok": True}
@@ -454,7 +500,7 @@ def info(tid: str):
     t = live_transfer(tid)
     m = t["max_dl"]
     owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
-    files = [dict(id=f["id"], name=f["name"], size=f["size"], received=f["received"],
+    files = [dict(id=f["id"], name=f["name"], size=f["size"], received=f["received"], contig=f["contig"],
                   left=(max(0, m - f["downloads"]) if m else None))
              for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
     return nocache(JSONResponse({"id": tid, "status": t["status"], "expires": t["expires"], "total": t["total"],
@@ -478,11 +524,42 @@ def first_request(req: Request) -> bool:
     return req.method == "GET" and (not r or r.replace(" ", "").startswith("bytes=0-"))
 
 
+async def _follow(fid, start=0, piece=1 << 20):
+    """파일을 앞에서부터 읽되, 아직 안 올라온 부분은 올라올 때까지 기다리며 흘려보낸다."""
+    pos, idle_since = start, time.time()
+    while True:
+        f = q("SELECT size, contig FROM files WHERE id=?", (fid,), one=True)
+        if not f:
+            return                                   # 전송 삭제됨
+        if pos >= f["size"]:
+            return
+        if f["contig"] > pos:
+            n = min(piece, f["contig"] - pos)
+            data = await asyncio.to_thread(_pread, fpath(fid), pos, n)
+            pos += len(data)
+            idle_since = time.time()
+            yield data
+            continue
+        if time.time() - idle_since > FOLLOW_IDLE_SEC:
+            return
+        await asyncio.sleep(0.25)
+
+
+def _pread(path, off, n):
+    with open(path, "rb") as fh:
+        fh.seek(off)
+        return fh.read(n)
+
+
+def _dl_headers(name, size):
+    from urllib.parse import quote
+    return {"Content-Disposition": f"attachment; filename*=utf-8''{quote(name)}",
+            "Content-Length": str(size), "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+
+
 @app.get("/d/{tid}/all.zip")
-def dl_zip(tid: str, req: Request):
+async def dl_zip(tid: str, req: Request):
     t = live_transfer(tid)
-    if t["status"] != "ready":
-        raise HTTPException(409, "아직 업로드 중입니다.")
     rows = q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))
     if t["max_dl"] and all(f["downloads"] >= t["max_dl"] for f in rows):
         raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
@@ -494,12 +571,12 @@ def dl_zip(tid: str, req: Request):
             name = f"{stem} ({i}).{ext}" if dot else f"{f['name']} ({i})"
             i += 1
         seen.add(name)
-        items.append((name, fpath(f["id"])))
+        items.append((name, f["id"]))
     if first_request(req):
         q("UPDATE files SET downloads=downloads+1 WHERE tid=?", (tid,))
     return StreamingResponse(_zip_iter(items), media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="sendpic-{time.strftime("%Y%m%d")}.zip"',
-        "Cache-Control": "no-store"})
+        "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 class _Sink:
@@ -519,37 +596,38 @@ class _Sink:
         return out
 
 
-def _zip_iter(items):
+async def _zip_iter(items):
+    """ZIP(무압축)을 흘려보낸다. 아직 올라오는 중인 파일도 올라오는 대로 이어서 담는다."""
     sink = _Sink()
-    with zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-        for name, path in items:
-            zi = zipfile.ZipInfo(name, date_time=time.localtime()[:6])
-            zi.flag_bits |= 0x800  # UTF-8 파일명
-            with z.open(zi, "w", force_zip64=True) as dst, open(path, "rb") as src:
-                while True:
-                    b = src.read(1 << 20)
-                    if not b:
-                        break
-                    dst.write(b)
-                    yield sink.take()
-            yield sink.take()
+    z = zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED, allowZip64=True)
+    for name, fid in items:
+        zi = zipfile.ZipInfo(name, date_time=time.localtime()[:6])
+        zi.flag_bits |= 0x800  # UTF-8 파일명
+        with z.open(zi, "w", force_zip64=True) as dst:
+            async for data in _follow(fid):
+                dst.write(data)
+                yield sink.take()
+        yield sink.take()
+    z.close()
     yield sink.take()
 
 
 @app.get("/d/{tid}/{fid}")
-def dl_file(tid: str, fid: int, req: Request):
+async def dl_file(tid: str, fid: int, req: Request):
     t = live_transfer(tid)
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     if not f:
         raise HTTPException(404)
-    if f["received"] != f["size"]:
-        raise HTTPException(409, "아직 업로드 중입니다.")
     first = first_request(req)
     if first and t["max_dl"] and f["downloads"] >= t["max_dl"]:
         raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
     if first:
         q("UPDATE files SET downloads=downloads+1 WHERE id=?", (fid,))
-    return nocache(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream"))
+    if f["contig"] >= f["size"]:   # 다 올라온 파일: Range(이어받기·다운로드 관리자 분할 받기) 지원
+        return nocache(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream"))
+    # 아직 올라오는 중: 크기를 미리 알려주고 올라오는 대로 흘려보냄 (업로드 끝날 때까지 기다리지 않음)
+    return StreamingResponse(_follow(fid), media_type="application/octet-stream",
+                             headers=_dl_headers(f["name"], f["size"]))
 
 
 # ---------------------------------------------------------------- 같은 망 직접 전송 (LocalSend 방식)

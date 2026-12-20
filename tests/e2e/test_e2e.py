@@ -408,7 +408,9 @@ TS_STUB = ("window.turnstile={render:function(el,o){el.textContent='stub';setTim
 
 def test_bot_human_check_flow(base, browser):
     """봇 감지: 서버가 사람 확인을 요구하면 확인 창 → /api/human → 같은 요청을 이어서 (CSP 아래에서)"""
-    c = _ctx(browser, "ko-KR", "phone")
+    # 서비스 워커를 거치면 WebKit 에서는 가짜 Turnstile 로 바꿔치기가 안 됨 → 이 테스트에서만 막음
+    c = browser.new_context(viewport={"width": 375, "height": 740}, locale="ko-KR", service_workers="block",
+                            extra_http_headers={"Accept-Language": "ko-KR"})
     c.route("https://challenges.cloudflare.com/**", lambda r: r.fulfill(status=200, content_type="application/javascript", body=TS_STUB))
     adm = c.request
     assert adm.post(base + "/api/admin/login", data={"password": "e2e-admin"}).ok

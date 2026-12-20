@@ -533,3 +533,55 @@ def test_admin_password_change(anon, mod):
     assert c.get("/api/admin/system").json()["password_from"] == "admin"
     mod.q("DELETE FROM settings WHERE key='_admin_pw'")                            # 다른 테스트를 위해 되돌림
     mod._locks.clear(); mod._fails.clear()
+
+
+def _recv_until(ws, typ, n=6):
+    import json as _j
+    for _ in range(n):
+        m = _j.loads(ws.receive_text())
+        if m.get("type") == typ:
+            return m
+    raise AssertionError(f"{typ} 안 옴")
+
+
+def test_tethering_pairs_across_networks(user, anon):
+    """핫스팟을 켠 폰(셀룰러 IPv6)과 붙은 노트북(IPv4)처럼 공인 IP 방이 달라도 같은 전송이면 짝을 맺고 신호를 주고받음"""
+    import json as _j
+    t = make(user, [{"name": "h.bin", "size": 10, "chunk_size": MB}])
+    phone = {"cf-connecting-ip": "2001:db8:1:2::10"}
+    laptop = {"cf-connecting-ip": "203.0.113.7"}
+    with user.websocket_connect("/ws?device=Android", headers=phone) as s:
+        hello = _recv_until(s, "hello")
+        assert "테스트 사용자" not in hello["alias"]                        # 주변 기기 목록에 카카오 닉네임 노출 안 함
+        s.send_text(_j.dumps({"type": "watch", "tid": t["id"]}))
+        with anon.websocket_connect(f"/ws?tid={t['id']}&device=Windows", headers=laptop) as r:
+            rid = _recv_until(r, "hello")["id"]
+            w = _recv_until(s, "waiting")
+            assert w["peer"] == rid and w["near"] is False
+            s.send_text(_j.dumps({"type": "request", "to": rid, "sid": "x1", "tid": t["id"], "files": []}))
+            got = _recv_until(r, "request")
+            assert got["from"] == hello["id"]
+            r.send_text(_j.dumps({"type": "accept", "to": hello["id"], "sid": "x1"}))
+            assert _recv_until(s, "accept")["sid"] == "x1"
+        # 이어지지 않은 다른 망 기기에는 신호가 가지 않음
+        with anon.websocket_connect("/ws", headers={"cf-connecting-ip": "198.51.100.9"}) as stranger:
+            sid_ = _recv_until(stranger, "hello")["id"]
+            s.send_text(_j.dumps({"type": "request", "to": sid_, "sid": "x2", "files": []}))
+            s.send_text('{"type":"ping"}')
+            stranger.send_text('{"type":"ping"}')
+            assert _recv_until(stranger, "pong")["type"] == "pong"            # request 대신 pong 이 먼저 = 전달 안 됨
+
+
+def test_diag_stat_and_client_errors(user, anon):
+    assert "t" in anon.get("/api/diag/ping").json()
+    d = anon.get("/api/diag/down?mb=1")
+    assert len(d.content) == 1024 * 1024 and d.headers["cache-control"] == "no-store"
+    assert anon.post("/api/diag/up", content=b"x" * 300_000).json()["bytes"] == 300_000
+    anon.post("/api/stat", json={"k": ["p2p_try", "p2p_ok", "p2p_host", "evil_key"]})
+    day = user.get("/api/admin/daily?days=1").json()["days"][-1]
+    assert day["p2p_ok"] >= 1 and day["p2p_host"] >= 1 and "evil_key" not in day
+    for _ in range(3):
+        anon.post("/api/client-error", json={"msg": "TypeError: x is undefined", "src": "app.js:10:5", "page": "/"})
+    errs = [e for e in user.get("/api/admin/errors").json()["items"] if e["msg"].startswith("TypeError: x")]
+    assert len(errs) == 1 and errs[0]["n"] == 3                             # 같은 오류는 한 줄로 묶어 횟수
+    assert anon.get("/api/admin/errors").status_code == 401

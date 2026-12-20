@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT
     kind TEXT NOT NULL, name TEXT, device TEXT, who TEXT, state TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS events_tid ON events(tid);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS client_errors(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, sig TEXT NOT NULL,
+    first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 1, msg TEXT, src TEXT, page TEXT, ua TEXT,
+    UNIQUE(day, sig));
 CREATE TABLE IF NOT EXISTS pick_log(id INTEGER PRIMARY KEY AUTOINCREMENT, kakao_id TEXT NOT NULL, at INTEGER NOT NULL,
     delta INTEGER NOT NULL, balance INTEGER NOT NULL, reason TEXT, ref TEXT);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT, action TEXT, target TEXT, detail TEXT);
@@ -286,6 +289,7 @@ def prune_logs():
     q("DELETE FROM events WHERE at<?", (now - keep,))
     q("DELETE FROM reports WHERE status<>'open' AND at<?", (now - keep,))
     q("DELETE FROM audit WHERE at<?", (now - 365 * 86400,))
+    q("DELETE FROM client_errors WHERE last_at<?", (now - 30 * 86400,))
     q("DELETE FROM daily WHERE day<?", (time.strftime("%Y-%m-%d", time.localtime(now - 400 * 86400)),))
     for k in [k for k, v in _ad_tokens.items() if v < now]:
         del _ad_tokens[k]
@@ -608,6 +612,89 @@ def manifest():
 def share_target_fallback():
     """서비스 워커가 아직 없을 때(처음 설치 직후 등) 공유가 들어오면 안내만"""
     return RedirectResponse("/?e=share", status_code=303)
+
+
+_diag_hits: dict = {}
+
+
+def _diag_limit(req: Request, kind: str, per: int, window: int = 600):
+    key, now = (kind, who_of(req)), time.time()
+    hits = [x for x in _diag_hits.get(key, []) if now - x < window]
+    if len(hits) >= per:
+        raise HTTPException(429, "잠시 뒤 다시 해 주세요.", headers={"Retry-After": "60"})
+    _diag_hits[key] = hits + [now]
+    if len(_diag_hits) > 20000:
+        _diag_hits.clear()
+
+
+@app.get("/api/diag/ping")
+def diag_ping():
+    """지연 측정용 (캐시 금지, 아주 작은 응답)"""
+    return nocache(JSONResponse({"t": time.time()}))
+
+
+_DIAG_BLOCK = os.urandom(1024 * 1024)   # 압축되지 않는 1MB (Cloudflare 압축으로 속도가 부풀지 않게)
+
+
+@app.get("/api/diag/down")
+def diag_down(req: Request, mb: int = 4):
+    """내려받기 속도 측정용 무작위 데이터 (최대 8MB)"""
+    _diag_limit(req, "down", 12)
+    mb = max(1, min(mb, 8))
+    return Response(_DIAG_BLOCK * mb, media_type="application/octet-stream",
+                    headers={"Cache-Control": "no-store", "Content-Encoding": "identity"})
+
+
+@app.post("/api/diag/up")
+async def diag_up(req: Request):
+    """올리기 속도 측정용: 받은 만큼 버리고 크기만 돌려줌 (최대 8MB)"""
+    _diag_limit(req, "up", 12)
+    n, t0 = 0, time.time()
+    async for part in req.stream():
+        n += len(part)
+        if n > 8 * 1024 * 1024:
+            raise HTTPException(413)
+    return nocache(JSONResponse({"bytes": n, "server_sec": round(time.time() - t0, 3)}))
+
+
+STAT_KEYS = {"p2p_try", "p2p_ok", "p2p_fail", "p2p_host", "p2p_srflx", "p2p_prflx", "p2p_relay", "net_switch", "upload_retry", "stall_abort"}
+
+
+@app.post("/api/stat")
+async def client_stat(req: Request):
+    """브라우저가 알려 주는 전송 통계 (직접 전송 성공률·망 전환 등). 허용된 키만, IP당 시간당 200건"""
+    _diag_limit(req, "stat", 200, 3600)
+    body = await req.json()
+    for k in (body.get("k") or [])[:10]:
+        if k in STAT_KEYS:
+            bump(k)
+    return {"ok": True}
+
+
+@app.post("/api/client-error")
+async def client_error(req: Request):
+    """브라우저 자바스크립트 오류 수집 (같은 오류는 하루 한 줄로 묶어 횟수만 셈). IP당 시간당 30건"""
+    _diag_limit(req, "err", 30, 3600)
+    b = await req.json()
+    msg = str(b.get("msg") or "")[:500]
+    if not msg:
+        return {"ok": False}
+    src = str(b.get("src") or "")[:300]
+    page = str(b.get("page") or "")[:120]
+    ua = str(req.headers.get("user-agent") or "")[:200]
+    sig = hashlib.sha1((msg + "|" + src).encode()).hexdigest()[:16]
+    now = int(time.time())
+    q("""INSERT INTO client_errors(day,sig,first_at,last_at,n,msg,src,page,ua) VALUES(?,?,?,?,1,?,?,?,?)
+         ON CONFLICT(day,sig) DO UPDATE SET n=n+1, last_at=excluded.last_at, ua=excluded.ua""",
+      (time.strftime("%Y-%m-%d"), sig, now, now, msg, src, page, ua))
+    return {"ok": True}
+
+
+@app.get("/api/admin/errors")
+def admin_errors(req: Request):
+    require_admin(req)
+    rows = q("SELECT * FROM client_errors ORDER BY last_at DESC LIMIT 300")
+    return nocache(JSONResponse({"items": [dict(r) for r in rows]}))
 
 
 @app.get("/healthz")
@@ -1728,7 +1815,7 @@ async def admin_stats(req: Request):
 def admin_daily(req: Request, days: int = 14):
     require_admin(req)
     days = max(1, min(days, 90))
-    keys = ("transfers", "bytes", "downloads", "users_new", "ad_imp", "ad_clk", "reports")
+    keys = ("transfers", "bytes", "downloads", "users_new", "ad_imp", "ad_clk", "reports", "p2p_try", "p2p_ok", "p2p_fail", "p2p_host", "p2p_srflx", "p2p_prflx", "p2p_relay", "net_switch", "upload_retry", "stall_abort")
     out = []
     for i in range(days - 1, -1, -1):
         d = time.strftime("%Y-%m-%d", time.localtime(time.time() - i * 86400))
@@ -1791,14 +1878,15 @@ def admin_export(what: str, req: Request, days: int = 90):
     who = require_admin(req)
     iso = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""   # noqa: E731
     if what == "daily":
-        keys = ("transfers", "bytes", "texts", "downloads", "users_new", "ad_imp", "ad_clk", "reports")
+        keys = ("transfers", "bytes", "texts", "downloads", "users_new", "ad_imp", "ad_clk", "reports", "p2p_try", "p2p_ok", "p2p_fail", "net_switch")
         days = max(1, min(days, 400))
         out = []
         for i in range(days - 1, -1, -1):
             d = time.strftime("%Y-%m-%d", time.localtime(time.time() - i * 86400))
             vals = {r["key"]: r["n"] for r in q("SELECT key, n FROM daily WHERE day=?", (d,))}
             out.append([d] + [vals.get(k, 0) for k in keys])
-        resp = _csv("daily", ["날짜", "새 전송", "올린 용량(바이트)", "텍스트", "받기", "새 사용자", "광고 노출", "광고 클릭", "신고"], out)
+        resp = _csv("daily", ["날짜", "새 전송", "올린 용량(바이트)", "텍스트", "받기", "새 사용자", "광고 노출", "광고 클릭", "신고",
+                              "직접 전송 시도", "직접 전송 성공", "직접 전송 실패", "망 전환"], out)
     elif what == "transfers":
         _, rows = _admin_transfer_rows(100000)
         resp = _csv("transfers", ["ID", "보낸 사람", "회원번호", "종류", "상태", "파일 수", "용량(바이트)", "받기", "올린 시각", "만료", "신고", "비밀번호"],
@@ -2156,6 +2244,9 @@ async def admin_backup(req: Request):
 ADJ = ["반짝이는", "용감한", "조용한", "빠른", "상냥한", "푸른", "따뜻한", "씩씩한", "느긋한", "영리한"]
 NOUN = ["수달", "고래", "여우", "펭귄", "부엉이", "판다", "다람쥐", "돌고래", "고양이", "토끼"]
 _rooms: dict = {}   # room -> {peer_id: peer}
+_peers: dict = {}   # peer_id -> peer (전체) — 같은 전송으로 이어진 짝은 방이 달라도 신호를 주고받음
+#   테더링: 핫스팟을 켠 폰은 셀룰러 IPv6, 붙은 노트북은 폰을 거친 IPv4 로 나가 '공인 IP 방'이 갈리는 일이 흔함.
+#   통신사 망(CGNAT)은 낯선 사람과 공인 IP 를 같이 씀 → 방은 '주변 기기 목록'에만 쓰고, 파일 전송 짝은 전송 번호로 확인.
 
 
 def room_of(ip: str) -> str:
@@ -2179,6 +2270,13 @@ async def _broadcast_peers(room):
             pass
 
 
+async def _send(peer, obj):
+    try:
+        await peer["ws"].send_text(json.dumps(obj))
+    except Exception:
+        pass
+
+
 @app.websocket("/ws")
 async def ws_signal(ws: WebSocket):
     origin = ws.headers.get("origin")
@@ -2198,18 +2296,18 @@ async def ws_signal(ws: WebSocket):
         _t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True)
         if not _t or not unlocked(_t, ws.cookies) or (CLAMD and _t["scan"] == "infected"):
             tid = ""   # 비밀번호를 풀지 않은 받는 사람에게는 직접 전송하지 않음
+    # 주변 기기 목록에는 카카오 닉네임을 쓰지 않음 (같은 통신사 공인 IP 를 쓰는 낯선 사람에게 이름이 보이지 않게)
     alias = f"{secrets.choice(ADJ)} {secrets.choice(NOUN)}"
-    if u:
-        alias = f"{u['nickname']}의 {dev}"
     peer = {"id": pid, "ws": ws, "alias": alias, "device": dev, "canSend": bool(u), "tid": tid,
-            "owner": u["kakao_id"] if u else None}
+            "owner": u["kakao_id"] if u else None, "room": room}
     _rooms.setdefault(room, {})[pid] = peer
+    _peers[pid] = peer
     await ws.send_text(json.dumps({"type": "hello", "id": pid, "alias": alias}))
     await _broadcast_peers(room)
-    if tid:  # 인증번호로 들어온 받는 사람 → 같은 망에서 그 전송을 올리는 중인 보낸 사람에게만 알림
-        for o in list(_rooms.get(room, {}).values()):
-            if o.get("sending") == tid:
-                await o["ws"].send_text(json.dumps({"type": "waiting", "peer": pid, "tid": tid}))
+    if tid:  # 번호로 들어온 받는 사람 → 그 전송을 올리는 중인 보낸 사람에게 알림 (망이 달라도: 테더링·IPv4/IPv6 혼재)
+        for o in list(_peers.values()):
+            if o.get("sending") == tid and o is not peer:
+                await _send(o, {"type": "waiting", "peer": pid, "tid": tid, "near": o["room"] == room})
     try:
         while True:
             raw = await ws.receive_text()
@@ -2227,14 +2325,17 @@ async def ws_signal(ws: WebSocket):
                     if row and row["owner"] == u["kakao_id"]:
                         peer["sending"] = t
                         _watchers.setdefault(t, set()).add(ws)
-                        # 이미 같은 망에서 이 전송을 기다리는 받는 사람이 있으면 알림
-                        for o in _rooms.get(room, {}).values():
+                        # 이미 이 전송을 기다리는 받는 사람이 있으면 알림 (망과 무관)
+                        for o in list(_peers.values()):
                             if o["tid"] == t:
-                                await ws.send_text(json.dumps({"type": "waiting", "peer": o["id"], "tid": t}))
+                                await ws.send_text(json.dumps({"type": "waiting", "peer": o["id"], "tid": t, "near": o["room"] == room}))
                 continue
-            to = _rooms.get(room, {}).get(msg.get("to", ""))
+            to = _peers.get(msg.get("to", ""))
             if not to:
                 continue
+            linked = bool((peer.get("sending") and peer["sending"] == to["tid"]) or (peer["tid"] and peer["tid"] == to.get("sending")))
+            if to["room"] != room and not linked:
+                continue        # 다른 망의 기기에는 같은 전송으로 이어진 경우에만 신호 전달
             # 파일 전송 요청은 로그인한 사용자만 (업로드 정책과 동일)
             if typ == "request" and not peer["canSend"]:
                 await ws.send_text(json.dumps({"type": "error", "message": "보내려면 카카오 로그인이 필요합니다."}))
@@ -2249,6 +2350,7 @@ async def ws_signal(ws: WebSocket):
         print("ws error:", e)
     finally:
         _rooms.get(room, {}).pop(pid, None)
+        _peers.pop(pid, None)
         for t_, set_ in list(_watchers.items()):
             set_.discard(ws)
             if not set_:

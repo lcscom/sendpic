@@ -104,6 +104,7 @@
     settings: ["설정", "저장하면 서버를 다시 켜지 않아도 바로 적용돼요", viewSettings],
     connect: ["연동", "카카오 로그인·공유, 바이러스 검사, 지표 — 키를 넣으면 바로 적용돼요", viewConnect],
     notice: ["공지", "모든 화면 위쪽에 띠로 보여요", viewNotice],
+    errors: ["오류", "사용자 브라우저에서 난 자바스크립트 오류 — 같은 오류는 하루 한 줄로 묶어 횟수만 세요 (30일 보관)", viewErrors],
     audit: ["감사 로그", "관리자가 한 작업 기록 (최근 300건)", viewAudit],
     system: ["시스템", "서버 정보와 데이터 백업", viewSystem]
   };
@@ -164,6 +165,7 @@
         return num(v) + "회 클릭 / 노출 " + num(d.ad_imp) + "회";
       }) +
       "</div>" +
+      netCard(days) +
       '<div class="grid2">' +
       '<div class="card glass"><h2>광고</h2><p class="sub">전체 누적</p><dl class="kv" style="margin-top:6px"><dt>노출</dt><dd>' + num(ad.impressions) +
       "회</dd><dt>클릭</dt><dd>" + num(ad.clicks) + "회 (" + pct(ad.clicks, ad.impressions) + ")</dd><dt>게재 중인 직접 광고</dt><dd>" + num(ad.active) +
@@ -172,6 +174,19 @@
       '<a class="chip" href="/api/admin/export/daily.csv?days=90" download>최근 90일 CSV</a></div><details><summary class="chip" style="display:inline-flex">표 펼치기</summary>' +
       dayTable(days) + "</details></div></div>";
     bindCharts();
+  }
+  // 직접 전송·네트워크 건강도 (최근 14일): 테더링·망 전환에서도 전송이 이어지는지 보는 지표
+  function netCard(days) {
+    var t = function (k) { return days.reduce(function (a, d) { return a + (d[k] || 0); }, 0); };
+    var tries = t("p2p_try"), ok = t("p2p_ok"), host = t("p2p_host"), inet = t("p2p_srflx") + t("p2p_prflx"), relay = t("p2p_relay");
+    var paths = host + inet + relay;
+    return '<div class="card glass" style="margin-bottom:14px"><div class="card-h"><div><h2>전송 품질</h2><p class="sub" style="margin:0">최근 14일 · 기기끼리 바로 보내기와 네트워크 복구</p></div></div>' +
+      '<div class="kpis" style="margin:8px 0 0">' +
+      '<div class="kpi glass"><span>바로 보내기 성공률</span><b>' + (tries ? pct(ok, tries) : "-") + "</b><small>시도 " + num(tries) + "번 · 성공 " + num(ok) + "번 · 실패 " + num(t("p2p_fail")) + "번</small></div>" +
+      '<div class="kpi glass"><span>연결된 길</span><b>' + (paths ? pct(host, paths) : "-") + "</b><small>같은 Wi-Fi·핫스팟 안 " + num(host) + " · 인터넷 경유 " + num(inet) + (relay ? " · 중계 " + num(relay) : "") + "</small></div>" +
+      '<div class="kpi glass"><span>망 전환 후 이어 올림</span><b>' + num(t("net_switch")) + "번</b><small>Wi-Fi ↔ 셀룰러·핫스팟 전환 때 끊긴 조각을 바로 다시 보냄</small></div>" +
+      '<div class="kpi glass"><span>조각 재전송</span><b>' + num(t("upload_retry")) + "번</b><small>그중 25초 정체로 끊고 다시 " + num(t("stall_abort")) + "번</small></div>" +
+      "</div></div>";
   }
   function kpi(label, value, sub) { return '<div class="kpi glass"><span>' + esc(label) + "</span><b>" + esc(value) + "</b><small>" + esc(sub) + "</small></div>"; }
 
@@ -667,6 +682,21 @@
         .then(function () { closeSheet(); toast(ad ? "저장했어요" : "광고를 등록했어요"); route(true); })
         .catch(function (er) { btn.disabled = false; toast(er.message); });
     };
+  }
+
+  // ---------------------------------------------------------- 브라우저 오류
+  function viewErrors() {
+    listView({
+      placeholder: "오류 내용·파일·브라우저로 찾기", empty: "수집된 오류가 없어요.",
+      text: function (e) { return [e.msg, e.src, e.ua, e.page].join(" "); },
+      load: function () { return api("GET", "/api/admin/errors").then(function (r) { return r.items; }); },
+      row: function (e) {
+        return '<li><div class="m"><div class="t" style="white-space:normal">' + esc(e.msg) + ' <span class="badge red">' + num(e.n) + "번</span></div>" +
+          '<div class="s" style="white-space:normal">' + esc(e.src || "-") + " · " + esc(e.page || "") + " · " + dt(e.last_at) + (e.n > 1 ? " (처음 " + dt(e.first_at).slice(11) + ")" : "") + "</div>" +
+          '<div class="s" style="white-space:normal">' + esc(e.ua) + "</div></div></li>";
+      },
+      click: function () { }
+    });
   }
 
   // ---------------------------------------------------------- 감사 로그

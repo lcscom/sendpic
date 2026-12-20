@@ -27,8 +27,9 @@
     h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
     return "f" + (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
   }
-  var DC_PIECE = 16 * 1024;           // WebRTC 메시지 크기 (구형 Safari 호환)
-  var ICE = [{ urls: "stun:stun.l.google.com:19302" }];
+  var DC_PIECE = 16 * 1024;           // WebRTC 메시지 기본 크기 (구형 Safari 호환)
+  var DC_HIGH = 8 * 1024 * 1024, DC_LOW = 2 * 1024 * 1024;   // 보내기 버퍼: 8MB 차면 멈추고 2MB 까지 비면 다시 (고지연 핫스팟에서도 파이프를 채움)
+  var ICE = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
   var HAS_RTC = typeof window.RTCPeerConnection === "function";
 
   // ---------------------------------------------------------- 유틸
@@ -71,6 +72,24 @@
         if (!r.ok) { var e = new Error(j.detail || "요청을 처리하지 못했어요 (" + r.status + ")"); e.status = r.status; throw e; }
         return j;
       });
+    });
+  }
+  // 꼭 성공해야 하는 요청(업로드 완료 등): 망이 끊기면(fetch 실패·5xx·429) 다시 연결될 때까지 지수 백오프+지터로 재시도
+  function apiRetry(method, url, body, onWait) {
+    var n = 0;
+    return new Promise(function (resolve, reject) {
+      function go() {
+        api(method, url, body).then(resolve, function (e) {
+          var transient = !e.status || e.status >= 500 || e.status === 429 || e.status === 408;
+          if (!transient || n >= 40) return reject(e);
+          n++; if (onWait) onWait(n);
+          var wait = Math.min(30000, 800 * Math.pow(2, Math.min(n, 6))) * (0.5 + Math.random() * 0.5), t = null;
+          function again() { window.removeEventListener("online", again); clearTimeout(t); go(); }
+          window.addEventListener("online", again);   // 다시 연결되면 기다리지 않고 바로
+          t = setTimeout(again, wait);
+        });
+      }
+      go();
     });
   }
   function copyText(t) {
@@ -527,7 +546,7 @@
     }).catch(function (e) { if (e.status === 401) fail(e); else create(); });
     function create() {
       var pw = pwOpt(); if (pw === false) return;
-      api("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw })
+      apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw })
         .then(function (r) { enterSending(r, items, false); }).catch(fail);
     }
     function fail(e) { if (e.status === 401) { toast("카카오 로그인이 풀렸어요. 다시 로그인하세요."); loadMe(); } else toast(e.message); }
@@ -711,9 +730,18 @@
       var x = new XMLHttpRequest();
       x.open("PUT", "/api/transfers/" + S.id + "/files/" + S.ids[i] + "/chunks/" + c);
       if (sha) x.setRequestHeader("X-Chunk-SHA256", sha);
-      x.withCredentials = true; x.timeout = 180000;
-      x.upload.onprogress = function (e) { if (S.live[key]) S.live[key].loaded = e.loaded; };
+      var len = body.byteLength || body.size || 0;
+      // 느린 망(테더링·지하철)도 끝낼 수 있게: 최소 16KB/s 를 가정한 시간 + 60초
+      x.withCredentials = true; x.timeout = Math.max(90000, 60000 + Math.ceil(len / 16384) * 1000);
+      var lastP = Date.now();
+      var stallT = setInterval(function () {   // 25초 동안 1바이트도 안 나가면 연결이 죽은 것 → 끊고 다른 연결로
+        if (Date.now() - lastP > 25000) { clearInterval(stallT); x.stalled = true; try { x.abort(); } catch (e) { } }
+      }, 2000);
+      INFLIGHT.push(x);
+      function done() { clearInterval(stallT); var k = INFLIGHT.indexOf(x); if (k >= 0) INFLIGHT.splice(k, 1); }
+      x.upload.onprogress = function (e) { lastP = Date.now(); if (S.live[key]) S.live[key].loaded = e.loaded; };
       x.onload = function () {
+        done();
         if (x.status === 200) return resolve();
         var j = {}; try { j = JSON.parse(x.responseText); } catch (e) { }
         var er = new Error(j.detail || "올리지 못했어요 (" + x.status + ")"); er.status = x.status;
@@ -723,7 +751,13 @@
         }
         reject(er);
       };
-      x.onerror = x.ontimeout = function () { reject(new Error("net")); };
+      x.onerror = x.ontimeout = x.onabort = function () {
+        done();
+        var er = new Error("net");
+        if (x.stalled) { er.stalled = true; stat("stall_abort"); }
+        if (x.netSwitch) er.netSwitch = true;
+        reject(er);
+      };
       x.send(body);
     });
   }
@@ -734,7 +768,7 @@
     S.files.forEach(function (f, i) {
       for (var c = 0, n = Math.ceil(f.size / S.csz[i]); c < n; c++) if (!S.have[i][c]) jobs.push({ i: i, c: c, tries: 0 });
     });
-    var next = 0, active = 0, retry = [], tune = { t: Date.now(), speed: 0, up: false };
+    var next = 0, active = 0, retry = [], tune = { t: Date.now(), speed: 0, up: false }, waitPump = false;
     return new Promise(function (resolve, reject) {
       var finished = false;
       function finish(ok, err) { if (finished) return; finished = true; window.removeEventListener("online", pump); ok ? resolve() : reject(err); }
@@ -749,7 +783,11 @@
         if (finished) return;
         if (S.canceled) return finish(false, new Error("canceled"));
         if (S.paused) { setTimeout(pump, 400); return; }
-        while (active < S.par && (retry.length || next < jobs.length)) run(retry.length ? retry.shift() : jobs[next++]);
+        var lim = p2pActive ? 1 : S.par;   // 기기끼리 바로 보내는 동안엔 서버 업로드를 1개로 줄여 계속 (끊기면 서버 쪽이 살아 있게)
+        while (active < lim && (retry.length || next < jobs.length)) run(retry.length ? retry.shift() : jobs[next++]);
+        if (lim < S.par && !waitPump && (retry.length || next < jobs.length)) {   // 바로 보내기가 끝나면 다시 동시 개수 늘림
+          waitPump = true; setTimeout(function () { waitPump = false; pump(); }, 1000);
+        }
         if (!active && next >= jobs.length && !retry.length) finish(true);
       }
       function run(job) {
@@ -769,7 +807,8 @@
             sendProgress("요청이 많아 잠시 쉬는 중", null, "err");
             setTimeout(pump, e.retryAfter); return;
           }
-          job.tries++;
+          if (e.netSwitch) { retry.push(job); setTimeout(pump, 300); return; }      // 망 전환: 바로 새 망으로 다시
+          job.tries++; stat("upload_retry");
           S.par = Math.max(1, Math.floor(S.par / 2));                              // 오류 → 동시 개수 절반
           tune.t = Date.now(); tune.up = false;
           retry.push(job);
@@ -786,7 +825,9 @@
     var ticker = setInterval(function () { updateSendStatus(); renderSendFiles(); }, 400);
     try {
       await uploadParallel();
-      var cr = await api("POST", "/api/transfers/" + S.id + "/complete"), scanState = cr.scan;
+      var cr = await apiRetry("POST", "/api/transfers/" + S.id + "/complete", undefined, function () {
+        sendProgress(navigator.onLine === false ? "다 올렸어요. 인터넷이 다시 연결되면 마무리해요" : "마무리하는 중이에요. 연결이 불안정해 다시 시도해요", null, "p2p");
+      }), scanState = cr.scan;
       S.done = true; keepAwake(false); renderSendFiles();
       var moved = S.total - (S.startSent || 0);
       $("sSpeed").textContent = moved > 0 ? "평균 " + size(Math.round(moved / Math.max(1, (Date.now() - S.started) / 1000))) + "/s" : "";
@@ -835,6 +876,158 @@
 
   // ---------------------------------------------------------- 같은 Wi-Fi: 시그널링
   var ws = null, peers = [], wsQueue = [], wsRetry = 0, pingT = null;
+
+  // ---------------------------------------------------------- 망 전환 (Wi-Fi ↔ 셀룰러 ↔ 핫스팟)
+  // 망이 바뀌면 예전 망으로 열린 연결은 응답 없이 매달려 시간 초과까지 기다리게 됨 (대시픽에서 겪은 문제).
+  // → 진행 중인 조각 업로드를 바로 끊고 새 망으로 다시 보내고, 신호 연결도 바로 새로 맺는다.
+  var INFLIGHT = [], lastNetSig = netSig(), netT = null;
+  function netSig() {
+    var c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    return c ? [c.type || "", c.effectiveType || "", c.rtt || "", c.downlink || ""].join("/") : "";
+  }
+  function onNetChange(reason) {
+    clearTimeout(netT);
+    netT = setTimeout(function () {         // 전환 중 여러 번 오는 이벤트를 한 번으로
+      var sig = netSig();
+      if (reason === "change" && sig.split("/")[0] === lastNetSig.split("/")[0]) { lastNetSig = sig; return; }   // 같은 망 안의 품질 변화는 무시
+      lastNetSig = sig;
+      wsKick();
+      if (INFLIGHT.length) {
+        stat("net_switch");
+        INFLIGHT.slice().forEach(function (x) { x.netSwitch = true; try { x.abort(); } catch (e) { } });
+        if (S && !S.done) sendProgress("네트워크가 바뀌었어요. 새 연결로 이어서 올려요", null, "p2p");
+      }
+    }, 800);
+  }
+  window.addEventListener("online", function () { onNetChange("online"); });
+  var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (conn && conn.addEventListener) conn.addEventListener("change", function () { onNetChange("change"); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) wsKick(); });
+
+  // 통계: 직접 전송 성공률·망 전환 횟수를 서버로 (묶어서 보냄)
+  var statQ = [], statT = null;
+  function stat(k) {
+    statQ.push(k);
+    clearTimeout(statT);
+    statT = setTimeout(function () { var ks = statQ.splice(0, 10); if (ks.length) api("POST", "/api/stat", { k: ks }).catch(function () { }); }, 1500);
+  }
+  function statFlush() {   // 탭을 닫거나 다른 앱으로 넘어갈 때 남은 통계를 잃지 않게
+    if (!statQ.length) return;
+    var body = JSON.stringify({ k: statQ.splice(0, 10) }); clearTimeout(statT);
+    if (navigator.sendBeacon) navigator.sendBeacon("/api/stat", new Blob([body], { type: "application/json" }));
+  }
+  window.addEventListener("pagehide", statFlush);
+  document.addEventListener("visibilitychange", function () { if (document.hidden) statFlush(); });
+  // 직접 연결이 어떤 길로 이어졌는지 (host=같은 Wi-Fi·핫스팟 안, srflx/prflx=인터넷 경유 직접, relay=중계)
+  function p2pPairType(pc) {
+    if (!pc.getStats) return;
+    setTimeout(function () {
+      pc.getStats().then(function (rep) {
+        var pair = null, cands = {};
+        rep.forEach(function (r) {
+          if (r.type === "transport" && r.selectedCandidatePairId) pair = rep.get(r.selectedCandidatePairId);
+          if (r.type === "local-candidate" || r.type === "remote-candidate") cands[r.id] = r;
+        });
+        if (!pair) rep.forEach(function (r) { if (r.type === "candidate-pair" && (r.selected || r.nominated) && r.state === "succeeded") pair = r; });
+        var lc = pair && cands[pair.localCandidateId], t = lc && (lc.candidateType || lc.type);
+        if (t && /^(host|srflx|prflx|relay)$/.test(t)) stat("p2p_" + t);
+      }).catch(function () { });
+    }, 1500);
+  }
+
+  // 브라우저 오류를 서버로 (한 페이지에서 5건까지) — 관리자 화면 > 오류에서 확인
+  var errSent = 0;
+  function reportErr(msg, src) {
+    if (errSent >= 5 || !msg) return; errSent++;
+    try {
+      var x = new XMLHttpRequest(); x.open("POST", "/api/client-error"); x.setRequestHeader("Content-Type", "application/json");
+      x.send(JSON.stringify({ msg: String(msg).slice(0, 500), src: String(src || "").slice(0, 300), page: location.pathname.slice(0, 60) }));
+    } catch (e) { }
+  }
+  window.addEventListener("error", function (e) { if (e && e.message) reportErr(e.message, (e.filename || "") + ":" + (e.lineno || 0) + ":" + (e.colno || 0)); });
+  window.addEventListener("unhandledrejection", function (e) { var r = e && e.reason; if (r && r.message && r.message !== "net") reportErr("Promise: " + r.message, r.stack ? r.stack.split("\n")[1] : ""); });
+
+  // ---------------------------------------------------------- 연결 진단 (airbridge 의 네트워크 진단처럼, 원인과 할 일을 알려 줌)
+  function diagRow(k, v, cls, sub) { return '<li><span class="dk">' + k + '</span><span class="dv ' + (cls || "") + '">' + v + (sub ? "<small>" + sub + "</small>" : "") + "</span></li>"; }
+  function openDiag() {
+    var res = {}, lines = [];
+    function paint(done) {
+      var c = navigator.connection || {};
+      lines = [
+        diagRow("서버 응답", res.rtt == null ? "재는 중…" : res.rtt < 0 ? "연결 안 됨" : res.rtt + "ms", res.rtt < 0 ? "bad" : res.rtt > 400 ? "bad" : "good", res.rtt > 400 ? "느려요. 신호가 약하거나 망이 혼잡해요" : ""),
+        diagRow("내려받기", res.down == null ? "…" : res.down < 0 ? "실패" : size(res.down) + "/s", res.down > 0 && res.down < 300000 ? "bad" : ""),
+        diagRow("올리기", res.up == null ? "…" : res.up < 0 ? "실패" : size(res.up) + "/s", res.up > 0 && res.up < 150000 ? "bad" : "", res.up > 0 && res.up < 150000 ? "큰 파일은 오래 걸려요. 같은 망의 받는 기기면 바로 보내기가 빨라요" : ""),
+        diagRow("실시간 연결", res.ws == null ? "…" : res.ws ? "정상" : "안 됨", res.ws === false ? "bad" : "good", res.ws === false ? "받기 알림·바로 보내기가 안 돼요. 서버 전송은 돼요" : ""),
+        diagRow("바로 보내기", res.rtc == null ? "…" : res.rtc, res.rtcOk === false ? "bad" : "", res.rtcSub || ""),
+        diagRow("네트워크", (c.type ? ({ wifi: "Wi-Fi", cellular: "모바일 데이터", ethernet: "유선" }[c.type] || c.type) + ", " : "") + (c.effectiveType || "알 수 없음").toUpperCase() +
+          (c.saveData ? ", 데이터 절약 켜짐" : ""), "", "핫스팟에 붙은 기기는 Wi-Fi 로 보여요")
+      ];
+      var verdict = done ? diagVerdict(res) : "진단하는 중이에요…";
+      openSheet('<h3>연결 진단</h3><ul class="diag">' + lines.join("") + '</ul><div class="diag-verdict">' + verdict + "</div>" +
+        '<div class="row"><button class="btn ghost" id="dgCopy">결과 복사</button><button class="btn primary" id="dgClose">닫기</button></div>');
+      $("dgClose").onclick = closeSheet;
+      $("dgCopy").onclick = function () {
+        copyText("SendPic 연결 진단 " + new Date().toLocaleString() + "\n" + JSON.stringify(res) + "\n" + navigator.userAgent + "\n" + netSig());
+      };
+    }
+    paint(false);
+    var t0 = Date.now(), rtts = [];
+    function ping(n) {
+      if (!n) { res.rtt = rtts.length ? Math.round(rtts.sort(function (a, b) { return a - b; })[Math.floor(rtts.length / 2)]) : -1; paint(false); return Promise.resolve(); }
+      var a = Date.now();
+      return fetch("/api/diag/ping?_=" + a, { cache: "no-store" }).then(function () { rtts.push(Date.now() - a); }, function () { }).then(function () { return ping(n - 1); });
+    }
+    ping(5).then(function () {
+      var a = Date.now();
+      return fetch("/api/diag/down?mb=4&_=" + a, { cache: "no-store" }).then(function (r) { return r.arrayBuffer(); })
+        .then(function (b) { res.down = Math.round(b.byteLength / Math.max(0.05, (Date.now() - a) / 1000)); }, function () { res.down = -1; });
+    }).then(function () {
+      paint(false);
+      var blob = new Blob([new Uint8Array(2 * 1024 * 1024).map(function (_, i) { return (i * 2654435761) >>> 24; })]), a = Date.now();
+      return fetch("/api/diag/up", { method: "POST", body: blob, cache: "no-store" }).then(function (r) { return r.json(); })
+        .then(function (j) { res.up = Math.round(j.bytes / Math.max(0.05, (Date.now() - a) / 1000)); }, function () { res.up = -1; });
+    }).then(function () {
+      paint(false);
+      res.ws = !!(ws && ws.readyState === 1);
+      return diagRtc().then(function (r) { res.rtc = r.text; res.rtcOk = r.ok; res.rtcSub = r.sub; res.cands = r.types; });
+    }).then(function () { res.ms = Date.now() - t0; paint(true); });
+  }
+  // WebRTC 후보 수집으로 바로 보내기 가능성 판단 (실제 상대 없이 확인 가능한 범위)
+  function diagRtc() {
+    return new Promise(function (resolve) {
+      if (!HAS_RTC) return resolve({ ok: false, text: "이 브라우저는 지원 안 함", sub: "번호로 보내면 돼요", types: [] });
+      var pc, types = {}, fin = false;
+      function end() {
+        if (fin) return; fin = true; try { pc.close(); } catch (e) { }
+        var t = Object.keys(types);
+        if (t.indexOf("srflx") >= 0 && t.indexOf("host") >= 0) resolve({ ok: true, text: "가능", sub: "같은 Wi-Fi·핫스팟이면 기기끼리 바로, 아니면 서버로 보내요", types: t });
+        else if (t.indexOf("host") >= 0) resolve({ ok: true, text: "같은 망에서만 가능", sub: "공용 STUN 에 닿지 않아요(회사·학교 방화벽). 같은 Wi-Fi·핫스팟 안에서는 바로 보낼 수 있어요", types: t });
+        else if (t.indexOf("srflx") >= 0) resolve({ ok: true, text: "인터넷 경유만 가능", sub: "이 기기의 내부 주소가 숨겨져 있어요. 같은 핫스팟이라도 서버로 갈 수 있어요", types: t });
+        else resolve({ ok: false, text: "막혀 있어요", sub: "VPN·방화벽이 WebRTC 를 막고 있어요. 번호로 보내면 서버로 전송돼요", types: t });
+      }
+      try {
+        pc = new RTCPeerConnection({ iceServers: ICE });
+        pc.createDataChannel("diag");
+        pc.onicecandidate = function (e) {
+          if (!e.candidate) return end();
+          var m = / typ (host|srflx|prflx|relay)/.exec(e.candidate.candidate || "");
+          if (m) types[m[1]] = 1;
+        };
+        pc.createOffer().then(function (o) { return pc.setLocalDescription(o); }).catch(end);
+        setTimeout(end, 5000);
+      } catch (e) { end(); }
+    });
+  }
+  function diagVerdict(r) {
+    if (r.rtt < 0) return "서버에 닿지 않아요. 인터넷 연결을 확인하세요. 핫스팟이라면 핫스팟을 켠 폰의 모바일 데이터가 켜져 있는지 확인하세요.";
+    var tips = [];
+    if (r.up > 0 && r.up < 150000) tips.push("올리기가 느려요(" + size(r.up) + "/s). 모바일·핫스팟이면 신호가 좋은 곳에서, 받는 기기가 같은 핫스팟에 있으면 그 기기에서 번호를 넣으세요. 기기끼리 바로 보내져 훨씬 빨라요.");
+    if (r.rtt > 400) tips.push("응답이 느려요(" + r.rtt + "ms). 중간에 끊겨도 이어서 올리니 그대로 두셔도 돼요.");
+    if (r.ws === false) tips.push("실시간 연결이 막혀 있어요. 받기 알림이 늦을 수 있지만 전송은 돼요.");
+    if (r.rtcOk === false) tips.push("바로 보내기가 막혀 있어요. 번호로 보내면 서버를 거쳐 전송돼요.");
+    return tips.length ? tips.join("<br>") : "문제없어요. 네트워크가 바뀌어도 이어서 보내요.";
+  }
+  document.addEventListener("click", function (e) { if (closest(e.target, ".diag-open")) openDiag(); });
   function wsConnect() {
     if (!("WebSocket" in window)) return;
     ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?device=" +
@@ -843,10 +1036,31 @@
       wsRetry = 0;
       while (wsQueue.length) ws.send(wsQueue.shift());
       if (S && !S.canceled) wsSend({ type: "watch", tid: S.id });   // 재연결해도 받기 알림 계속
-      clearInterval(pingT); pingT = setInterval(function () { wsSend({ type: "ping" }); }, 25000);
+      clearInterval(pingT); lastPong = Date.now();
+      // 모바일 망·통신사 NAT 은 30~60초 조용하면 연결을 버림 → 20초마다 ping, 45초 동안 응답 없으면 새로 연결
+      pingT = setInterval(function () {
+        if (Date.now() - lastPong > 45000) { try { ws.close(); } catch (x) { } return; }
+        wsSend({ type: "ping" });
+      }, 20000);
     };
-    ws.onmessage = function (e) { var m; try { m = JSON.parse(e.data); } catch (x) { return; } onSignal(m); };
-    ws.onclose = function () { clearInterval(pingT); wsRetry++; setTimeout(wsConnect, Math.min(15000, 1000 * wsRetry)); };
+    ws.onmessage = function (e) {
+      lastPong = Date.now();
+      var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      if (m.type === "pong") return;
+      onSignal(m);
+    };
+    ws.onclose = function () {
+      clearInterval(pingT); wsRetry++;
+      var wait = Math.min(30000, 1000 * Math.pow(2, Math.min(wsRetry, 5)));
+      clearTimeout(wsT); wsT = setTimeout(wsConnect, wait * (0.5 + Math.random() * 0.5));   // 지터: 여러 기기가 한꺼번에 몰리지 않게
+    };
+  }
+  var lastPong = 0, wsT = null;
+  function wsKick() {   // 망이 바뀌었거나 화면이 다시 보일 때: 죽은 연결을 기다리지 않고 바로 새로
+    if (ws && ws.readyState === 1 && Date.now() - lastPong < 25000) return;
+    wsRetry = 0; clearTimeout(wsT);
+    try { if (ws) { ws.onclose = null; ws.close(); } } catch (x) { }
+    clearInterval(pingT); wsConnect();
   }
   function wsSend(o) { var s = JSON.stringify(o); if (ws && ws.readyState === 1) ws.send(s); else wsQueue.push(s); }
   function renderPeers() {
@@ -899,7 +1113,7 @@
     if (m.type === "hello") { $("myAlias").textContent = "이 기기: " + m.alias; return; }
     if (m.type === "peers") { peers = m.peers; renderPeers(); return; }
     if (m.type === "error") { toast(m.message); return; }
-    if (m.type === "waiting") {  // 번호로 들어온 받는 사람이 같은 Wi-Fi에 있음 → 바로 보내기 시작
+    if (m.type === "waiting") {  // 번호로 들어온 받는 사람 → 같은 Wi-Fi·핫스팟이면 바로, 아니어도 직접 연결을 시도하고 안 되면 서버로
       // 서버 업로드가 끝나기 전에만 (끝난 뒤엔 서버에서 바로 받으면 됨)
       if (S && S.id === m.tid && HAS_RTC && !S.canceled && !S.done && !S.p2pSent && S.total <= P2P_MAX) p2pOffer(m.peer, S.files, S.id);
       return;
@@ -914,10 +1128,10 @@
     else if (m.type === "ice") ss.addIce(m.candidate);
   }
   function newPc(ss) {
-    var pc = new RTCPeerConnection({ iceServers: ICE });
+    var pc = new RTCPeerConnection({ iceServers: ICE, iceCandidatePoolSize: 2 });
     ss.pc = pc; ss.iceQ = [];
     pc.onicecandidate = function (e) { if (e.candidate) wsSend({ type: "ice", to: ss.peer, sid: ss.sid, candidate: e.candidate }); };
-    pc.oniceconnectionstatechange = function () { if (pc.iceConnectionState === "failed") ss.fail("같은 Wi-Fi로 연결하지 못했어요"); };
+    pc.oniceconnectionstatechange = function () { if (pc.iceConnectionState === "failed") ss.fail("기기끼리 바로 연결하지 못했어요. 서버로 보내요."); };
     ss.addIce = function (c) { if (pc.remoteDescription && pc.remoteDescription.type) pc.addIceCandidate(c).catch(function () { }); else ss.iceQ.push(c); };
     ss.flushIce = function () { ss.iceQ.forEach(function (c) { pc.addIceCandidate(c).catch(function () { }); }); ss.iceQ = []; };
     return pc;
@@ -929,28 +1143,28 @@
   }
   function waitLow(dc) {
     return new Promise(function (res, rej) {
-      if (dc.bufferedAmount < 1024 * 1024) return res();
+      if (dc.bufferedAmount < DC_HIGH) return res();
       var done = false, iv, last = dc.bufferedAmount, lastT = Date.now();
       function go(failed) { if (done) return; done = true; clearInterval(iv); dc.onbufferedamountlow = null; if (failed) rej(new Error("stall")); else res(); }
       dc.onbufferedamountlow = function () { go(false); };
       iv = setInterval(function () {  // 구형 브라우저 대비 폴링 + 10초 정체 감시
-        if (dc.bufferedAmount < 256 * 1024) return go(false);
+        if (dc.bufferedAmount < DC_LOW) return go(false);
         if (dc.bufferedAmount < last) { last = dc.bufferedAmount; lastT = Date.now(); }
         if (Date.now() - lastT > 10000 || dc.readyState !== "open") go(true);
       }, 50);
     });
   }
-  async function pumpFiles(dc, files, onProg) {
-    var sent = 0;
+  async function pumpFiles(dc, files, onProg, piece) {
+    var sent = 0; piece = piece || DC_PIECE;
     for (var i = 0; i < files.length; i++) {
       var f = files[i];
       dc.send(JSON.stringify({ t: "h", i: i, name: f.name, size: f.size, type: f.type || "" }));
       for (var off = 0; off < f.size; off += 1024 * 1024) {
         var buf = await readSlice(f.slice(off, Math.min(off + 1024 * 1024, f.size)));
-        for (var p = 0; p < buf.byteLength; p += DC_PIECE) {
+        for (var p = 0; p < buf.byteLength; p += piece) {
           if (dc.readyState !== "open") throw new Error("closed");
-          await waitLow(dc);
-          dc.send(buf.slice(p, Math.min(p + DC_PIECE, buf.byteLength)));
+          if (dc.bufferedAmount >= DC_HIGH) await waitLow(dc);   // 버퍼가 찰 때만 기다림 (매 조각마다 기다리면 느림)
+          dc.send(buf.slice(p, Math.min(p + piece, buf.byteLength)));
         }
         sent += buf.byteLength; onProg(sent);
       }
@@ -981,27 +1195,32 @@
     var acceptT = setTimeout(function () { ss.fail("상대가 응답하지 않았어요"); }, tid ? 15000 : 60000);
     function prog(sent) {
       var pct = Math.floor(sent * 100 / Math.max(1, total));
-      if (tid && S) sendProgress("같은 Wi-Fi로 바로 보내는 중", pct, "p2p");
+      if (tid && S) sendProgress("받는 기기로 바로 보내는 중 (서버에도 계속 올려요)", pct, "p2p");
       else openSheet("<h3>보내는 중</h3><p class=\"sub\">" + pct + "%, 상대 기기로 바로 가는 중이에요.</p>");
     }
     ss.fail = function (why) {
       if (ss.ended) return; ss.ended = true; clearTimeout(acceptT);
+      if (ss.tried) stat("p2p_fail");
       try { if (ss.pc) ss.pc.close(); } catch (e) { }
       delete sessions[sid];
       if (tid && S) { S.paused = false; p2pActive = false; if (S.done) sendProgress("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요.", 100, "done"); else updateSendStatus(); }
       else { closeSheet(); toast(why); }
     };
     ss.onAccept = function () {
-      clearTimeout(acceptT);
+      clearTimeout(acceptT); ss.tried = true; stat("p2p_try");
       var pc = newPc(ss), dc = pc.createDataChannel("sendpic", { ordered: true });
-      dc.binaryType = "arraybuffer"; dc.bufferedAmountLowThreshold = 256 * 1024;
-      var openT = setTimeout(function () { ss.fail("같은 Wi-Fi로 연결하지 못했어요"); }, 15000);
+      dc.binaryType = "arraybuffer"; dc.bufferedAmountLowThreshold = DC_LOW;
+      var openT = setTimeout(function () { ss.fail("기기끼리 바로 연결하지 못했어요. 서버로 보내요."); }, 12000);
       dc.onopen = function () {
         clearTimeout(openT);
-        if (tid && S) { S.paused = true; p2pActive = true; }
+        if (tid && S) { p2pActive = true; }
+        p2pPairType(pc);
         prog(0);
-        pumpFiles(dc, files, prog).then(function () {
+        // 메시지 크기: 상대가 허용하는 최대(SDP max-message-size) 안에서 64KB까지, 모르면 16KB (구형 Safari)
+        var mms = pc.sctp && pc.sctp.maxMessageSize, piece = mms ? Math.max(DC_PIECE, Math.min(65536, mms)) : DC_PIECE;
+        pumpFiles(dc, files, prog, piece).then(function () {
           ss.ended = true; delete sessions[sid];
+          stat("p2p_ok");
           if (tid && S) {
             S.paused = false; p2pActive = false; S.p2pSent = true;
             if (S.done) sendProgress("받는 사람 기기로 바로 보냈어요. 서버에도 다 올렸어요.", 100, "done");
@@ -1061,7 +1280,7 @@
     }, 1000);
     function prog() {
       var pct = Math.floor(got * 100 / Math.max(1, ss.total));
-      if (RECV_TID) note($("rNote"), "같은 Wi-Fi로 바로 받는 중 " + pct + "% (" + size(got) + ")", "p2p");
+      if (RECV_TID) note($("rNote"), "보낸 기기에서 바로 받는 중 " + pct + "% (" + size(got) + ")", "p2p");
       else openSheet("<h3>받는 중</h3><p class=\"sub\">" + pct + "%, " + size(got) + " / " + size(ss.total) + "</p>");
     }
     dc.onmessage = function (e) {

@@ -302,6 +302,17 @@ img,video{max-width:100%}
 .mine-badge{display:inline-block;font-size:11.5px;font-weight:700;padding:1px 7px;border-radius:7px;margin-left:6px;vertical-align:1px;
   background:rgba(79,107,255,.12);color:var(--accent)}
 
+/* 연결 진단 */
+.diag{list-style:none;margin:10px 0 6px;padding:0}
+.diag li{display:flex;align-items:flex-start;padding:10px 0;border-top:1px solid var(--edge-2);font-size:14px}
+.diag li:first-child{border-top:0}
+.diag .dk{flex:0 0 112px;color:var(--ink-3)}
+.diag .dv{flex:1;min-width:0;font-weight:600;word-break:keep-all}
+.diag .dv small{display:block;font-weight:400;color:var(--ink-3);margin-top:2px}
+.diag .good{color:var(--ok)}
+.diag .bad{color:var(--bad)}
+.diag-verdict{margin:6px 0 10px;padding:12px 14px;border-radius:var(--r-m);background:var(--tile);border:1px solid var(--tile-edge);font-size:14px;line-height:1.55}
+
 /* 공지 띠 */
 .notice{display:flex;align-items:center;margin:-4px 0 14px;padding:11px 14px;border-radius:var(--r-m);font-size:14px;
   background:rgba(79,107,255,.12);color:var(--accent);border:1px solid rgba(79,107,255,.22)}

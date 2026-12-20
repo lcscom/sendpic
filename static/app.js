@@ -131,8 +131,10 @@
       var acc = $("account");
       if (me) {
         acc.innerHTML = (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "") + '<span class="name">' + esc(me.nickname) + "</span>" +
+          '<button class="pick-chip" id="pickChip" aria-label="보유 픽, 충전하기">' + (me.picks || 0) + "픽</button>" +
           (me.admin ? '<a class="chip" href="/admin" style="margin-left:10px;height:30px">관리</a>' : "") + '<button id="logout">로그아웃</button>';
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
+        $("pickChip").onclick = function () { openPicks(); };
       } else acc.innerHTML = "";
       show($("sendLogin"), !me); show($("sendReady"), !!me); show($("tabMine"), !!me);
     }).catch(function () { show($("sendLogin"), true); });
@@ -498,8 +500,9 @@
     $("sLog").innerHTML = ""; show($("sLogPanel"), false);
     show($("sLock"), !!r.locked); show($("sAdd"), false); loadAd($("adSend"));
     var big = $("sBig");
-    if (r.big) big.textContent = bigGb() + " 이상이라 " + until(r.expires) + " 자동으로 지워져요. 보관 기간은 늘릴 수 없어요.";
+    if (r.big) big.textContent = bigGb() + " 이상이라 " + until(r.expires) + "만 보관하고 지워요. 보관 기간은 늘릴 수 없어요.";
     show(big, !!r.big);
+    showKeep(r);
     if (r.added) toast("같은 번호로 " + items.length + "개를 더 보내요");
     wsSend({ type: "watch", tid: r.id });
     uploadAll();
@@ -559,7 +562,7 @@
       api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw }).then(function (r) {
         closeSheet();
         S = { id: r.id, link: r.link, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
-        show($("sLock"), !!r.locked); show($("sAdd"), false);
+        show($("sLock"), !!r.locked); show($("sAdd"), false); show($("sBig"), false); showKeep(r);
         $("sLog").innerHTML = ""; show($("sLogPanel"), false); wsSend({ type: "watch", tid: r.id });
         show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
         setPin(r);
@@ -802,10 +805,11 @@
       if (!r.items.length) { ul.innerHTML = '<li class="empty">아직 보낸 파일이 없어요. 보내기에서 파일을 고르면 여기에 쌓여요.</li>'; return; }
       ul.innerHTML = r.items.map(function (t) {
         var dl = t.max_downloads ? t.downloads + "/" + t.max_downloads + "번 받음" : t.downloads + "번 받음";
-        return '<li data-id="' + t.id + '"><div class="fname">' + esc(t.first) + (t.count > 1 ? " 외 " + (t.count - 1) + "개" : "") + "</div>" +
+        return '<li data-id="' + t.id + '"><div class="fname">' + esc(t.first) + (t.count > 1 ? " 외 " + (t.count - 1) + "개" : "") +
+          (t.premium ? '<span class="mine-badge">' + C.premiumDays + "일 보관</span>" : t.big ? '<span class="mine-badge">하루 안에 삭제</span>' : "") + "</div>" +
           '<div class="fsub">' + (t.kind === "text" ? "텍스트" : size(t.total)) + ", " + (t.status === "ready" ? until(t.expires) : "올리다 멈춤") + ", " + dl +
           (t.last_at ? ", 최근 " + esc(t.last_device) + " " + hm(t.last_at) : "") + '<span class="livepin"></span></div>' +
-          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button>' + (t.total >= C.bigBytes ? "" : '<button data-a="ext">기간 연장</button>') + '' + (t.kind === "files" ? '<button data-a="add">파일 추가</button>' : "") + '<button data-a="log">받은 기록</button>' : "") +
+          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button>' + (t.big || t.premium ? "" : '<button data-a="ext">' + C.premiumDays + "일 보관 · " + C.extendCost + "픽</button>") + '' + (t.kind === "files" ? '<button data-a="add">파일 추가</button>' : "") + '<button data-a="log">받은 기록</button>' : "") +
           '<button data-a="del" class="rm">삭제</button></div></li>';
       }).join("");
     }).catch(function () { });
@@ -815,7 +819,7 @@
     var li = closest(b, "li"), id = li.getAttribute("data-id"), a = b.getAttribute("data-a");
     if (a === "copy") copyText(BASE + "/r/" + id);
     if (a === "add") { addTarget = id; $("addInput").click(); }
-    if (a === "ext") api("POST", "/api/transfers/" + id + "/extend").then(function (r) { toast(until(r.expires) + " 보관해요"); loadMine(); }).catch(function (er) { toast(er.message); });
+    if (a === "ext") keepLonger(id, function () { loadMine(); });
     if (a === "log") api("GET", "/api/transfers/" + id + "/events").then(function (r) {
       openSheet("<h3>받은 기록</h3>" + (r.events.length ? '<ul class="log">' + r.events.map(function (e) { return logLine(e, false); }).join("") + "</ul>"
         : '<p class="sub">아직 아무도 받지 않았어요.</p>') + '<div class="row"><button class="btn ghost" id="shClose2">닫기</button></div>');
@@ -1132,7 +1136,56 @@
 
   // 큰 전송 정책 안내 (서버가 강제, 화면은 미리 알려 주기만)
   function bigGb() { var g = C.bigBytes / 1073741824; return (g >= 1 ? Math.round(g * 10) / 10 + "GB" : Math.round(g * 1024) + "MB"); }
-  if (C.bigBytes) $("bigNote").textContent = "파일 합계가 " + bigGb() + " 이상이면 고른 기간과 상관없이 " + C.bigHours + "시간 안에 자동 삭제돼요.";
+  if (C.bigBytes) $("bigNote").textContent = "파일 합계가 " + bigGb() + " 이상이면 " + C.bigHours + "시간 안에 지우고, 픽으로도 늘릴 수 없어요.";
+
+  // ---------------------------------------------------------- 픽: 무료 보관은 하루, 더 길게는 픽
+  function setPicks(n) { if (me) me.picks = n; var c = $("pickChip"); if (c) c.textContent = n + "픽"; }
+  function showKeep(r) {
+    var box = $("sKeepBox");
+    if (r.big || !C.extendCost) { show(box, false); return; }
+    box.className = "keep";
+    $("sKeepWhen").textContent = until(r.expires) + " 보관해요";
+    $("sKeepSub").textContent = "무료 보관은 하루예요. " + C.premiumDays + "일 동안 두려면 " + C.extendCost + "픽을 써요.";
+    var b = $("sKeep");
+    b.textContent = C.premiumDays + "일 보관하기 · " + C.extendCost + "픽"; b.disabled = false; show(b, true);
+    b.onclick = function () {
+      keepLonger(r.id, function (x) {
+        box.className = "keep done";
+        $("sKeepWhen").textContent = until(x.expires) + " 보관해요";
+        $("sKeepSub").textContent = C.extendCost + "픽을 썼어요. 남은 픽 " + x.picks + "픽";
+        show(b, false);
+      });
+    };
+    show(box, true);
+  }
+  function keepLonger(tid, done) {
+    api("POST", "/api/transfers/" + tid + "/extend").then(function (r) {
+      setPicks(r.picks); toast(C.premiumDays + "일 보관으로 바꿨어요"); done(r);
+    }).catch(function (e) {
+      if (e.status === 402) openPicks(e.message); else toast(e.message);
+    });
+  }
+  function openPicks(reason) {
+    api("GET", "/api/picks").then(function (p) {
+      setPicks(p.picks);
+      var pk = p.packages.map(function (x) {
+        return "<li><b>" + x.picks + '픽</b><span>' + x.won.toLocaleString() + "원</span>" +
+          (p.pay ? '<a class="btn primary" href="/picks/buy?picks=' + x.picks + '">충전하기</a>' : "") + "</li>";
+      }).join("");
+      var log = p.log.length ? '<ul class="pick-log">' + p.log.map(function (l) {
+        return "<li><span>" + esc(l.reason || "") + " · " + until(l.at).replace("까지", "") + "</span><span>" + (l.delta > 0 ? "+" : "") + l.delta + "픽</span></li>";
+      }).join("") + "</ul>" : "";
+      openSheet("<h3>픽 충전</h3><p class=\"sub\">" + (reason ? esc(reason) + " " : "지금 " + p.picks + "픽 있어요. ") + "전송 1건을 " + p.days + "일 보관하는 데 " + p.cost + "픽을 써요.</p>" +
+        '<ul class="pick-pk">' + pk + "</ul>" +
+        (p.pay ? "" : '<p class="sub">온라인 결제는 준비 중이에요. ' + (p.contact ? "충전은 " + esc(p.contact) + " 로 문의해 주세요." : "곧 열려요.") + "</p>") +
+        log + '<div class="row"><button class="btn ghost" id="pkClose">닫기</button></div>');
+      $("pkClose").onclick = closeSheet;
+    }).catch(function (e) { toast(e.message); });
+  }
+  if (C.extendCost) {
+    var tn = $("bigNote");
+    tn.textContent = "무료 보관은 최대 하루예요. 보낸 뒤 " + C.extendCost + "픽으로 " + C.premiumDays + "일까지 늘릴 수 있어요." + (tn.textContent ? " " + tn.textContent : "");
+  }
 
   // ---------------------------------------------------------- 공지 띠
   function loadNotice() {

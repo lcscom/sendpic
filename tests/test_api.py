@@ -123,8 +123,7 @@ def test_events_extend_and_og(user, anon):
     anon.get(f"/d/{t['id']}/{t['files'][0]['id']}", headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 15_8)"})
     ev = user.get(f"/api/transfers/{t['id']}/events").json()["events"]
     assert {(e["device"], e["state"]) for e in ev} == {("iPhone", "start"), ("iPhone", "done")}
-    before = t["expires"]
-    assert user.post(f"/api/transfers/{t['id']}/extend").json()["expires"] > before
+    assert user.post(f"/api/transfers/{t['id']}/extend").status_code in (200, 402)   # 연장은 픽 (아래 테스트)
     html = anon.get(f"/r/{t['id']}").text
     assert "파일 1개" in html and "e.bin" not in html              # 링크 카드에 파일 이름은 노출하지 않음
 
@@ -442,7 +441,7 @@ def test_big_transfer_deleted_within_a_day(user, mod):
     assert r.status_code == 400 and "연장" in r.json()["detail"]
 
     small = make(user, [{"name": "s.bin", "size": 1000}], ttl=604800)
-    assert not small["big"] and small["expires"] > now + 6 * 86400
+    assert not small["big"] and small["expires"] <= now + 86400 + 2          # 무료 보관은 최대 하루
     added = user.post(f"/api/transfers/{small['id']}/files", json={"files": [{"name": "more.bin", "size": 200_000}]}).json()
     assert added["big"] and added["expires"] <= time.time() + 86400 + 2
 
@@ -452,3 +451,53 @@ def test_big_transfer_deleted_within_a_day(user, mod):
     assert exp["expires"] <= exp["big_since"] + 7200
     assert mod.q("SELECT expires FROM transfers WHERE id=?", (small["id"],), one=True)["expires"] <= time.time() + 7200 + 2
     user.put("/api/admin/settings", json={"reset": ["big_gb", "big_ttl_hours"]})
+
+
+def test_one_day_and_pick_extension(user, anon, mod):
+    now = time.time()
+    t = make(user, [{"name": "a.bin", "size": 1000}], ttl=604800)          # 7일을 달라고 해도
+    assert t["expires"] <= now + 86400 + 2                                  # 하루로 잘림
+    assert user.put("/api/admin/settings", json={"values": {"ttl_days": 7}}).status_code == 400
+    assert user.put("/api/admin/settings", json={"values": {"pick_packages": "10원"}}).status_code == 400
+    assert user.put("/api/admin/settings", json={"values": {"pay_url": "http://x"}}).status_code == 400
+    mod.q("UPDATE users SET picks=0 WHERE kakao_id='dev-user'")
+
+    info = user.get("/api/picks").json()
+    assert info["picks"] == 0 and info["cost"] == 10 and info["days"] == 7 and info["packages"][0] == {"picks": 10, "won": 1000}
+    r = user.post(f"/api/transfers/{t['id']}/extend")
+    assert r.status_code == 402 and "10픽" in r.json()["detail"]
+    assert user.get("/picks/buy?picks=10", follow_redirects=False).status_code == 404     # 결제 주소 없으면 준비 중
+
+    # 관리자가 픽 지급 → 연장 → 차감·기록
+    assert user.patch("/api/admin/users/dev-user", json={"picks": 15, "reason": "입금 확인"}).json()["ok"]
+    assert user.get("/api/me").json()["user"]["picks"] == 15
+    r = user.post(f"/api/transfers/{t['id']}/extend").json()
+    assert r["picks"] == 5 and r["expires"] >= now + 7 * 86400 - 5
+    assert user.post(f"/api/transfers/{t['id']}/extend").status_code == 400            # 이미 최대
+    mine = [x for x in user.get("/api/my").json()["items"] if x["id"] == t["id"]][0]
+    assert mine["premium"] and mine["expires"] == r["expires"]
+    assert user.patch("/api/admin/users/dev-user", json={"picks": -50}).status_code == 400
+    log = user.get("/api/admin/picks").json()
+    assert [x["delta"] for x in log["items"][:2]] == [-10, 15] and log["outstanding"] >= 5
+
+    # 결제 주소를 넣으면 충전하기가 회원번호·상품을 붙여 이동
+    user.put("/api/admin/settings", json={"values": {"pay_url": "https://pay.example.com/sendpic"}})
+    loc = user.get("/picks/buy?picks=30", follow_redirects=False).headers["location"]
+    assert loc == "https://pay.example.com/sendpic?uid=dev-user&picks=30&won=2500"
+    user.put("/api/admin/settings", json={"reset": ["pay_url"]})
+
+    # 큰 전송은 픽으로도 연장 불가
+    user.put("/api/admin/settings", json={"values": {"big_gb": 0.0001}})
+    big = make(user, [{"name": "b.bin", "size": 200_000}])
+    assert user.post(f"/api/transfers/{big['id']}/extend").status_code == 400
+    user.put("/api/admin/settings", json={"reset": ["big_gb"]})
+
+
+def test_welcome_picks(anon, mod):
+    mod.q("INSERT OR REPLACE INTO settings(key,value) VALUES('welcome_picks','3')")
+    mod.apply_settings()
+    mod._login_done("newbie", "새사람", "")
+    mod._login_done("newbie", "새사람", "")                                   # 두 번 로그인해도 한 번만
+    assert mod.q("SELECT picks FROM users WHERE kakao_id='newbie'", one=True)["picks"] == 3
+    mod.q("DELETE FROM settings WHERE key='welcome_picks'")
+    mod.apply_settings()

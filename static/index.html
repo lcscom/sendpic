@@ -65,7 +65,7 @@
             <div class="opt">
               <span class="opt-l">보관</span>
               <div class="seg" data-name="ttl">
-                <button data-v="3600">1시간</button><button data-v="86400">하루</button><button data-v="604800" class="on">7일</button>
+                <button data-v="3600">1시간</button><button data-v="86400" class="on">하루</button>
               </div>
             </div>
             <p class="opt-note" id="bigNote"></p>
@@ -147,6 +147,10 @@
     </div>
     <div class="col-side">
       <div class="lockline big hide" id="sBig"></div>
+      <div class="keep hide" id="sKeepBox">
+        <div class="keep-t"><b id="sKeepWhen"></b><span id="sKeepSub"></span></div>
+        <button class="btn primary" id="sKeep"></button>
+      </div>
       <div class="lockline hide" id="sLock">비밀번호로 잠긴 전송이에요. 받는 사람에게 비밀번호를 따로 알려 주세요.</div>
       <div class="progress panel glass">
         <div class="progress-h">

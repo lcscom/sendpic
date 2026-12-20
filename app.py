@@ -54,7 +54,8 @@ CLAMD = E("SENDPIC_CLAMD", "")                 # 바이러스 검사(선택): /r
 SCAN_STRICT = E("SENDPIC_SCAN_STRICT", "") == "1"   # 1이면 검사 실패(크기 초과 등)도 받기 차단
 METRICS_TOKEN = E("SENDPIC_METRICS_TOKEN", "")
 ALLOWED_IDS = {x.strip() for x in E("SENDPIC_ALLOWED_KAKAO_IDS", "").split(",") if x.strip()}
-TTL_SEC = int(float(E("SENDPIC_TTL_DAYS", "7")) * 86400)
+TTL_SEC = int(min(1.0, float(E("SENDPIC_TTL_DAYS", "1"))) * 86400)   # 기본 보관: 최대 하루 (로직 고정)
+PREMIUM_SEC = int(float(E("SENDPIC_PREMIUM_DAYS", "7")) * 86400)        # 픽으로 늘리는 보관 기간
 # 큰 전송 정책: 합계가 BIG_BYTES 이상이면 보관 기간을 BIG_TTL 이하로 강제 (연장 불가). 디스크를 빨리 비우기 위함
 BIG_BYTES = int(float(E("SENDPIC_BIG_GB", "1")) * 1024**3)
 BIG_TTL = int(min(24.0, float(E("SENDPIC_BIG_TTL_HOURS", "24"))) * 3600)
@@ -94,6 +95,8 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT
     kind TEXT NOT NULL, name TEXT, device TEXT, who TEXT, state TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS events_tid ON events(tid);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pick_log(id INTEGER PRIMARY KEY AUTOINCREMENT, kakao_id TEXT NOT NULL, at INTEGER NOT NULL,
+    delta INTEGER NOT NULL, balance INTEGER NOT NULL, reason TEXT, ref TEXT);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT, action TEXT, target TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS daily(day TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, key));
 CREATE TABLE IF NOT EXISTS ads(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, link TEXT NOT NULL, placement TEXT NOT NULL,
@@ -117,8 +120,10 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "scan", "TEXT NOT NULL DEFAULT ''"),   # ''|pending|clean|infected|error
                          ("transfers", "scan_detail", "TEXT"),
                          ("transfers", "big_since", "INTEGER"),
+                         ("transfers", "premium", "INTEGER NOT NULL DEFAULT 0"),
                          ("users", "blocked", "INTEGER NOT NULL DEFAULT 0"),   # 차단: 로그인·보내기 불가
-                         ("users", "ad_free", "INTEGER NOT NULL DEFAULT 0")):  # 광고 없음 (유료 플랜 대비)
+                         ("users", "ad_free", "INTEGER NOT NULL DEFAULT 0"),
+                         ("users", "picks", "INTEGER NOT NULL DEFAULT 0")):  # 광고 없음 (유료 플랜 대비)
     if _col not in [r[1] for r in _db.execute(f"PRAGMA table_info({_tbl})").fetchall()]:
         _db.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_ddl}")
 
@@ -130,11 +135,16 @@ STARTED = int(time.time())
 
 # key: (형식, 기본값, 이름, 묶음, 설명)
 SETTINGS = {
-    "ttl_days": ("float", TTL_SEC / 86400, "최대 보관 기간(일)", "전송", "보낼 때 고를 수 있는 가장 긴 보관 기간"),
+    "ttl_days": ("float", TTL_SEC / 86400, "기본 보관 기간(일)", "전송", "무료로 보관하는 기간. 최대 1일 — 그보다 길게는 픽으로만"),
     "pin_seconds": ("int", PIN_TTL, "번호 유효 시간(초)", "전송", "6자리 받을 번호가 바뀌는 간격"),
     "max_gb": ("float", MAX_TRANSFER / 1024**3, "전송 1건 최대 용량(GB)", "전송", ""),
     "max_files": ("int", MAX_FILES, "전송 1건 최대 파일 수", "전송", ""),
     "quota_gb": ("float", USER_QUOTA / 1024**3, "사용자별 보관 한도(GB)", "전송", "한 사람이 동시에 보관할 수 있는 총 용량"),
+    "premium_days": ("float", PREMIUM_SEC / 86400, "픽 보관 기간(일)", "픽", "픽을 쓰면 보관을 지금부터 이 기간으로 늘림"),
+    "extend_cost": ("int", 10, "보관 연장 가격(픽)", "픽", "전송 1건을 픽 보관 기간으로 늘리는 데 드는 픽"),
+    "welcome_picks": ("int", 0, "가입 축하 픽", "픽", "처음 로그인한 사용자에게 한 번 주는 픽. 0이면 없음"),
+    "pick_packages": ("list", ["10:1000", "30:2500", "100:7000"], "픽 상품", "픽", "'픽:원' 형식으로 한 줄에 하나. 충전 화면에 이 순서로 보임"),
+    "pay_url": ("str", "", "결제 주소", "픽", "충전하기를 누르면 열 결제 페이지(https). 사용자 회원번호·상품이 ?uid=&picks=&won= 로 붙음. 비우면 '준비 중' 안내"),
     "big_gb": ("float", BIG_BYTES / 1024**3, "큰 전송 기준(GB)", "전송", "합계가 이 크기 이상인 전송은 아래 시간 안에 반드시 삭제 (보관 연장 불가)"),
     "big_ttl_hours": ("float", BIG_TTL / 3600, "큰 전송 보관 시간", "전송", "1~24시간. 이미 올라온 큰 전송에도 바로 적용"),
     "min_free_gb": ("float", MIN_FREE / 1024**3, "디스크 여유 하한(GB)", "전송", "남은 공간이 이보다 적으면 새 업로드를 막음"),
@@ -183,7 +193,7 @@ def _coerce(key, v):
 
 def apply_settings():
     """DB 설정을 읽어 실행 중 값에 반영 (재시작 없이 적용)"""
-    global BIG_BYTES, BIG_TTL, TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT
+    global PREMIUM_SEC, BIG_BYTES, BIG_TTL, TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT
     _settings.clear()
     for r in _db.execute("SELECT key, value FROM settings").fetchall():
         if r[0] in SETTINGS:
@@ -191,7 +201,8 @@ def apply_settings():
                 _settings[r[0]] = _coerce(r[0], json.loads(r[1]))
             except Exception:
                 pass
-    TTL_SEC = int(cfg("ttl_days") * 86400)
+    TTL_SEC = int(min(1.0, cfg("ttl_days")) * 86400)
+    PREMIUM_SEC = int(cfg("premium_days") * 86400)
     BIG_BYTES = int(cfg("big_gb") * 1024**3)
     BIG_TTL = int(min(24.0, max(1.0, cfg("big_ttl_hours"))) * 3600)
     PIN_TTL = max(10, int(cfg("pin_seconds")))
@@ -417,6 +428,30 @@ def enforce_big_ttl():
     q("UPDATE transfers SET expires=big_since+? WHERE total>=? AND expires>big_since+?", (BIG_TTL, BIG_BYTES, BIG_TTL))
 
 
+def add_picks(kid, delta, reason, ref=""):
+    """픽 잔액 변경 (원자적). 잔액이 모자라면 False"""
+    with _lock:
+        cur = _db.execute("SELECT picks FROM users WHERE kakao_id=?", (kid,)).fetchone()
+        if not cur or cur[0] + delta < 0:
+            return False
+        bal = cur[0] + delta
+        _db.execute("UPDATE users SET picks=? WHERE kakao_id=?", (bal, kid))
+        _db.execute("INSERT INTO pick_log(kakao_id,at,delta,balance,reason,ref) VALUES(?,?,?,?,?,?)",
+                    (kid, int(time.time()), delta, bal, reason, ref))
+    return True
+
+
+def pick_packages():
+    out = []
+    for it in cfg("pick_packages"):
+        try:
+            p_, w = it.split(":")
+            out.append({"picks": int(p_), "won": int(w)})
+        except ValueError:
+            pass
+    return out
+
+
 def cleanup():
     now = int(time.time())
     enforce_big_ttl()
@@ -512,7 +547,8 @@ def _esc(v):
 
 def page(tid=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "kakaoJs": KAKAO_JS_KEY,
+    conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "ttlHours": TTL_SEC // 3600,
+                       "premiumDays": round(PREMIUM_SEC / 86400), "extendCost": cfg("extend_cost"), "kakaoJs": KAKAO_JS_KEY,
                        "reasons": REPORT_REASONS})
     # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
     title, desc, url = "SendPic", "파일을 올리면 6자리 번호로 바로 받는 파일 전송", BASE_URL + "/"
@@ -601,6 +637,12 @@ def _http_json(url, data=None, headers=None):
         return json.loads(resp.read().decode())
 
 
+def _welcome(kid):
+    n = int(cfg("welcome_picks"))
+    if n > 0 and not q("SELECT 1 FROM pick_log WHERE kakao_id=? AND reason='가입 축하'", (kid,), one=True):
+        add_picks(kid, n, "가입 축하")
+
+
 def _login_done(kid, nickname, image, nxt=""):
     now = int(time.time())
     old = q("SELECT blocked FROM users WHERE kakao_id=?", (kid,), one=True)
@@ -611,6 +653,7 @@ def _login_done(kid, nickname, image, nxt=""):
     q("""INSERT INTO users(kakao_id,nickname,image,created,last_login) VALUES(?,?,?,?,?)
          ON CONFLICT(kakao_id) DO UPDATE SET nickname=excluded.nickname, image=excluded.image,
          last_login=excluded.last_login""", (kid, nickname, image, now, now))
+    _welcome(kid)
     resp = RedirectResponse(nxt or "/", status_code=302)
     set_cookie(resp, "sp_sess", make_cookie(kid, SESSION_SEC), SESSION_SEC)
     resp.delete_cookie("sp_state", path="/")
@@ -654,7 +697,7 @@ def logout():
 def me(req: Request):
     u = user_from_cookies(req.cookies)
     return nocache(JSONResponse({"user": dict(nickname=u["nickname"], image=u["image"], admin=is_admin(u),
-                                              ad_free=bool(u["ad_free"])) if u else None}))
+                                              ad_free=bool(u["ad_free"]), picks=u["picks"]) if u else None}))
 
 
 def is_admin(u):
@@ -976,6 +1019,7 @@ def my(req: Request):
         fs = q("SELECT name,size,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
         last = q("SELECT at, device FROM events WHERE tid=? AND state='done' ORDER BY id DESC LIMIT 1", (t["id"],), one=True)
         out.append({"id": t["id"], "status": t["status"], "created": t["created"], "expires": t["expires"], "kind": t["kind"],
+                    "premium": bool(t["premium"]), "big": is_big(t["total"]),
                     "last_at": last["at"] if last else None, "last_device": last["device"] if last else None,
                     "total": t["total"], "max_downloads": t["max_dl"], "count": len(fs),
                     "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0])})
@@ -1080,15 +1124,48 @@ def events(tid: str, req: Request):
     return nocache(JSONResponse({"events": [dict(r) for r in rows]}))
 
 
+@app.get("/api/picks")
+def picks_info(req: Request):
+    """충전 화면: 잔액·가격·상품·결제 주소 여부"""
+    u = require_user(req)
+    log = q("SELECT at, delta, balance, reason FROM pick_log WHERE kakao_id=? ORDER BY id DESC LIMIT 20", (u["kakao_id"],))
+    return nocache(JSONResponse({"picks": u["picks"], "cost": cfg("extend_cost"), "days": round(PREMIUM_SEC / 86400),
+                                 "packages": pick_packages(), "pay": bool(cfg("pay_url")), "contact": cfg("contact"),
+                                 "log": [dict(r) for r in log]}))
+
+
+@app.get("/picks/buy")
+def picks_buy(req: Request, picks: int = 0):
+    """충전하기 → 관리자가 정한 결제 페이지로 (회원번호·상품을 붙여서). 결제 확인 후 관리자가 픽 지급"""
+    u = require_user(req)
+    url = cfg("pay_url")
+    pk = [x for x in pick_packages() if x["picks"] == picks]
+    if not url or not pk:
+        raise HTTPException(404, "충전이 아직 준비되지 않았어요.")
+    bump("pick_buy_click")
+    sep = "&" if "?" in url else "?"
+    return RedirectResponse(url + sep + urllib.parse.urlencode({"uid": u["kakao_id"], "picks": pk[0]["picks"], "won": pk[0]["won"]}),
+                            status_code=302)
+
+
 @app.post("/api/transfers/{tid}/extend")
 def extend(tid: str, req: Request):
-    """보관 기간을 지금부터 최대 기간(기본 7일)으로 다시 늘림"""
-    t = owned(tid, require_user(req))
+    """픽을 써서 보관을 지금부터 픽 보관 기간(기본 7일)으로 늘림. 무료 보관은 하루"""
+    u = require_user(req)
+    t = owned(tid, u)
     if is_big(t["total"]):
         raise HTTPException(400, f"{BIG_BYTES / 1024**3:g}GB 이상 전송은 {BIG_TTL // 3600}시간 안에 삭제되고, 보관 연장을 할 수 없어요.")
-    new = max(t["expires"], int(time.time()) + TTL_SEC)
-    q("UPDATE transfers SET expires=? WHERE id=?", (new, tid))
-    return {"expires": new}
+    now, cost = int(time.time()), int(cfg("extend_cost"))
+    if t["expires"] >= now + PREMIUM_SEC - 3600:
+        raise HTTPException(400, "이미 최대 기간으로 보관 중이에요.")
+    if not add_picks(u["kakao_id"], -cost, f"보관 {round(PREMIUM_SEC / 86400)}일 연장", tid):
+        bal = q("SELECT picks FROM users WHERE kakao_id=?", (u["kakao_id"],), one=True)["picks"]
+        raise HTTPException(402, f"픽이 모자라요. {cost}픽이 필요하고 지금 {bal}픽 있어요.")
+    new = now + PREMIUM_SEC
+    q("UPDATE transfers SET expires=?, premium=1 WHERE id=?", (new, tid))
+    bump("pick_spent", cost); bump("extends")
+    bal = q("SELECT picks FROM users WHERE kakao_id=?", (u["kakao_id"],), one=True)["picks"]
+    return {"expires": new, "picks": bal, "cost": cost}
 
 
 @app.post("/api/r/{tid}/text")
@@ -1721,7 +1798,7 @@ def admin_users(req: Request):
     return nocache(JSONResponse({"items": [{"kakao_id": r["kakao_id"], "nickname": r["nickname"], "image": r["image"],
                                             "created": r["created"], "last_login": r["last_login"],
                                             "transfers": r["n"], "bytes": r["bytes"], "reports": r["rep"],
-                                            "blocked": bool(r["blocked"]), "ad_free": bool(r["ad_free"]),
+                                            "blocked": bool(r["blocked"]), "ad_free": bool(r["ad_free"]), "picks": r["picks"],
                                             "admin": r["kakao_id"] in ADMIN_IDS,
                                             "allowed": (not ALLOWED_IDS) or r["kakao_id"] in ALLOWED_IDS} for r in rows],
                                  "allowlist": bool(ALLOWED_IDS)}))
@@ -1741,11 +1818,29 @@ async def admin_user_update(kid: str, req: Request):
             q(f"UPDATE users SET {col}=? WHERE kakao_id=?", (1 if body[col] else 0, kid))
             audit(who, {"blocked": "사용자 차단" if body[col] else "차단 해제",
                         "ad_free": "광고 없음 켬" if body[col] else "광고 없음 끔"}[col], kid)
+    if body.get("picks"):   # 픽 지급(+)·회수(-) — 결제 확인 후 수동 지급 등
+        delta = int(body["picks"])
+        if not -100000 <= delta <= 100000:
+            raise HTTPException(400, "한 번에 10만 픽까지 바꿀 수 있어요.")
+        reason = str(body.get("reason") or ("관리자 지급" if delta > 0 else "관리자 회수"))[:100]
+        if not add_picks(kid, delta, reason, who):
+            raise HTTPException(400, "회수할 픽이 보유 픽보다 많아요.")
+        audit(who, "픽 지급" if delta > 0 else "픽 회수", kid, f"{delta:+d} ({reason})")
     if body.get("purge"):   # 차단과 함께 그 사람의 전송 모두 삭제
         for t in q("SELECT id FROM transfers WHERE owner=?", (kid,)):
             delete_transfer(t["id"])
         audit(who, "사용자 전송 모두 삭제", kid)
     return {"ok": True}
+
+
+@app.get("/api/admin/picks")
+def admin_picks(req: Request):
+    require_admin(req)
+    rows = q("""SELECT l.*, u.nickname FROM pick_log l LEFT JOIN users u ON u.kakao_id=l.kakao_id ORDER BY l.id DESC LIMIT 300""")
+    tot = q("SELECT COALESCE(SUM(picks),0) s FROM users", one=True)["s"]
+    return nocache(JSONResponse({"outstanding": tot, "cost": cfg("extend_cost"),
+                                 "items": [{"at": r["at"], "kakao_id": r["kakao_id"], "nickname": r["nickname"] or r["kakao_id"],
+                                            "delta": r["delta"], "balance": r["balance"], "reason": r["reason"]} for r in rows]}))
 
 
 @app.get("/api/admin/reports")
@@ -1806,6 +1901,18 @@ async def admin_settings_save(req: Request):
             raise HTTPException(400, "애드센스 게시자 ID는 ca-pub-숫자 형식이에요.")
         if k in ("ttl_days", "quota_gb", "max_gb", "big_gb") and val <= 0:
             raise HTTPException(400, f"'{SETTINGS[k][2]}'는 0보다 커야 해요.")
+        if k == "ttl_days" and val > 1:
+            raise HTTPException(400, "기본 보관 기간은 1일을 넘길 수 없어요. 더 긴 보관은 픽으로 해요.")
+        if k == "premium_days" and not 2 <= val <= 30:
+            raise HTTPException(400, "픽 보관 기간은 2~30일이에요.")
+        if k == "extend_cost" and val < 1:
+            raise HTTPException(400, "보관 연장 가격은 1픽 이상이에요.")
+        if k == "pick_packages":
+            for it in val:
+                if not re.match(r"^\d{1,5}:\d{1,9}$", it):
+                    raise HTTPException(400, "픽 상품은 '픽:원' 형식이에요. 예: 10:1000")
+        if k == "pay_url" and val and not re.match(r"^https://", val):
+            raise HTTPException(400, "결제 주소는 https:// 로 시작해야 해요.")
         if k == "big_ttl_hours" and not 1 <= val <= 24:
             raise HTTPException(400, "큰 전송 보관 시간은 1~24시간이에요.")
         if val != cfg(k):

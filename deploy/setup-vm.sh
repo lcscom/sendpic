@@ -10,7 +10,7 @@
 #   2. 디스크 전체 용량으로 확장(LVM·일반 파티션) + 시간대·패키지·자동 보안 업데이트·스왑·방화벽(SSH만 허용)
 #   3. GitHub lcscom/sendpic 받아서 설치 (systemd 서비스, 127.0.0.1:8095)
 #   4. 예전 VM 데이터 복원 (선택, export-data.sh 파일 — 예전 키·서명 비밀값도 이어받음)
-#   5. /etc/sendpic.env 키 입력 (카카오·관리자) + 한도: 사용자별 100GB, 1GB 이상 전송은 24시간 안에 삭제
+#   5. /etc/sendpic.env 키 입력 (카카오·관리자) + 정책: 모든 전송 하루 보관(7일은 픽), 사용자별 100GB, 1GB 이상은 24시간·연장 불가
 #   6. 네트워크 튜닝 (QUIC 버퍼, BBR)
 #   7. ClamAV 바이러스 검사 (선택)
 #   8. Cloudflare Tunnel (cloudflared) 연결
@@ -284,13 +284,15 @@ set_env KAKAO_CLIENT_SECRET "$KAKAO_CLIENT_SECRET"
 set_env KAKAO_JS_KEY "$KAKAO_JS_KEY"
 set_env SENDPIC_ADMIN_KAKAO_IDS "$ADMIN_KAKAO_IDS"
 set_env SENDPIC_ADMIN_PASSWORD "$ADMIN_PASSWORD"
-# 용량 정책: 사용자별 동시 보관 100GB, 합계 1GB 이상 전송은 24시간 안에 무조건 삭제(연장 불가)
+# 보관 정책: 모든 전송은 하루 안에 만료(7일은 픽으로), 사용자별 동시 보관 100GB, 합계 1GB 이상은 24시간·연장 불가
+set_env SENDPIC_TTL_DAYS 1
+set_env SENDPIC_PREMIUM_DAYS 7
 set_env SENDPIC_USER_QUOTA_GB 100
 set_env SENDPIC_BIG_GB 1
 set_env SENDPIC_BIG_TTL_HOURS 24
 if [ -f "$DATA_DIR/sendpic.db" ]; then
   # 예전 DB 의 관리자 화면 설정이 위 값을 덮어쓰지 않게 (설정 화면에서 다시 바꿀 수는 있음)
-  sqlite3 "$DATA_DIR/sendpic.db" "DELETE FROM settings WHERE key IN ('quota_gb','big_gb','big_ttl_hours');" 2>/dev/null || true
+  sqlite3 "$DATA_DIR/sendpic.db" "DELETE FROM settings WHERE key IN ('ttl_days','premium_days','quota_gb','big_gb','big_ttl_hours');" 2>/dev/null || true
 fi
 OLD_SECRET="$(get_env SENDPIC_SECRET "$RESTORED_ENV")"
 if [ -n "$OLD_SECRET" ]; then
@@ -300,7 +302,7 @@ fi
 [ -n "$(get_env SENDPIC_SECRET)" ] || set_env SENDPIC_SECRET "$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
 chmod 600 "$ENV_FILE"
 ok "설정 저장 (로그인 리디렉트 URI: https://$DOMAIN/auth/kakao/callback)"
-ok "한도: 사용자별 100GB, 1GB 이상 전송은 24시간 안에 자동 삭제"
+ok "정책: 모든 전송 하루 보관(7일은 픽), 사용자별 100GB, 1GB 이상은 24시간·연장 불가"
 [ -n "$KAKAO_REST_API_KEY" ] || warn "REST API 키가 비어 있어요. 넣기 전에는 카카오 로그인(업로드)이 안 돼요."
 
 # ---------------------------------------------------------------- 6. 네트워크 튜닝
@@ -456,7 +458,7 @@ if [ -n "$GENERATED_PW" ]; then
 fi
 echo " 설정 파일     : $ENV_FILE  (바꾼 뒤 sudo systemctl restart sendpic)"
 echo " 데이터        : $DATA_DIR  (자동 백업 $DATA_DIR/backups) — 디스크 $(df -h --output=size,avail / | tail -1 | awk '{print $1" 중 "$2" 남음"}')"
-echo " 한도          : 사용자별 100GB · 1GB 이상 전송은 24시간 안에 삭제"
+echo " 정책          : 모든 전송 하루 보관(7일은 /admin#picks 가격의 픽) · 사용자별 100GB · 1GB 이상 24시간·연장 불가"
 echo " 업데이트      : sudo sendpic-update"
 echo " 로그          : journalctl -u sendpic -f   /  설치 기록 $LOG"
 echo "----------------------------------------------------------------"

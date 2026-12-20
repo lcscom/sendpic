@@ -100,6 +100,7 @@
     reports: ["신고", "받는 사람이 보낸 신고 — 확인 후 삭제하거나 보낸 사람을 차단", viewReports],
     users: ["사용자", "카카오로 로그인한 보내는 사람", viewUsers],
     ads: ["광고", "직접 광고를 우선 보여 주고, 없을 때 애드센스로 채워요", viewAds],
+    picks: ["픽", "무료 보관은 하루, 더 길게 두려면 픽 — 잔액·사용 기록·가격", viewPicks],
     settings: ["설정", "저장하면 서버를 다시 켜지 않아도 바로 적용돼요", viewSettings],
     notice: ["공지", "모든 화면 위쪽에 띠로 보여요", viewNotice],
     audit: ["감사 로그", "관리자가 한 작업 기록 (최근 300건)", viewAudit],
@@ -413,9 +414,10 @@
       row: function (u) {
         return '<li>' + (u.image ? '<img class="av" src="' + esc(u.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="av"></span>') +
           '<div class="m"><div class="t">' + esc(u.nickname) + (u.admin ? '<span class="badge blue">관리자</span>' : "") + (u.blocked ? '<span class="badge red">차단</span>' : "") +
-          (u.ad_free ? '<span class="badge green">광고 없음</span>' : "") + (u.allowed ? "" : '<span class="badge">허용 목록 밖</span>') + (u.reports ? '<span class="badge red">신고 ' + u.reports + "</span>" : "") +
+          (u.ad_free ? '<span class="badge green">광고 없음</span>' : "") + '<span class="badge blue">' + num(u.picks) + "픽</span>" + (u.allowed ? "" : '<span class="badge">허용 목록 밖</span>') + (u.reports ? '<span class="badge red">신고 ' + u.reports + "</span>" : "") +
           '</div><div class="s">' + esc(u.kakao_id) + " · 보관 " + u.transfers + "건 " + size(u.bytes) + " · 최근 로그인 " + ago(u.last_login) + " · 가입 " + dt(u.created).slice(0, 10) +
-          '</div></div><div class="acts"><button class="chip" data-k="' + esc(u.kakao_id) + '" data-a="ad_free" data-v="' + (u.ad_free ? 0 : 1) + '">' + (u.ad_free ? "광고 다시 보이기" : "광고 없음") +
+          '</div></div><div class="acts"><button class="chip" data-k="' + esc(u.kakao_id) + '" data-a="picks" data-n="' + esc(u.nickname) + '" data-p="' + u.picks + '">픽 지급</button>' +
+          '<button class="chip" data-k="' + esc(u.kakao_id) + '" data-a="ad_free" data-v="' + (u.ad_free ? 0 : 1) + '">' + (u.ad_free ? "광고 다시 보이기" : "광고 없음") +
           '</button><button class="chip' + (u.blocked ? "" : " red") + '" data-k="' + esc(u.kakao_id) + '" data-a="blocked" data-v="' + (u.blocked ? 0 : 1) + '">' + (u.blocked ? "차단 풀기" : "차단") +
           '</button>' + (u.transfers ? '<button class="chip red" data-k="' + esc(u.kakao_id) + '" data-a="purge" data-n="' + esc(u.nickname) + '" data-c="' + u.transfers + '">전송 모두 삭제</button>' : "") + "</div></li>";
       },
@@ -423,6 +425,7 @@
         var b = e.target.closest("[data-a]"); if (!b) return;
         var kid = b.getAttribute("data-k"), a = b.getAttribute("data-a"), body = {};
         var go = function () { api("PATCH", "/api/admin/users/" + kid, body).then(function () { toast("바꿨어요"); reload(); }).catch(function (er) { toast(er.message); }); };
+        if (a === "picks") { grantPicks(kid, b.getAttribute("data-n"), +b.getAttribute("data-p"), reload); return; }
         if (a === "purge") {
           body.purge = true;
           confirmSheet(b.getAttribute("data-n") + "님의 전송 모두 삭제", "보관 중인 전송 " + b.getAttribute("data-c") + "건과 파일을 지워요. 되돌릴 수 없어요.", "모두 삭제").then(function (ok) { if (ok) go(); });
@@ -433,6 +436,43 @@
         }
       }
     });
+  }
+
+  // 픽 지급·회수 (결제 확인 후 수동 지급, 보상 등) — 모든 변경은 픽 기록·감사 로그에 남음
+  function grantPicks(kid, name, bal, reload) {
+    openSheet("<h3>" + esc(name) + '님 픽</h3><p class="sub">지금 ' + num(bal) + '픽. 줄 때는 양수, 회수할 때는 음수로 넣으세요.</p><div class="form">' +
+      '<div class="field"><label for="gpN">픽</label><input class="inp" id="gpN" type="number" inputmode="numeric" step="1" value="10"></div>' +
+      '<div class="field"><label for="gpR">사유</label><input class="inp" id="gpR" maxlength="100" value="입금 확인"><p class="help">사용자의 픽 기록에 보여요</p></div></div>' +
+      '<div class="row"><button class="btn ghost" id="gpNo">취소</button><button class="btn primary" id="gpGo">반영</button></div>');
+    $("gpNo").onclick = closeSheet;
+    $("gpGo").onclick = function () {
+      var n = parseInt($("gpN").value, 10);
+      if (!n) { toast("픽 수를 넣으세요"); return; }
+      api("PATCH", "/api/admin/users/" + kid, { picks: n, reason: $("gpR").value.trim() }).then(function () {
+        closeSheet(); toast(n > 0 ? n + "픽 지급했어요" : -n + "픽 회수했어요"); reload();
+      }).catch(function (e) { toast(e.message); });
+    };
+  }
+
+  function viewPicks() {
+    loading();
+    Promise.all([api("GET", "/api/admin/picks"), loadSettings()]).then(function (r) {
+      var d = r[0], items = r[1].filter(function (it) { return it.group === "픽"; });
+      var spent = d.items.filter(function (x) { return x.delta < 0; }).reduce(function (a, x) { return a - x.delta; }, 0);
+      var given = d.items.filter(function (x) { return x.delta > 0; }).reduce(function (a, x) { return a + x.delta; }, 0);
+      area.innerHTML = '<div class="grid3" style="margin-bottom:14px">' +
+        kpi("사용자가 가진 픽", num(d.outstanding) + "픽", "아직 쓰지 않은 잔액 합계") +
+        kpi("최근 기록의 사용", num(spent) + "픽", "보관 연장 " + num(Math.round(spent / (d.cost || 1))) + "건") +
+        kpi("최근 기록의 지급", num(given) + "픽", "충전·가입 축하·관리자 지급") + "</div>" +
+        '<div class="card glass" style="margin-bottom:14px"><h2>픽 기록</h2><p class="sub">최근 300건. 지급은 사용자 메뉴의 \'픽 지급\'에서 해요.</p>' +
+        (d.items.length ? '<ul class="rows">' + d.items.map(function (x) {
+          return '<li><div class="m"><div class="t">' + esc(x.nickname) + ' <span class="badge ' + (x.delta > 0 ? "green" : "") + '">' + (x.delta > 0 ? "+" : "") + num(x.delta) + "픽</span></div>" +
+            '<div class="s">' + esc(x.reason || "") + " · 잔액 " + num(x.balance) + "픽 · " + dt(x.at) + "</div></div></li>";
+        }).join("") + "</ul>" : '<p class="empty">아직 픽 기록이 없어요.</p>') + "</div>" +
+        '<div class="card glass"><h2>가격과 결제</h2><p class="sub">결제 주소가 비어 있으면 충전 화면에 \'준비 중\'과 문의처가 보여요. 결제를 확인하면 사용자 메뉴에서 픽을 지급하세요.</p><div id="pkSet"></div></div>';
+      settingsForm($("pkSet"), items);
+      stamp();
+    }).catch(failed);
   }
 
   // ---------------------------------------------------------- 설정 폼 (설정·광고·공지에서 함께 씀)
@@ -491,7 +531,7 @@
     loading();
     loadSettings().then(function (items) {
       var groups = {}, order = [];
-      items.forEach(function (it) { if (it.group === "광고" || it.group === "공지") return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
+      items.forEach(function (it) { if (it.group === "광고" || it.group === "공지" || it.group === "픽") return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
       area.innerHTML = '<div id="setWrap"></div>';
       var wrap = $("setWrap"), flat = [];
       var html = order.map(function (g) { flat = flat.concat(groups[g]); return '<div class="card glass" style="margin-bottom:14px"><h2>' + esc(g) + '</h2><div class="form">' + groups[g].map(field).join("") + "</div></div>"; }).join("");

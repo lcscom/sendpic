@@ -148,3 +148,18 @@ def test_gzip_pages_not_downloads(user, anon):
     upload_all(user, t, [data])
     r = anon.get(f"/d/{t['id']}/{t['files'][0]['id']}", headers={"Accept-Encoding": "gzip", "Range": "bytes=100-199"})
     assert r.status_code == 206 and "content-encoding" not in r.headers and r.content == data[100:200]
+
+
+def test_my_thumbs_owner_only(user, anon, mod):
+    """내 전송 목록 썸네일: 받기 횟수가 정해진 전송도 보낸 사람은 볼 수 있고, 남은 못 봄"""
+    import io as _io
+    from PIL import Image
+    b = _io.BytesIO(); Image.new("RGB", (300, 200), "#4a6").save(b, "PNG"); img = b.getvalue()
+    t = make(user, [{"name": "a.png", "size": len(img)}, {"name": "b.txt", "size": 2}], max_downloads=1)
+    upload_all(user, t, [img, b"hi"])
+    it = next(x for x in user.get("/api/my").json()["items"] if x["id"] == t["id"])
+    assert it["thumbs"] == [t["files"][0]["id"]]
+    url = f"/t/{t['id']}/{it['thumbs'][0]}?s=240"
+    r = user.get(url)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert anon.get(url).status_code == 403

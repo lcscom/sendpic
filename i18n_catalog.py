@@ -62,6 +62,10 @@ BLOCK_PARTS = [
 ]
 
 CATALOG = {
+    '계정 메뉴': ('Account menu', '账号菜单', 'アカウントメニュー', 'Menú de la cuenta'),
+    '더 보기': ('More', '更多', 'その他', 'Más'),
+    '목록 보기': ('Show list', '查看列表', 'リストを表示', 'Ver lista'),
+    '접기': ('Hide', '收起', '閉じる', 'Ocultar'),
     '기기': ('Device', '设备', 'デバイス', 'Dispositivo'),
     '명령줄': ('Command line', '命令行', 'コマンドライン', 'Línea de comandos'),
     '기록 지우기': ('Clear history', '清除记录', '履歴を消去', 'Borrar historial'),

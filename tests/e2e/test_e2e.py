@@ -105,7 +105,8 @@ def _check(pg, lang, where, allow_korean=()):
     assert not r["clipped"], f"{where}: 잘린 글자 {r['clipped']}"
     assert not r["offscreen"], f"{where}: 화면 밖으로 나간 요소 {r['offscreen']}"
     if lang != "ko":
-        left = [k for k in r["korean"] if not any(a in k for a in allow_korean)]
+        # 허용: 언어 이름 "한국어", 테스트 사용자 이름(과 그 첫 글자인 아바타)
+        left = [k for k in r["korean"] if not any(a in k or (k and k in a) for a in allow_korean)]
         assert not left, f"{where}: 번역 안 된 글자 {left}"
 
 
@@ -170,6 +171,11 @@ def test_send_and_receive(base, browser, lang, size):
         assert sp.inner_text("#sPush").strip()
     sp.screenshot(path=str(SHOTS / f"{tag}_2_sent.png"), full_page=True)
 
+    # 계정 메뉴 (머리글 프로필 버튼)
+    sp.click("#acctBtn"); sp.wait_for_selector("#acctMenu:not(.hide)")
+    _check(sp, lang, f"{tag} 계정 메뉴", allow_korean=("한국어", "테스트"))
+    sp.keyboard.press("Escape"); sp.wait_for_selector("#acctMenu", state="hidden")
+
     # 3) 다른 기기(같은 언어)에서 번호로 받기
     rcv = _ctx(browser, lang, size); rp = _page(rcv, errs)
     rp.goto(base + "/")
@@ -206,6 +212,19 @@ def test_send_and_receive(base, browser, lang, size):
     # 전체 ZIP 에 4개가 다 들어 있음
     z = zipfile.ZipFile(io.BytesIO(rp.request.get(f"{base}/d/{tid}/all.zip").body()))
     assert sorted(z.namelist()) == ["notes.bin", "photo0.png", "photo1.png", "photo2.png"]
+
+    # 보낸 사람: 내 전송 카드 → 번호 받기 → 더 보기 메뉴
+    sp.goto(base + "/"); sp.click('.tab[data-tab="mine"]'); sp.wait_for_selector(".mcard")
+    assert sp.locator(".mcard .mthumb img").count() >= 1
+    sp.locator('.mcard [data-a="pin"]').first.click(); sp.wait_for_selector(".mcard.pinned .livepin b")
+    assert re.fullmatch(r"\d{6}", sp.inner_text(".mcard.pinned .livepin b"))
+    _check(sp, lang, f"{tag} 내 전송", allow_korean=("한국어", "테스트"))
+    _axe(sp, f"{tag} 내 전송")
+    sp.screenshot(path=str(SHOTS / f"{tag}_6_mine.png"), full_page=True)
+    sp.locator('.mcard [data-a="more"]').first.click(); sp.wait_for_selector(".mlist .mi")
+    assert sp.locator(".mlist .mi").count() >= 3
+    _check(sp, lang, f"{tag} 더 보기", allow_korean=("한국어", "테스트"))
+    sp.click("#shCloseM")
 
     # 받은 기기의 받기 탭에 '이 기기에서 받은 전송'으로 남음 → 누르면 번호 없이 다시 열림
     rp.goto(base + "/")

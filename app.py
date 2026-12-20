@@ -1263,13 +1263,15 @@ def my(req: Request):
     out = []
     for t in q("SELECT * FROM transfers WHERE owner=? AND expires>=? ORDER BY created DESC LIMIT 50",
                (u["kakao_id"], int(time.time()))):
-        fs = q("SELECT name,size,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
+        fs = q("SELECT id,name,size,contig,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
         last = q("SELECT at, device FROM events WHERE tid=? AND state='done' ORDER BY id DESC LIMIT 1", (t["id"],), one=True)
         out.append({"id": t["id"], "status": t["status"], "created": t["created"], "expires": t["expires"], "kind": t["kind"],
                     "premium": bool(t["premium"]), "big": is_big(t["total"]),
                     "last_at": last["at"] if last else None, "last_device": last["device"] if last else None,
                     "total": t["total"], "max_downloads": t["max_dl"], "count": len(fs),
-                    "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0])})
+                    "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0]),
+                    # 내 전송 목록에 보일 사진 썸네일 (최대 3장, 다 올라온 사진·동영상만)
+                    "thumbs": [f["id"] for f in fs if t["kind"] == "files" and f["contig"] >= f["size"] and _thumbable(f)][:3]})
     return nocache(JSONResponse({"items": out}))
 
 
@@ -1620,14 +1622,22 @@ def _make_thumb(src, dst, size=240, video=False):
 _thumb_sem = asyncio.Semaphore(2)
 
 
+def _thumbable(f):
+    kind = media_kind(f["name"])
+    return (kind == "image" and f["name"].rsplit(".", 1)[-1].lower() in THUMB_EXT and f["size"] <= 60 * 1024 * 1024) \
+        or (kind == "video" and bool(FFMPEG))
+
+
 @app.get("/t/{tid}/{fid}")
 async def thumbnail(tid: str, fid: int, req: Request, s: int = 240):
     """사진 썸네일: 240(목록)·480(갤러리 칸)·1600(크게 보기) — 원본 대신 줄인 사진으로 데이터 절약. 동영상은 첫 장면"""
     size = min(THUMB_SIZES, key=lambda z: abs(z - s))
     t = live_transfer(tid)
-    if not unlocked(t, req.cookies) or (CLAMD and t["scan"] == "infected"):
+    me_ = user_from_cookies(req.cookies)
+    mine = bool(me_) and me_["kakao_id"] == t["owner"]      # 보낸 사람은 자기 사진을 늘 볼 수 있음 (내 전송 목록)
+    if not mine and (not unlocked(t, req.cookies) or t["max_dl"]):
         raise HTTPException(403)
-    if t["max_dl"]:
+    if CLAMD and t["scan"] == "infected":
         raise HTTPException(403)
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     kind = f and media_kind(f["name"])

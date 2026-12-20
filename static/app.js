@@ -143,16 +143,30 @@
 
   // ---------------------------------------------------------- 로그인 상태
   var me = null;
+  function acctMenu(open) {
+    var m = $("acctMenu"), b = $("acctBtn"); if (!m) return;
+    show(m, open); b.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) { var f = m.querySelector("button,a"); if (f) f.focus(); }
+  }
+  document.addEventListener("click", function (e) { var m = $("acctMenu"); if (m && !m.contains(e.target)) acctMenu(false); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && $("acctMenu") && $("acctMenu").className.indexOf("hide") < 0) { acctMenu(false); $("acctBtn").focus(); } });
   function loadMe() {
     return api("GET", "/api/me").then(function (r) {
       me = r.user;
       var acc = $("account");
       if (me) {
-        acc.innerHTML = (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "") + '<span class="name">' + esc(me.nickname) + "</span>" +
-          '<button class="pick-chip" id="pickChip" aria-label="' + T("{n}픽", { n: me.picks || 0 }) + ", " + T("충전하기") + '">' + T("{n}픽", { n: me.picks || 0 }) + "</button>" +
-          (me.admin ? '<a class="chip" href="/admin" style="margin-left:10px;height:30px">' + T("관리") + "</a>" : "") + '<button id="logout" aria-label="' + T("로그아웃") + '" title="' + T("로그아웃") + '"><svg class="lo-i" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8M12.5 6.5 16 10l-3.5 3.5M16 10H8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="lo-t">' + T("로그아웃") + "</span></button>";
+        var picksTxt = T("{n}픽", { n: me.picks || 0 }), nick = me.nickname || "";
+        acc.innerHTML = '<button class="pick-chip" id="pickChip" aria-label="' + picksTxt + ", " + T("충전하기") + '">' + picksTxt + "</button>" +
+          '<button class="avatar" id="acctBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="acctMenu" aria-label="' + esc(T("계정 메뉴")) + '">' +
+          (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "<span>" + esc((nick.trim()[0] || "S").toUpperCase()) + "</span>") + "</button>" +
+          '<div class="menu hide" id="acctMenu" role="menu"><div class="menu-h"><b>' + esc(nick) + "</b><span>" + picksTxt + "</span></div>" +
+          '<button role="menuitem" id="mPicks">' + T("픽 충전") + "</button>" +
+          (me.admin ? '<a role="menuitem" href="/admin">' + T("관리") + "</a>" : "") +
+          '<button role="menuitem" id="logout">' + T("로그아웃") + "</button></div>";
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
         $("pickChip").onclick = function () { openPicks(); };
+        $("mPicks").onclick = function () { acctMenu(false); openPicks(); };
+        $("acctBtn").onclick = function (e) { e.stopPropagation(); acctMenu($("acctMenu").className.indexOf("hide") >= 0); };
       } else acc.innerHTML = "";
       show($("sendLogin"), !me); show($("sendReady"), !!me); show($("tabMine"), !!me);
     }).catch(function () { show($("sendLogin"), true); });
@@ -727,7 +741,7 @@
     }
     show($("home"), false); show($("sending"), true); window.scrollTo(0, 0); pushInit();
     S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
-    setPin(r); renderSendFiles(); keepAwake(true);
+    setPin(r); renderSendFiles(); sendSummary(); keepAwake(true);
     $("sLog").innerHTML = ""; show($("sLogPanel"), false);
     show($("sLock"), !!r.locked); show($("sAdd"), false); loadAd($("adSend"));
     var big = $("sBig");
@@ -800,6 +814,7 @@
         sendProgress(T("텍스트를 보냈어요. 받는 사람이 번호를 넣으면 바로 봐요."), 100, "done");
         $("sSpeed").textContent = T("{n}자", { n: text.length.toLocaleString() });
         $("sFiles").innerHTML = '<li><span class="ext">txt</span><div class="fmeta"><div class="fname">' + esc(text.slice(0, 80)) + "</div></div></li>";
+        show($("sSum"), false); $("sFiles").className = "flist";
       }).catch(function (e) { toast(e.message); });
     };
   }
@@ -811,6 +826,32 @@
   }
   function totalSent() { var n = 0; for (var i = 0; i < S.files.length; i++) n += fileSent(i); return n; }
   function bytesOf(i, c) { return Math.min(S.csz[i], S.files[i].size - c * S.csz[i]); }
+  var thumbUrls = [];
+  function sendSummary() {
+    thumbUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) { } });
+    thumbUrls = [];
+    var n = S.files.length, many = n > 3, html = "", shown = 0;
+    // 기기에 있는 원본으로 바로 그림 (서버 왕복 없음). 큰 사진은 구형 폰 메모리를 위해 건너뜀
+    for (var i = 0; i < n && shown < 5; i++) {
+      var f = S.files[i];
+      if (/^image\/(jpeg|png|gif|webp)$/.test(f.type) && f.size < 15 * 1024 * 1024 && window.URL && URL.createObjectURL) {
+        var u = URL.createObjectURL(f); thumbUrls.push(u);
+        html += '<i style="background-image:url(' + u + ')"></i>'; shown++;
+      }
+    }
+    if (!shown) html = '<i class="ext-i">' + esc(ext(S.files[0].name)) + "</i>";
+    $("sThumbs").innerHTML = html;
+    $("sSumT").textContent = T("파일 {n}개, {size}", { n: n, size: size(S.total) });
+    show($("sSum"), many); show($("sFilesT"), many);   // 1~3개면 목록 자체가 요약
+    $("sFiles").className = "flist" + (many ? " folded" : "");
+    $("sFilesT").textContent = T("목록 보기"); $("sFilesT").setAttribute("aria-expanded", "false");
+  }
+  $("sFilesT").onclick = function () {
+    var open = $("sFiles").className.indexOf("folded") >= 0;
+    $("sFiles").className = "flist" + (open ? "" : " folded");
+    this.textContent = open ? T("접기") : T("목록 보기");
+    this.setAttribute("aria-expanded", open ? "true" : "false");
+  };
   function renderSendFiles() {
     $("sFiles").innerHTML = S.files.map(function (f, i) {
       var pct = f.size ? Math.floor(fileSent(i) * 100 / f.size) : 100;
@@ -1056,20 +1097,48 @@
     api("GET", "/api/my").then(function (r) {
       var ul = $("mine");
       if (!r.items.length) { ul.innerHTML = '<li class="empty">' + T("아직 보낸 파일이 없어요. 보내기에서 파일을 고르면 여기에 쌓여요.") + "</li>"; return; }
+      mineItems = {};
       ul.innerHTML = r.items.map(function (t) {
+        mineItems[t.id] = t;
         var dl = t.max_downloads ? T("{n}/{max}번 받음", { n: t.downloads, max: t.max_downloads }) : T("{n}번 받음", { n: t.downloads });
-        return '<li data-id="' + t.id + '"><div class="fname">' + esc(t.first) + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "") +
-          (t.premium ? '<span class="mine-badge">' + T("{n}일 보관", { n: C.premiumDays }) + "</span>" : t.big ? '<span class="mine-badge">' + T("하루 안에 삭제") + "</span>" : "") + "</div>" +
-          '<div class="fsub">' + (t.kind === "text" ? T("텍스트") : size(t.total)) + ", " + (t.status === "ready" ? until(t.expires) : T("올리다 멈춤")) + ", " + dl +
-          (t.last_at ? ", " + T("최근 {device} {time}", { device: esc(t.last_device), time: hm(t.last_at) }) : "") + '<span class="livepin"></span></div>' +
-          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">' + T("번호 받기") + '</button><button data-a="copy">' + T("링크 복사") + "</button>" + (t.big || t.premium ? "" : '<button data-a="ext">' + T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost }) + "</button>") + '' + (t.kind === "files" ? '<button data-a="add">' + T("파일 추가") + "</button>" : "") + '<button data-a="log">' + T("받은 기록") + "</button>" : "") +
-          '<button data-a="del" class="rm">' + T("삭제") + "</button></div></li>";
+        var ready = t.status === "ready";
+        var thumb = t.thumbs && t.thumbs.length ? '<span class="mthumb stack' + Math.min(t.thumbs.length, 3) + '">' + t.thumbs.map(function (fid) {
+          return '<img src="/t/' + t.id + "/" + fid + '?s=240" alt="" loading="lazy">'; }).join("") + "</span>"
+          : '<span class="mthumb"><span class="ext">' + esc(t.kind === "text" ? "txt" : ext(t.first)) + "</span></span>";
+        var badge = !ready ? '<span class="mbadge warn">' + T("올리다 멈춤") + "</span>" : t.premium ? '<span class="mbadge">' + T("{n}일 보관", { n: C.premiumDays }) + "</span>"
+          : t.big ? '<span class="mbadge warn">' + T("하루 안에 삭제") + "</span>" : "";
+        return '<li class="mcard" data-id="' + t.id + '">' + thumb + '<div class="mbody"><div class="mt">' +
+          esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</div>" +
+          '<div class="ms">' + (t.kind === "text" ? "" : size(t.total) + " · ") + (ready ? esc(until(t.expires)) : "") + "</div>" +
+          '<div class="ms">' + dl + (t.last_at ? " · " + T("최근 {device} {time}", { device: esc(T(t.last_device)), time: hm(t.last_at) }) : "") + "</div>" + badge + "</div>" +
+          '<div class="mact">' + (ready ? '<button class="chip acc" data-a="pin">' + T("번호 받기") + "</button>" : "") +
+          '<button class="more" data-a="more" aria-label="' + esc(T("더 보기")) + '"><i></i><i></i><i></i></button></div>' +
+          '<div class="livepin" aria-live="polite"></div></li>';
       }).join("");
     }).catch(function () { });
+  }
+  var mineItems = {};
+  function mineMore(li, id) {
+    var t = mineItems[id] || {}, ready = t.status === "ready", btn = function (a, label, cls) {
+      return '<button class="mi' + (cls ? " " + cls : "") + '" data-a="' + a + '">' + label + "</button>"; };
+    openSheet("<h3>" + esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</h3>" +
+      '<div class="mlist">' + (ready ? btn("copy", T("링크 복사")) + (t.big || t.premium ? "" : btn("ext", T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost })))
+        + (t.kind === "files" ? btn("add", T("파일 추가")) : "") + btn("log", T("받은 기록")) : "") + btn("del", T("삭제"), "rm") + "</div>" +
+      '<div class="row"><button class="btn ghost" id="shCloseM">' + T("닫기") + "</button></div>");
+    $("shCloseM").onclick = closeSheet;
+    $("sheet").querySelector(".mlist").onclick = function (e) {
+      var b = closest(e.target, "button"); if (!b) return;
+      var a = b.getAttribute("data-a"); if (a !== "log") closeSheet();
+      mineAct(a, id, li);
+    };
   }
   $("mine").addEventListener("click", function (e) {
     var b = closest(e.target, "button"); if (!b) return;
     var li = closest(b, "li"), id = li.getAttribute("data-id"), a = b.getAttribute("data-a");
+    if (a === "more") return mineMore(li, id);
+    mineAct(a, id, li);
+  });
+  function mineAct(a, id, li) {
     if (a === "copy") copyText(BASE + "/r/" + id);
     if (a === "add") { addTarget = id; $("addInput").click(); }
     if (a === "ext") keepLonger(id, function () { loadMine(); });
@@ -1080,10 +1149,17 @@
     }).catch(function (er) { toast(er.message); });
     if (a === "del" && confirm(T("이 전송을 삭제할까요?"))) api("DELETE", "/api/transfers/" + id).then(loadMine);
     if (a === "pin") api("POST", "/api/transfers/" + id + "/pin").then(function (r) {
-      var sp = li.querySelector(".livepin"); sp.textContent = r.pin;
-      setTimeout(function () { sp.textContent = ""; }, r.pin_ttl * 1000);
+      var sp = li.querySelector(".livepin"), left = r.pin_ttl;
+      clearInterval(sp._iv);
+      sp.innerHTML = '<span class="lp-l">' + T("받을 번호") + '</span><b>' + esc(r.pin) + '</b><span class="lp-s"></span>';
+      li.className = "mcard pinned";
+      var tick = function () {
+        sp.querySelector(".lp-s").textContent = T("{s}초", { s: left });
+        if (left-- <= 0) { clearInterval(sp._iv); sp.innerHTML = ""; li.className = "mcard"; }
+      };
+      tick(); sp._iv = setInterval(tick, 1000);
     }).catch(function (er) { toast(er.message); });
-  });
+  }
 
   // ---------------------------------------------------------- 같은 Wi-Fi: 시그널링
   var ws = null, peers = [], wsQueue = [], wsRetry = 0, pingT = null;

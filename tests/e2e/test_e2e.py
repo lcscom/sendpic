@@ -279,3 +279,34 @@ def test_language_switch_and_privacy(base, browser, lang):
     _check(pg, lang, f"privacy {lang}", allow_korean=("한국어",))
     c.close()
     assert not errs, errs
+
+
+def test_hero_text_ticket_picks(base, browser):
+    """첫 화면 '받을 번호가 있어요' → 받기 탭, 텍스트 받기 링크 누르기, 티켓 '준비 완료', 픽 카드 '가장 저렴'"""
+    errs = []
+    c = _ctx(browser, "ko", "phone"); pg = _page(c, errs)
+    pg.goto(base + "/")
+    pg.wait_for_selector("#sendLogin:not(.hide) .demo")
+    _axe(pg, "첫 화면")
+    pg.click("#haveCode")
+    pg.wait_for_selector("#cells", state="visible")
+
+    s = c.new_page(); s.on("pageerror", lambda e: errs.append(str(e)))
+    s.goto(base + "/auth/kakao/login"); s.wait_for_selector("#sendReady:not(.hide)")
+    s.click("#textBtn"); s.wait_for_selector("#taText")
+    s.fill("#taText", "회의 https://example.com/a?b=1, 끝"); s.click("#taSend")
+    s.wait_for_selector("#sTk.ok")
+    pin = re.sub(r"\D", "", s.inner_text("#sDigits"))
+    pg.goto(base + "/" + pin)
+    pg.wait_for_selector("#rText a")
+    assert pg.get_attribute("#rText a", "href") == "https://example.com/a?b=1"   # 끝의 쉼표는 주소에서 뺌
+    assert pg.get_attribute("#rText a", "rel").startswith("noopener")
+    assert "끝" in pg.inner_text("#rText") and not pg.is_visible("#rSkel")
+    _axe(pg, "텍스트 받기")
+    # 받으면 보낸 쪽 티켓이 '받음'으로
+    s.wait_for_selector("#sTk.got", timeout=10000)
+
+    s.goto(base + "/"); s.click("#pickChip"); s.wait_for_selector(".pick-pk .pkc")
+    assert s.locator(".pkc.best .pk-badge").count() == 1
+    c.close()
+    assert not errs, errs

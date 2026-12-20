@@ -39,13 +39,19 @@
       </nav>
 
       <section class="pane" data-pane="send">
-        <div id="sendLogin" class="hide panel glass">
-          <h1 class="title">보내려면 카카오 로그인이 필요해요</h1>
-          <p class="lead">받는 사람은 로그인 없이 번호 6자리만 넣으면 돼요.</p>
+        <div id="sendLogin" class="hide panel glass hero">
+          <div class="demo" aria-hidden="true">
+            <div class="demo-top"><span>받을 번호</span><i class="demo-qr"></i></div>
+            <div class="demo-d" id="demoD"><b>4</b><b>8</b><b>2</b><b>9</b><b>1</b><b>7</b></div>
+            <div class="demo-f"><i></i></div>
+          </div>
+          <h1 class="title">파일을 고르면 6자리 번호가 바로 나와요</h1>
+          <p class="lead">받는 사람은 로그인 없이 번호만 넣으면 돼요. 같은 Wi-Fi면 기기끼리 바로 보내요.</p>
           <a class="btn kakao" href="/auth/kakao/login">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c-5 0-9 3.1-9 7 0 2.5 1.7 4.7 4.2 6l-1 3.7c-.1.3.3.6.6.4l4.4-2.9h.8c5 0 9-3.1 9-7s-4-7.2-9-7.2z"/></svg>
-            카카오 로그인
+            카카오로 시작하기
           </a>
+          <button class="btn ghost" id="haveCode" type="button">받을 번호가 있어요</button>
         </div>
 
         <div id="sendReady" class="hide">
@@ -95,6 +101,7 @@
             </div>
             <input id="pinInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="받을 번호 6자리">
           </form>
+          <button class="pin-paste hide" id="pinPaste" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="4" width="10" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4V3h4v1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>복사한 번호 붙여넣기</button>
           <button class="btn primary" id="pinGo" disabled>파일 받기</button>
           <p class="hint">QR이 보이면 휴대폰 카메라로 찍어도 바로 받아요.</p>
         </div>
@@ -117,7 +124,10 @@
           <span class="live"><i></i>실시간</span>
         </div>
         <div class="peers" id="peers"></div>
-        <p class="hint" id="peersEmpty">같은 Wi-Fi나 같은 핫스팟의 다른 기기에서 s.withpic.app 을 열면 여기에 나타나요. 누르면 서버를 거치지 않고 바로 보내요.</p>
+        <div class="peers-empty" id="peersEmpty">
+          <div class="radar" aria-hidden="true"><i></i><i></i><i></i><span></span></div>
+          <p class="hint">같은 Wi-Fi나 같은 핫스팟의 다른 기기에서 s.withpic.app 을 열면 여기에 나타나요. 누르면 서버를 거치지 않고 바로 보내요.</p>
+        </div>
         <p class="near-me" id="myAlias"></p>
         <input type="file" id="peerFileInput" multiple class="hide">
       </div>
@@ -138,6 +148,7 @@
           </div>
           <div class="digits" id="sDigits"></div>
           <div class="fuse"><i id="sFuse"></i></div>
+          <div class="tk-state" id="sTk" aria-live="polite"><i></i><span></span></div>
         </div>
         <div class="perf" aria-hidden="true"></div>
         <div class="ticket-bot">
@@ -195,8 +206,14 @@
   <!-- 받기 -->
   <main id="receive" class="view hide narrow">
     <div class="panel glass">
-      <h1 class="title" id="rTitle">파일 불러오는 중</h1>
-      <p class="lead" id="rSub"></p>
+      <div class="rtop">
+        <span class="avatar rav hide" id="rAv" aria-hidden="true"></span>
+        <div class="rtop-t">
+          <h1 class="title" id="rTitle">파일 불러오는 중</h1>
+          <p class="lead" id="rSub"></p>
+        </div>
+      </div>
+      <div class="skel" id="rSkel" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <div class="note hide" id="rNote"></div>
       <div class="selbar hide" id="rSel">
         <span id="rSelCount"></span>
@@ -215,7 +232,8 @@
       <button class="btn ghost hide" id="rPhotos">사진 앱에 저장</button>
       <button class="btn primary hide" id="rOpen">텍스트 열기</button>
       <div class="textbox hide" id="rTextBox">
-        <pre id="rText"></pre>
+        <div class="tx" id="rText"></div>
+        <p class="tx-n" id="rTextN"></p>
         <div class="row2"><button class="btn primary" id="rCopy">복사</button><a class="btn ghost hide" id="rGo" href="#" target="_blank" rel="noopener noreferrer">링크 열기</a></div>
       </div>
       <div class="gal hide" id="rGal" role="list"></div>
@@ -223,7 +241,7 @@
       <ul class="flist" id="rFiles"></ul>
     </div>
     <div class="ad-slot hide" id="adRecv" data-slot="recv"></div>
-    <a class="btn ghost" href="/">처음으로</a>
+    <a class="exit" href="/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 5 6.5 10l5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>처음으로</a>
     <p class="foot-links"><button class="lnk" id="rReport">신고하기</button><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
   </main>
 </div>

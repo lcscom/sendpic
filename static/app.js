@@ -55,9 +55,21 @@
     var m = /\.([A-Za-z0-9]{1,5})$/.exec(name);
     return m ? m[1] : "file";
   }
+  // 파일 종류별 색 아이콘 (문서·표·발표·PDF·압축·사진·영상·음악·코드·텍스트)
+  var EXT_KIND = { pdf: "pdf", doc: "doc", docx: "doc", hwp: "doc", hwpx: "doc", pages: "doc", rtf: "doc",
+    xls: "sheet", xlsx: "sheet", csv: "sheet", numbers: "sheet", ppt: "slide", pptx: "slide", key: "slide",
+    zip: "zip", rar: "zip", "7z": "zip", gz: "zip", tar: "zip", dmg: "zip", apk: "zip", exe: "zip",
+    jpg: "img", jpeg: "img", png: "img", gif: "img", webp: "img", heic: "img", heif: "img", bmp: "img", svg: "img",
+    mp4: "vid", mov: "vid", m4v: "vid", avi: "vid", mkv: "vid", webm: "vid", mp3: "aud", m4a: "aud", wav: "aud", flac: "aud", aac: "aud",
+    txt: "txt", md: "txt", json: "code", js: "code", py: "code", html: "code", css: "code", xml: "code", sql: "code", sh: "code" };
+  function extTag(name, label) {
+    var e = ext(name).toLowerCase();
+    return '<span class="ext k-' + (EXT_KIND[e] || "etc") + '">' + esc(label != null ? label : e) + "</span>";
+  }
   var toastT;
-  function toast(msg) {
-    var t = $("toast"); t.textContent = msg; show(t, true);
+  // 토스트: 성공(ok)·주의(warn)는 앞에 작은 표시, 그 밖은 글자만
+  function toast(msg, kind) {
+    var t = $("toast"); t.textContent = msg; t.className = "toast" + (kind ? " " + kind : ""); show(t, true);
     clearTimeout(toastT); toastT = setTimeout(function () { show(t, false); }, 2600);
   }
   function api(method, url, body) {
@@ -98,9 +110,9 @@
       document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
       var ok = false; try { ok = document.execCommand("copy"); } catch (e) { }
       document.body.removeChild(ta);
-      if (ok) toast(T("링크를 복사했어요")); else window.prompt(T("링크를 복사하세요"), t);
+      if (ok) toast(T("링크를 복사했어요"), "ok"); else window.prompt(T("링크를 복사하세요"), t);
     }
-    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast(T("링크를 복사했어요")); }, fallback);
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast(T("링크를 복사했어요"), "ok"); }, fallback);
     else fallback();
   }
   function deviceName() {
@@ -143,6 +155,18 @@
 
   // ---------------------------------------------------------- 로그인 상태
   var me = null;
+  // 첫 화면 미리보기: 번호가 몇 초마다 바뀌는 작은 탑승권 (보이는 동안만, 동작 줄이기면 멈춤)
+  var demoIv = null;
+  function demoStart() {
+    if (demoIv || (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
+    demoIv = setInterval(function () {
+      var d = $("demoD");
+      if (!d || d.offsetParent === null) return;
+      var html = ""; for (var i = 0; i < 6; i++) html += "<b>" + Math.floor(Math.random() * 10) + "</b>";
+      d.className = "demo-d"; d.innerHTML = html; void d.offsetWidth; d.className = "demo-d fresh";
+    }, 4000);
+  }
+  $("haveCode").onclick = function () { setTab("recv"); };
   function acctMenu(open) {
     var m = $("acctMenu"), b = $("acctBtn"); if (!m) return;
     show(m, open); b.setAttribute("aria-expanded", open ? "true" : "false");
@@ -169,6 +193,7 @@
         $("acctBtn").onclick = function (e) { e.stopPropagation(); acctMenu($("acctMenu").className.indexOf("hide") >= 0); };
       } else acc.innerHTML = "";
       show($("sendLogin"), !me); show($("sendReady"), !!me); show($("tabMine"), !!me);
+      if (!me) demoStart();
     }).catch(function () { show($("sendLogin"), true); });
   }
 
@@ -195,7 +220,7 @@
   function pwOpt() {
     if ($("pwSwitch").getAttribute("aria-checked") !== "true") return "";
     var v = $("pwInput").value;
-    if (v.length < 4) { toast(T("비밀번호를 4자 이상 넣으세요")); $("pwInput").focus(); return false; }
+    if (v.length < 4) { toast(T("비밀번호를 4자 이상 넣으세요"), "warn"); $("pwInput").focus(); return false; }
     return v;
   }
   var segs = document.querySelectorAll(".seg");
@@ -253,6 +278,18 @@
     $("cells").classList.remove("err"); paintCells();
     if (v.length === 6) redeem(v);
   });
+  // 카톡 등에서 복사한 번호(문장 속 6자리여도)를 한 번에 넣기 — 클립보드 읽기를 지원하는 브라우저에서만
+  if (navigator.clipboard && navigator.clipboard.readText && window.isSecureContext) {
+    show($("pinPaste"), true);
+    $("pinPaste").onclick = function () {
+      navigator.clipboard.readText().then(function (t) {
+        var m = /(?:^|\D)(\d{6})(?!\d)/.exec(t || "") || /(\d{3})[\s-](\d{3})/.exec(t || "");
+        var v = m ? (m[2] && m[1].length === 3 ? m[1] + m[2] : m[1]) : "";
+        if (!v) { toast(T("복사한 내용에 6자리 번호가 없어요"), "warn"); return; }
+        pinInput.value = v; pinInput.dispatchEvent(new Event("input"));
+      }, function () { toast(T("붙여넣기를 허용하지 않았어요. 번호 칸을 길게 눌러 붙여 넣으세요.")); pinInput.focus(); });
+    };
+  }
   pinInput.addEventListener("focus", paintCells);
   pinInput.addEventListener("blur", paintCells);
   $("pinForm").addEventListener("submit", function (e) { e.preventDefault(); redeem(pinInput.value); });
@@ -280,6 +317,7 @@
         loadReceive();
       }, d.status !== "ready" || d.scan === "pending" || d.scan === "" ? 2000 : 8000);
     }).catch(function (e) {
+      show($("rSkel"), false);
       $("rTitle").textContent = T("받을 수 없는 파일이에요");
       $("rSub").textContent = e.status === 404 ? T("보관 기간이 끝났거나 보낸 사람이 삭제했어요.") : e.message;
       show($("rAll"), false); $("rFiles").innerHTML = "";
@@ -288,6 +326,7 @@
   function note(el, msg, cls) { el.className = "note " + (cls || ""); el.textContent = msg; show(el, !!msg); }
   var textOpened = false;
   function renderText(d) {
+    senderAvatar(d); show($("rSkel"), false);
     $("rTitle").textContent = d.sender ? T("{name}님이 보낸 텍스트", { name: d.sender }) : T("텍스트");
     $("rSub").textContent = T("{until} 볼 수 있어요.", { until: until(d.expires) }) + (d.max_downloads === 1 ? " " + T("한 번 열면 사라져요.") : "");
     show($("rAll"), false); $("rFiles").innerHTML = "";
@@ -297,7 +336,8 @@
     open.onclick = function () {
       api("POST", "/api/r/" + RECV_TID + "/text").then(function (r) {
         textOpened = true; show(open, false);
-        $("rText").textContent = r.text; show($("rTextBox"), true);
+        linkify($("rText"), r.text); show($("rTextBox"), true);
+        $("rTextN").textContent = T("{n}자", { n: r.text.length });
         var url = (/https?:\/\/[^\s<>"']+/.exec(r.text) || [])[0], go = $("rGo");
         show(go, !!url); if (url) go.href = url;
         $("rCopy").onclick = function () { copyPlain(r.text); };
@@ -305,8 +345,25 @@
     };
     if (!d.max_downloads) open.onclick();   // 횟수 제한이 없으면 바로 보여줌
   }
+  // 텍스트 속 주소는 누를 수 있게 (http·https 만, DOM 으로 만들어 HTML 주입 없음)
+  function linkify(el, text) {
+    el.innerHTML = "";
+    var re = /https?:\/\/[^\s<>"']+/g, last = 0, m;
+    while ((m = re.exec(text))) {
+      var url = m[0].replace(/[).,;!?]+$/, "");
+      el.appendChild(document.createTextNode(text.slice(last, m.index)));
+      var a = document.createElement("a");
+      a.href = url; a.textContent = url; a.target = "_blank"; a.rel = "noopener noreferrer nofollow";
+      el.appendChild(a); last = m.index + url.length; re.lastIndex = last;
+    }
+    el.appendChild(document.createTextNode(text.slice(last)));
+  }
+  function senderAvatar(d) {
+    var av = $("rAv"), n = (d.sender || "").trim();
+    show(av, !!n); if (n) av.textContent = n[0].toUpperCase();
+  }
   function copyPlain(t) {
-    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast(T("복사했어요")); }, function () { copyText(t); });
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast(T("복사했어요"), "ok"); }, function () { copyText(t); });
     else copyText(t);
   }
   function openPreview(f) {
@@ -337,7 +394,7 @@
     sel = {}; if (!allOn) avail.forEach(function (f) { sel[f.id] = true; });
     renderReceive();
   };
-  $("rAll").addEventListener("click", function (e) { if (this.classList.contains("off")) { e.preventDefault(); toast(T("받을 파일을 하나 이상 고르세요")); } });
+  $("rAll").addEventListener("click", function (e) { if (this.classList.contains("off")) { e.preventDefault(); toast(T("받을 파일을 하나 이상 고르세요"), "warn"); } });
   $("rFiles").addEventListener("click", function (e) {
     var b = closest(e.target, ".pvbtn"); if (!b || !recvData) return;
     var id = +b.getAttribute("data-id");
@@ -392,7 +449,7 @@
       if (i >= list.length) {
         photoBusy = false; photoFiles = got;
         btn.textContent = T(IS_IOS ? T("사진 앱에 저장하기 ({n}개)") : T("공유·저장하기 ({n}개)"), { n: got.length });
-        toast(T("준비됐어요. 한 번 더 누르면 저장할 수 있어요")); return;
+        toast(T("준비됐어요. 한 번 더 누르면 저장할 수 있어요"), "ok"); return;
       }
       var f = list[i];
       btn.textContent = T("준비 중 {i}/{n}", { i: i + 1, n: list.length });
@@ -400,7 +457,7 @@
         if (!r.ok) throw new Error(r.status); return r.blob();
       }).then(function (b) {
         got.push(new File([b], f.name, { type: mimeOf(f.name, b.type) })); i++; next();
-      }).catch(function () { photoBusy = false; photoFiles = null; toast(T("받지 못한 파일이 있어요. 다시 눌러 주세요")); renderPhotos(recvData, false); });
+      }).catch(function () { photoBusy = false; photoFiles = null; toast(T("받지 못한 파일이 있어요. 다시 눌러 주세요"), "warn"); renderPhotos(recvData, false); });
     })();
   };
 
@@ -545,17 +602,17 @@
     $("recentList").innerHTML = a.map(function (x) {
       var title = x.kind === "text" ? (x.sender ? T("{name}님이 보낸 텍스트", { name: x.sender }) : T("텍스트"))
         : x.sender ? T("{name}님이 보낸 파일 {n}개", { name: x.sender, n: x.n }) : T("파일 {n}개", { n: x.n });
-      return '<li><a href="/r/' + encodeURIComponent(x.id) + '"><span class="ext">' + (x.kind === "text" ? "txt" : x.n > 1 ? x.n : "1") +
+      return '<li><a href="/r/' + encodeURIComponent(x.id) + '"><span class="ext ' + (x.kind === "text" ? "k-txt" : "k-img") + '">' + (x.kind === "text" ? "txt" : x.n > 1 ? x.n : "1") +
         '</span><span class="fmeta"><span class="fname">' + esc(title) + '</span><span class="fsub">' +
         (x.total ? size(x.total) + ", " : "") + esc(until(x.expires)) + (x.locked ? " · " + esc(T("비밀번호")) : "") + "</span></span></a></li>";
     }).join("");
   }
-  $("recentClear").onclick = function () { recentSave([]); recentPaint(); toast(T("기록을 지웠어요")); };
+  $("recentClear").onclick = function () { recentSave([]); recentPaint(); toast(T("기록을 지웠어요"), "ok"); };
   recentPaint();
 
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
-    recentAdd(d);
+    recentAdd(d); senderAvatar(d); show($("rSkel"), false);
     show($("rLock"), !!d.locked);
     if (d.locked) {
       $("rTitle").textContent = d.kind === "text" ? (d.sender ? T("{name}님이 보낸 텍스트", { name: d.sender }) : T("텍스트"))
@@ -604,7 +661,7 @@
         '" aria-label="' + esc(T("{name} 고르기", { name: f.name })) + '" data-ck="' + f.id + '"' + (gone ? " disabled" : "") + "></button>" : "";
       var icon = f.thumb && f.contig >= f.size
         ? '<span class="ext thumb"><img src="/t/' + RECV_TID + "/" + f.id + '" alt="" loading="lazy" onerror="this.parentNode.className=\'ext\';this.parentNode.textContent=\'' + esc(ext(f.name)) + '\'"></span>'
-        : '<span class="ext">' + esc(ext(f.name)) + "</span>";
+        : extTag(f.name);
       return '<li class="' + (multi ? "pick" : "") + (on ? " on" : "") + '" data-row="' + f.id + '">' + ck + icon + '<div class="fmeta"><div class="fname">' + nm + '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
     }).join("");
     var all = $("rAll"), pre = ready ? "" : T("올라오는 대로") + " ";
@@ -692,7 +749,7 @@
     if (!hasFiles(e.dataTransfer)) return;
     e.preventDefault();                         // 브라우저가 파일을 열어 버리지 않게
     if (canSend()) dropSend(e.dataTransfer);
-    else if (!me) toast(T("보내려면 카카오 로그인을 먼저 하세요"));
+    else if (!me) toast(T("보내려면 카카오 로그인을 먼저 하세요"), "warn");
   });
   function pad2(n) { return (n < 10 ? "0" : "") + n; }
   document.addEventListener("paste", function (e) {
@@ -702,7 +759,7 @@
     var files = Array.prototype.slice.call(cd.files || []);
     var text = files.length ? "" : (cd.getData("text/plain") || "");
     if (!files.length && !text.trim()) return;
-    if (!canSend()) { if (!me && !$("home").classList.contains("hide")) toast(T("보내려면 카카오 로그인을 먼저 하세요")); return; }
+    if (!canSend()) { if (!me && !$("home").classList.contains("hide")) toast(T("보내려면 카카오 로그인을 먼저 하세요"), "warn"); return; }
     e.preventDefault();
     if (files.length) {
       var d = new Date(), stamp = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "-" + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
@@ -774,7 +831,7 @@
       apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw })
         .then(function (r) { enterSending(r, items, false); }).catch(fail);
     }
-    function fail(e) { if (e.status === 401) { toast(T("카카오 로그인이 풀렸어요. 다시 로그인하세요.")); loadMe(); } else toast(e.message); }
+    function fail(e) { if (e.status === 401) { toast(T("카카오 로그인이 풀렸어요. 다시 로그인하세요."), "warn"); loadMe(); } else toast(e.message); }
   }
 
   // 이미 보낸 전송에 파일 추가 (번호·링크 유지)
@@ -802,7 +859,7 @@
     $("taCancel").onclick = closeSheet;
     $("taSend").onclick = function () {
       var text = ta.value;
-      if (!text.trim()) { toast(T("보낼 내용을 입력하세요")); return; }
+      if (!text.trim()) { toast(T("보낼 내용을 입력하세요"), "warn"); return; }
       var pw = pwOpt(); if (pw === false) return;
       api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw }).then(function (r) {
         closeSheet();
@@ -813,7 +870,7 @@
         setPin(r);
         sendProgress(T("텍스트를 보냈어요. 받는 사람이 번호를 넣으면 바로 봐요."), 100, "done");
         $("sSpeed").textContent = T("{n}자", { n: text.length.toLocaleString() });
-        $("sFiles").innerHTML = '<li><span class="ext">txt</span><div class="fmeta"><div class="fname">' + esc(text.slice(0, 80)) + "</div></div></li>";
+        $("sFiles").innerHTML = '<li><span class="ext k-txt">txt</span><div class="fmeta"><div class="fname">' + esc(text.slice(0, 80)) + "</div></div></li>";
         show($("sSum"), false); $("sFiles").className = "flist";
       }).catch(function (e) { toast(e.message); });
     };
@@ -839,7 +896,7 @@
         html += '<i style="background-image:url(' + u + ')"></i>'; shown++;
       }
     }
-    if (!shown) html = '<i class="ext-i">' + esc(ext(S.files[0].name)) + "</i>";
+    if (!shown) html = extTag(S.files[0].name);
     $("sThumbs").innerHTML = html;
     $("sSumT").textContent = T("파일 {n}개, {size}", { n: n, size: size(S.total) });
     show($("sSum"), many); show($("sFilesT"), many);   // 1~3개면 목록 자체가 요약
@@ -855,11 +912,23 @@
   function renderSendFiles() {
     $("sFiles").innerHTML = S.files.map(function (f, i) {
       var pct = f.size ? Math.floor(fileSent(i) * 100 / f.size) : 100;
-      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) +
-        '</div><div class="fsub">' + size(f.size) + '</div></div><span class="fstate">' + (pct >= 100 ? T("완료") : pct + "%") + "</span></li>";
+      return '<li>' + extTag(f.name) + '<div class="fmeta"><div class="fname">' + esc(f.name) +
+        '</div><div class="fsub">' + size(f.size) + "</div>" + (pct < 100 ? '<div class="fbar"><i style="width:' + pct + '%"></i></div>' : "") +
+        '</div><span class="fstate' + (pct >= 100 ? " ok" : "") + '">' + (pct >= 100 ? T("완료") : pct + "%") + "</span></li>";
     }).join("");
   }
+  // 티켓 안 상태: 올리는 중 → 받을 준비 완료 → (누가 받으면) ○○에서 받음
+  function ticketState(kind, text) {
+    var el = $("sTk"); if (!el) return;
+    el.className = "tk-state " + kind;
+    el.querySelector("span").textContent = text;
+  }
   function sendProgress(label, pct, cls) {
+    if (S && !S.gotBy) {
+      if (cls === "done") ticketState("ok", T("받을 준비 완료"));
+      else if (cls === "err") ticketState("warn", T("연결 확인 중"));
+      else ticketState("up", pct == null ? T("올리는 중") : T("올리는 중 {pct}%", { pct: pct }));
+    }
     $("sStatus").textContent = label;
     $("sPct").textContent = pct == null ? "" : pct + "%";
     $("sMeter").style.width = (pct == null ? 100 : pct) + "%";
@@ -1104,7 +1173,7 @@
         var ready = t.status === "ready";
         var thumb = t.thumbs && t.thumbs.length ? '<span class="mthumb stack' + Math.min(t.thumbs.length, 3) + '">' + t.thumbs.map(function (fid) {
           return '<img src="/t/' + t.id + "/" + fid + '?s=240" alt="" loading="lazy">'; }).join("") + "</span>"
-          : '<span class="mthumb"><span class="ext">' + esc(t.kind === "text" ? "txt" : ext(t.first)) + "</span></span>";
+          : '<span class="mthumb">' + (t.kind === "text" ? '<span class="ext k-txt">txt</span>' : extTag(t.first)) + "</span>";
         var badge = !ready ? '<span class="mbadge warn">' + T("올리다 멈춤") + "</span>" : t.premium ? '<span class="mbadge">' + T("{n}일 보관", { n: C.premiumDays }) + "</span>"
           : t.big ? '<span class="mbadge warn">' + T("하루 안에 삭제") + "</span>" : "";
         return '<li class="mcard" data-id="' + t.id + '">' + thumb + '<div class="mbody"><div class="mt">' +
@@ -1362,7 +1431,7 @@
   $("peers").addEventListener("click", function (e) {
     var b = closest(e.target, ".peer"); if (!b) return;
     if (!HAS_RTC) { toast(T("이 브라우저는 바로 보내기를 지원하지 않아요. 번호로 보내세요.")); return; }
-    if (!me) { toast(T("보내려면 카카오 로그인이 필요해요")); return; }
+    if (!me) { toast(T("보내려면 카카오 로그인이 필요해요"), "warn"); return; }
     targetPeer = b.getAttribute("data-id"); $("peerFileInput").click();
   });
   $("peerFileInput").addEventListener("change", function () {
@@ -1403,14 +1472,14 @@
       return s || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(C.vapid) });
     }).then(function (s) {
       return api("POST", "/api/push/subscribe", s.toJSON());
-    }).then(function () { pushPaint(true); toast(T("받기 알림을 켰어요")); });
+    }).then(function () { pushPaint(true); toast(T("받기 알림을 켰어요"), "ok"); });
   }
   function pushOff() {
     return pushSub().then(function (x) {
       if (!x.sub) return;
       var ep = x.sub.endpoint;
       return x.sub.unsubscribe().then(function () { return api("POST", "/api/push/unsubscribe", { endpoint: ep }); });
-    }).then(function () { pushPaint(false); toast(T("받기 알림을 껐어요")); });
+    }).then(function () { pushPaint(false); toast(T("받기 알림을 껐어요"), "ok"); });
   }
   $("sPush").onclick = function () {
     var b = this; b.disabled = true;
@@ -1439,7 +1508,13 @@
     show($("sLogPanel"), true);
     $("sLog").insertAdjacentHTML("afterbegin", logLine(e, true));
     toast(T(e.state === "done" ? (e.kind === "text" ? T("{device}에서 텍스트를 열어 봤어요") : T("{device}에서 다 받았어요")) : T("{device}에서 받기 시작했어요"), { device: T(e.device) }));
-    if (e.state === "done" && navigator.vibrate) { try { navigator.vibrate(40); } catch (x) { } }
+    if (e.state === "done") {
+      S.gotBy = true;
+      ticketState("got", e.kind === "text" ? T("{device}에서 텍스트를 열어 봤어요", { device: T(e.device) }) : T("{device}에서 다 받았어요", { device: T(e.device) }));
+      var tk = document.querySelector("#sending .ticket");
+      if (tk) { tk.className = tk.className.replace(/ ?pulse/g, ""); void tk.offsetWidth; tk.className += " pulse"; }
+      if (navigator.vibrate) { try { navigator.vibrate(40); } catch (x) { } }
+    }
   }
   function onSignal(m) {
     if (m.type === "dl") { addLog(m); return; }
@@ -1529,7 +1604,7 @@
   // 보내는 쪽
   function p2pOffer(peerId, files, tid) {
     var total = 0; files.forEach(function (f) { total += f.size; });
-    if (total > P2P_MAX) { toast(T("바로 보내기는 1GB까지예요. 번호로 보내세요.")); return; }
+    if (total > P2P_MAX) { toast(T("바로 보내기는 1GB까지예요. 번호로 보내세요."), "warn"); return; }
     var sid = Math.random().toString(36).slice(2, 10);
     var ss = { sid: sid, peer: peerId, ended: false };
     sessions[sid] = ss;
@@ -1566,7 +1641,7 @@
             S.paused = false; p2pActive = false; S.p2pSent = true;
             if (S.done) sendProgress(T("받는 사람 기기로 바로 보냈어요. 서버에도 다 올렸어요."), 100, "done");
             else sendProgress(T("받는 사람 기기로 바로 보냈어요. 보관용으로 서버에 이어서 올려요."), null, "p2p");
-          } else { closeSheet(); toast(T("보냈어요")); }
+          } else { closeSheet(); toast(T("보냈어요"), "ok"); }
           setTimeout(function () { try { pc.close(); } catch (e) { } }, 3000);
         }, function () { ss.fail(T("바로 보내기가 끊겼어요")); });
       };
@@ -1604,7 +1679,7 @@
     // 번호로 연 받기 화면이면 자동 수락, 주변 기기 요청이면 LocalSend처럼 받을지 묻는다
     if (RECV_TID && m.tid === RECV_TID) { wsSend({ type: "accept", to: m.from, sid: m.sid }); return; }
     var names = m.files.slice(0, 4).map(function (f) {
-      return '<li><span class="ext">' + esc(ext(f.name)) + '</span><div class="fmeta"><div class="fname">' + esc(f.name) + '</div><div class="fsub">' + size(f.size) + "</div></div></li>";
+      return '<li>' + extTag(f.name) + '<div class="fmeta"><div class="fname">' + esc(f.name) + '</div><div class="fsub">' + size(f.size) + "</div></div></li>";
     }).join("") + (m.files.length > 4 ? '<li><div class="fsub">' + T("외 {n}개", { n: m.files.length - 4 }) + "</div></li>" : "");
     openSheet("<h3>" + esc(m.alias) + '</h3><p class="sub">' + T("파일 {n}개 ({size})를 보내려고 해요.", { n: m.files.length, size: size(total) }) + "</p>" +
       '<ul class="flist">' + names + '</ul><div class="row"><button class="btn ghost" id="shNo">' + T("거절") + '</button><button class="btn primary" id="shYes">' + T("받기") + "</button></div>");
@@ -1647,7 +1722,7 @@
     var rows = results.map(function (r, i) {
       var file = null; try { file = new File([r.blob], r.name, { type: r.blob.type }); } catch (e) { }
       r.file = file;
-      return '<li><span class="ext">' + esc(ext(r.name)) + '</span><div class="fmeta"><div class="fname">' + esc(r.name) +
+      return '<li>' + extTag(r.name) + '<div class="fmeta"><div class="fname">' + esc(r.name) +
         '</div><div class="fsub">' + size(r.size) + "</div></div>" +
         (file && canShareFile(file) ? '<button class="fbtn" data-share="' + i + '">' + T("사진에 저장") + "</button>" : "") +
         '<button class="fbtn" data-save="' + i + '">' + T("저장") + "</button></li>";
@@ -1685,7 +1760,7 @@
   if (/[?&]share=1/.test(location.search) || localStorage.getItem("sp_share") === "1") {
     history.replaceState(null, "", "/");
     loadMe().then(function () {
-      if (!me) { try { localStorage.setItem("sp_share", "1"); } catch (e) { } toast(T("보내려면 카카오 로그인을 먼저 하세요")); return; }
+      if (!me) { try { localStorage.setItem("sp_share", "1"); } catch (e) { } toast(T("보내려면 카카오 로그인을 먼저 하세요"), "warn"); return; }
       try { localStorage.removeItem("sp_share"); } catch (e) { }
       takeShared().then(function (v) {
         if (!v) return;
@@ -1721,7 +1796,7 @@
   }
   function keepLonger(tid, done) {
     api("POST", "/api/transfers/" + tid + "/extend").then(function (r) {
-      setPicks(r.picks); toast(T("{days}일 보관으로 바꿨어요", { days: C.premiumDays })); done(r);
+      setPicks(r.picks); toast(T("{days}일 보관으로 바꿨어요", { days: C.premiumDays }), "ok"); done(r);
     }).catch(function (e) {
       if (e.status === 402) openPicks(e.message); else toast(e.message);
     });
@@ -1729,8 +1804,16 @@
   function openPicks(reason) {
     api("GET", "/api/picks").then(function (p) {
       setPicks(p.picks);
+      // 픽당 가격을 함께 보여 주고, 가장 싼 묶음에 표시 (묶음이 2개 이상일 때)
+      var unit = function (x) { return x.won / Math.max(1, x.picks); }, best = null;
+      p.packages.forEach(function (x) { if (!best || unit(x) < unit(best)) best = x; });
+      var base = p.packages.length ? unit(p.packages[0]) : 0;
       var pk = p.packages.map(function (x) {
-        return "<li><b>" + T("{n}픽", { n: x.picks }) + "</b><span>" + T("{won}원", { won: x.won.toLocaleString() }) + "</span>" +
+        var save = base && unit(x) < base ? Math.round((1 - unit(x) / base) * 100) : 0;
+        var isBest = p.packages.length > 1 && x === best;
+        return '<li class="pkc' + (isBest ? " best" : "") + '">' + (isBest ? '<span class="pk-badge">' + T("가장 저렴") + "</span>" : "") +
+          '<b class="pk-n">' + T("{n}픽", { n: x.picks }) + '</b><span class="pk-w">' + T("{won}원", { won: x.won.toLocaleString() }) + "</span>" +
+          '<span class="pk-u">' + T("픽당 {won}원", { won: Math.round(unit(x)).toLocaleString() }) + (save ? " · " + T("{p}% 할인", { p: save }) : "") + "</span>" +
           (p.pay ? '<a class="btn primary" href="/picks/buy?picks=' + x.picks + '">' + T("충전하기") + "</a>" : "") + "</li>";
       }).join("");
       var log = p.log.length ? '<ul class="pick-log">' + p.log.map(function (l) {
@@ -1819,9 +1902,9 @@
     $("rrNo").onclick = closeSheet;
     $("rrGo").onclick = function () {
       var picked = document.querySelector("input[name=rr]:checked");
-      if (!picked) { toast(T("신고 사유를 고르세요")); return; }
+      if (!picked) { toast(T("신고 사유를 고르세요"), "warn"); return; }
       api("POST", "/api/r/" + RECV_TID + "/report", { reason: picked.value, detail: $("rrDetail").value })
-        .then(function () { closeSheet(); toast(T("신고했어요. 확인 후 처리할게요.")); })
+        .then(function () { closeSheet(); toast(T("신고했어요. 확인 후 처리할게요."), "ok"); })
         .catch(function (e) { toast(e.message); });
     };
   };

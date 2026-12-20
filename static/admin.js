@@ -165,7 +165,8 @@
       '<div class="card glass"><h2>광고</h2><p class="sub">전체 누적</p><dl class="kv" style="margin-top:6px"><dt>노출</dt><dd>' + num(ad.impressions) +
       "회</dd><dt>클릭</dt><dd>" + num(ad.clicks) + "회 (" + pct(ad.clicks, ad.impressions) + ")</dd><dt>게재 중인 직접 광고</dt><dd>" + num(ad.active) +
       '개</dd></dl></div>' +
-      '<div class="card glass"><h2>일별 숫자</h2><p class="sub">차트와 같은 값을 표로 보기</p><details><summary class="chip" style="display:inline-flex">표 펼치기</summary>' +
+      '<div class="card glass"><div class="card-h"><div><h2>일별 숫자</h2><p class="sub" style="margin:0">차트와 같은 값을 표로 보기</p></div>' +
+      '<a class="chip" href="/api/admin/export/daily.csv?days=90" download>최근 90일 CSV</a></div><details><summary class="chip" style="display:inline-flex">표 펼치기</summary>' +
       dayTable(days) + "</details></div></div>";
     bindCharts();
   }
@@ -234,23 +235,67 @@
   }
 
   // ---------------------------------------------------------- 공통: 검색 + 필터 목록
+  // 목록 화면 공통: 검색·필터, (선택) 여러 개 골라 처리, (선택) 더 불러오기, (선택) CSV
   function listView(opts) {
     loading();
-    var state = { q: "", f: opts.filters ? opts.filters[0][0] : "", items: [] };
-    function draw() {
+    var PAGE = 300;
+    var state = { q: "", f: opts.filters ? opts.filters[0][0] : "", items: [], total: 0, shown: PAGE, sel: {} };
+    function visible() {
       var qq = state.q.toLowerCase();
-      var items = state.items.filter(function (it) { return (!opts.filters || opts.match(it, state.f)) && (!qq || opts.text(it).toLowerCase().indexOf(qq) >= 0); });
-      $("lst").innerHTML = items.length ? items.slice(0, 300).map(opts.row).join("") : '<li class="empty">' + esc(opts.empty) + "</li>";
-      $("lstN").textContent = num(items.length) + "개";
+      return state.items.filter(function (it) { return (!opts.filters || opts.match(it, state.f)) && (!qq || opts.text(it).toLowerCase().indexOf(qq) >= 0); });
     }
-    function load() {
-      opts.load().then(function (items) {
-        state.items = items;
+    function selCount() { return Object.keys(state.sel).length; }
+    function draw() {
+      var items = visible();
+      $("lst").innerHTML = items.length ? items.slice(0, state.shown).map(function (it) {
+        var html = opts.row(it);
+        if (!opts.bulk) return html;
+        var id = opts.bulk.id(it);
+        return html.replace("<li>", '<li><label class="pick"><input type="checkbox" data-sel="' + esc(id) + '"' + (state.sel[id] ? " checked" : "") +
+          ' aria-label="선택"></label>');
+      }).join("") : '<li class="empty">' + esc(opts.empty) + "</li>";
+      var more = items.length > state.shown || (opts.paged && state.items.length < state.total);
+      $("lstMore").classList.toggle("hide", !more);
+      $("lstN").textContent = num(items.length) + "개" + (opts.paged && state.total > state.items.length ? " / 전체 " + num(state.total) : "");
+      if (opts.bulk) {
+        var n = selCount();
+        $("bulkBar").classList.toggle("hide", !n);
+        $("bulkN").textContent = n + "개 선택";
+      }
+    }
+    function load(append) {
+      var off = append ? state.items.length : 0;
+      return opts.load(off).then(function (res) {
+        var items = res.items || res;
+        state.total = res.total || items.length;
+        state.items = append ? state.items.concat(items) : items;
+        if (!append) { state.sel = {}; state.shown = PAGE; }
         if (!$("lst")) {
           area.innerHTML = '<div class="card glass"><div class="toolbar"><input class="search" id="lstQ" type="search" placeholder="' + esc(opts.placeholder) + '" aria-label="검색">' +
             (opts.filters ? '<div class="seg" id="lstF">' + opts.filters.map(function (f, i) { return '<button data-f="' + f[0] + '"' + (i ? "" : ' class="on"') + ">" + esc(f[1]) + "</button>"; }).join("") + "</div>" : "") +
-            '<span class="upd" id="lstN" style="margin-left:auto"></span></div><ul class="rows" id="lst"></ul></div>';
-          $("lstQ").oninput = function () { state.q = this.value; draw(); };
+            '<span class="upd" id="lstN" style="margin-left:auto"></span>' + (opts.csv ? '<a class="chip" href="' + opts.csv + '" download>CSV</a>' : "") + "</div>" +
+            (opts.bulk ? '<div class="bulk hide" id="bulkBar"><label class="pick"><input type="checkbox" id="bulkAll" aria-label="보이는 것 모두 선택"></label><span id="bulkN"></span>' +
+              '<button class="chip" id="bulkClear">선택 해제</button><button class="chip red" id="bulkGo">' + esc(opts.bulk.label) + "</button></div>" : "") +
+            '<ul class="rows" id="lst"></ul><button class="btn ghost hide" id="lstMore" style="margin-top:12px">더 보기</button></div>';
+          $("lstQ").oninput = function () { state.q = this.value; state.shown = PAGE; draw(); };
+          $("lstMore").onclick = function () {
+            if (visible().length > state.shown) { state.shown += PAGE; draw(); }
+            else if (opts.paged) load(true).then(function () { state.shown += PAGE; draw(); });
+          };
+          if (opts.bulk) {
+            $("lst").addEventListener("change", function (e) {
+              var id = e.target.getAttribute && e.target.getAttribute("data-sel"); if (id == null) return;
+              if (e.target.checked) state.sel[id] = 1; else delete state.sel[id];
+              draw();
+            });
+            $("bulkAll").onchange = function () {
+              var on = this.checked;
+              visible().slice(0, state.shown).forEach(function (it) { var id = opts.bulk.id(it); if (on) state.sel[id] = 1; else delete state.sel[id]; });
+              draw();
+            };
+            $("bulkClear").onclick = function () { state.sel = {}; $("bulkAll").checked = false; draw(); };
+            $("bulkGo").onclick = function () { opts.bulk.run(Object.keys(state.sel), function () { load(); }); };
+          }
           if (opts.filters) $("lstF").onclick = function (e) {
             var b = e.target.closest("button"); if (!b) return;
             state.f = b.getAttribute("data-f");
@@ -273,7 +318,17 @@
       filters: [["all", "전체"], ["up", "올리는 중"], ["rep", "신고됨"], ["lock", "비밀번호"]],
       match: function (t, f) { return f === "all" || (f === "up" && t.status === "uploading") || (f === "rep" && t.reports) || (f === "lock" && t.locked); },
       text: function (t) { return t.id + " " + (t.owner || ""); },
-      load: function () { return api("GET", "/api/admin/transfers").then(function (r) { return r.items; }); },
+      paged: true, csv: "/api/admin/export/transfers.csv",
+      load: function (off) { return api("GET", "/api/admin/transfers?limit=500&offset=" + (off || 0)); },
+      bulk: {
+        label: "선택 삭제", id: function (t) { return t.id; },
+        run: function (ids, reload) {
+          confirmSheet("전송 " + ids.length + "건 삭제", "고른 전송의 파일을 서버에서 바로 지워요. 받는 사람은 더 이상 받을 수 없고, 되돌릴 수 없어요.", ids.length + "건 삭제").then(function (ok) {
+            if (!ok) return;
+            api("POST", "/api/admin/transfers/bulk-delete", { ids: ids }).then(function (r) { toast(r.deleted + "건 삭제했어요"); reload(); loadBadges(); }).catch(function (e) { toast(e.message); });
+          });
+        }
+      },
       row: function (t) {
         var sc = SCAN[t.scan];
         return '<li><div class="m click" data-open="' + esc(t.id) + '"><div class="t">' + esc(t.owner || "알 수 없음") +
@@ -353,6 +408,7 @@
       filters: [["all", "전체"], ["blocked", "차단"], ["adfree", "광고 없음"], ["admin", "관리자"]],
       match: function (u, f) { return f === "all" || (f === "blocked" && u.blocked) || (f === "adfree" && u.ad_free) || (f === "admin" && u.admin); },
       text: function (u) { return u.nickname + " " + u.kakao_id; },
+      csv: "/api/admin/export/users.csv",
       load: function () { return api("GET", "/api/admin/users").then(function (r) { return r.items; }); },
       row: function (u) {
         return '<li>' + (u.image ? '<img class="av" src="' + esc(u.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="av"></span>') +
@@ -472,8 +528,15 @@
     Promise.all([api("GET", "/api/admin/ads"), loadSettings()]).then(function (r) {
       var d = r[0], items = r[1].filter(function (it) { return it.group === "광고"; });
       var list = d.items.length ? d.items.map(adRow).join("") : '<p class="empty">아직 직접 광고가 없어요. 새 광고를 등록하면 애드센스보다 먼저 보여요.</p>';
-      area.innerHTML = '<div class="card glass" style="margin-bottom:14px"><div class="card-h"><div><h2>직접 광고</h2><p class="sub" style="margin:0">가중치가 클수록 자주 보여요. 누르면 광고주 주소로 바로 이동해요.</p></div>' +
-        '<button class="chip solid" id="adNew">새 광고</button></div><div id="adList">' + list + "</div></div>" +
+      var sl = d.slots || {};
+      var slotCards = ["home", "recv", "send"].map(function (k) {
+        var v = sl[k] || { imp: 0, clk: 0 };
+        return '<div class="kpi glass"><span>' + PLACE[k] + " 자리 · 최근 7일</span><b>노출 " + num(v.imp) + "회</b><small>클릭 " + num(v.clk) + "회 · 클릭률 " + pct(v.clk, v.imp) + "</small></div>";
+      }).join("");
+      area.innerHTML = '<div class="grid3" style="margin-bottom:14px">' + slotCards + "</div>" +
+        '<div class="card glass" style="margin-bottom:14px"><div class="card-h"><div><h2>직접 광고</h2><p class="sub" style="margin:0">가중치가 클수록 자주 보여요. 누르면 광고주 주소로 바로 이동해요. ' +
+        '노출은 화면에 절반 이상 1초 넘게 보였을 때만, 클릭은 노출 1번에 1번만 셉니다.</p></div>' +
+        '<div style="display:flex;flex-wrap:wrap"><a class="chip" href="/api/admin/export/ads.csv" download style="margin:4px 8px 4px 0">CSV</a><button class="chip solid" id="adNew" style="margin:4px 0">새 광고</button></div></div><div id="adList">' + list + "</div></div>" +
         '<div class="card glass"><h2>애드센스와 광고 표시</h2><p class="sub">게시자 ID를 넣으면 /ads.txt 가 자동으로 만들어져요. 광고 단위는 애드센스에서 디스플레이 광고 단위를 만든 뒤 숫자를 넣으세요.</p><div id="adSet"></div></div>';
       settingsForm($("adSet"), items);
       $("adNew").onclick = function () { adForm(null); };
@@ -548,8 +611,12 @@
   // ---------------------------------------------------------- 시스템
   function viewSystem() {
     loading();
-    Promise.all([api("GET", "/api/admin/system"), api("GET", "/api/admin/stats")]).then(function (r) {
-      var s = r[0], st = r[1], yn = function (b) { return b ? "켜짐" : "꺼짐"; };
+    Promise.all([api("GET", "/api/admin/system"), api("GET", "/api/admin/stats"), api("GET", "/api/admin/backups")]).then(function (r) {
+      var s = r[0], st = r[1], bk = r[2], yn = function (b) { return b ? "켜짐" : "꺼짐"; };
+      var bkList = bk.items.length ? '<ul class="rows">' + bk.items.map(function (b) {
+        return '<li><div class="m"><div class="t">' + esc(b.name) + '</div><div class="s">' + size(b.bytes) + " · " + dt(b.at) + '</div></div><div class="acts"><a class="chip" href="/api/admin/backups/' +
+          encodeURIComponent(b.name) + '" download>받기</a></div></li>';
+      }).join("") + "</ul>" : '<p class="empty">아직 자동 백업이 없어요. 서버가 켜진 뒤 1시간 안에 첫 백업이 만들어져요.</p>';
       area.innerHTML = '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
         "<dt>버전</dt><dd>" + esc(s.version) + "</dd><dt>실행 시작</dt><dd>" + dt(s.started) + " (" + ago(s.started) + ")</dd><dt>주소</dt><dd>" + esc(s.base_url) +
         "</dd><dt>Python</dt><dd>" + esc(s.python) + "</dd><dt>OS</dt><dd>" + esc(s.os) + "</dd><dt>DB 크기</dt><dd>" + size(s.db_bytes) +
@@ -558,8 +625,9 @@
         "<dt>카카오 로그인</dt><dd>" + yn(s.kakao_login) + "</dd><dt>관리자 비밀번호 로그인</dt><dd>" + yn(s.password_login) + "</dd><dt>환경변수 관리자</dt><dd>" + s.env_admins + "명</dd>" +
         "<dt>바이러스 검사 (clamd)</dt><dd>" + esc(s.clamd || "꺼짐") + "</dd><dt>/metrics 토큰</dt><dd>" + (s.metrics_token ? "설정됨" : "없음 (내부망에서만 열림)") + "</dd>" +
         "<dt>개발 모드</dt><dd>" + (s.dev_mode ? '<span class="badge red">켜짐 — 운영에서는 끄세요</span>' : "꺼짐") + "</dd></dl></div></div>" +
-        '<div class="card glass"><h2>DB 백업</h2><p class="sub">사용자·전송 목록·설정·광고·신고·감사 로그가 담긴 SQLite 파일이에요. 올라온 파일 자체는 들어 있지 않아요.</p>' +
-        '<a class="btn primary" style="width:auto;display:inline-flex;padding:0 22px" href="/api/admin/backup" download>백업 파일 받기</a></div>';
+        '<div class="card glass"><div class="card-h"><div><h2>DB 백업</h2><p class="sub" style="margin:0">사용자·전송 목록·설정·광고·신고·감사 로그가 담긴 SQLite 파일이에요. 올라온 파일 자체는 들어 있지 않아요. ' +
+        "하루 한 번 자동으로 만들고 최근 " + num(bk.keep) + '개를 남겨요 (설정 &gt; 운영).</p></div>' +
+        '<a class="chip solid" href="/api/admin/backup" download>지금 백업 받기</a></div>' + bkList + "</div>";
       stamp();
     }).catch(failed);
   }

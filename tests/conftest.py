@@ -31,6 +31,7 @@ def user():
         r = c.get("/auth/kakao/login", follow_redirects=False)
         assert r.status_code == 302 and "sp_sess" in r.cookies
         c.cookies.set("sp_sess", r.cookies["sp_sess"])
+        sendpic._create_hits.clear()        # 시간당 전송 수 제한이 테스트끼리 쌓이지 않게
         yield c
 
 

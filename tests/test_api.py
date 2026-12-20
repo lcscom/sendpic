@@ -28,7 +28,9 @@ def upload_all(user, t, blobs):
 
 
 def test_health_and_pages(anon):
-    assert anon.get("/healthz").json() == {"ok": True}
+    r = anon.get("/healthz")
+    assert r.json() == {"ok": True} and r.headers["x-frame-options"] == "SAMEORIGIN"
+    assert "frame-ancestors 'self'" in r.headers["content-security-policy"]
     html = anon.get("/").text
     assert "SendPic" in html and 'property="og:image"' in html and "__CONFIG__" not in html
 
@@ -317,11 +319,20 @@ def test_direct_ad_and_adsense_fallback(user, anon):
     a = anon.get("/api/ads?slot=home").json()
     assert a["type"] == "direct" and a["id"] == aid and anon.get(a["img"]).status_code == 200
     assert anon.get("/api/ads?slot=recv").json()["type"] == "none"            # 다른 자리에는 안 나옴
-    r = anon.get(a["href"], follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"] == "https://example.com/sale"
-    anon.get(a["href"], follow_redirects=False)                                 # 1분 안 연타는 한 번만 집계
-    ad = [x for x in user.get("/api/admin/ads").json()["items"] if x["id"] == aid][0]
-    assert ad["impressions"] == 1 and ad["clicks"] == 1 and ad["live"] and ad["week"]["clk"] == 1
+    # 노출은 화면에 보였다고 알려 올 때만, 같은 토큰은 한 번만
+    ad = lambda: [x for x in user.get("/api/admin/ads").json()["items"] if x["id"] == aid][0]   # noqa: E731
+    assert ad()["impressions"] == 0
+    assert anon.post("/api/ads/seen", json={"tok": a["tok"]}).json()["ok"]
+    assert not anon.post("/api/ads/seen", json={"tok": a["tok"]}).json()["ok"]
+    assert not anon.post("/api/ads/seen", json={"tok": "forged.token"}).json()["ok"]
+    # 토큰 없는 클릭은 이동만 하고 집계 안 함, 토큰 클릭은 1번만
+    r = anon.get(f"/ad/{aid}/click", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "https://example.com/sale" and ad()["clicks"] == 0
+    assert anon.get(a["href"], follow_redirects=False).status_code == 302
+    anon.get(a["href"], follow_redirects=False)
+    got = ad()
+    assert got["impressions"] == 1 and got["clicks"] == 1 and got["live"] and got["week"]["clk"] == 1
+    assert user.get("/api/admin/ads").json()["slots"]["home"] == {"imp": 1, "clk": 1}
     days = user.get("/api/admin/daily?days=3").json()["days"]
     assert len(days) == 3 and days[-1]["ad_clk"] >= 1
 
@@ -367,3 +378,54 @@ def test_privacy_and_backup(user, anon):
     assert anon.get("/api/admin/backup").status_code == 401
     r = user.get("/api/admin/backup")
     assert r.status_code == 200 and r.content[:16] == b"SQLite format 3\x00"
+
+
+def test_cross_site_writes_blocked(user):
+    evil = {"Origin": "https://evil.example"}
+    assert user.post("/api/transfers", json={"text": "x"}, headers=evil).status_code == 403
+    assert user.post("/api/transfers", json={"text": "x"}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert user.post("/api/transfers", json={"text": "x"}, headers={"Origin": "http://testserver"}).status_code == 200
+    assert user.get("/api/me", headers=evil).status_code == 200            # 읽기는 그대로
+
+
+def test_create_rate_limit(user, mod):
+    user.put("/api/admin/settings", json={"values": {"rate_per_hour": 2}})
+    mod._create_hits.clear()
+    assert user.post("/api/transfers", json={"text": "1"}).status_code == 200
+    assert user.post("/api/transfers", json={"text": "2"}).status_code == 200
+    r = user.post("/api/transfers", json={"text": "3"})
+    assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
+    user.put("/api/admin/settings", json={"reset": ["rate_per_hour"]})
+    mod._create_hits.clear()
+
+
+def test_chunk_checksum(user, anon):
+    import hashlib
+    data = random.randbytes(300_000)
+    t = make(user, [{"name": "c.bin", "size": len(data)}])
+    url = f"/api/transfers/{t['id']}/files/{t['files'][0]['id']}/chunks/0"
+    bad = user.put(url, content=data, headers={"X-Chunk-SHA256": "0" * 64})
+    assert bad.status_code == 422
+    assert user.put(url, content=data, headers={"X-Chunk-SHA256": hashlib.sha256(data).hexdigest()}).status_code == 200
+    assert user.post(f"/api/transfers/{t['id']}/complete").status_code == 200
+    assert anon.get(f"/d/{t['id']}/{t['files'][0]['id']}").content == data
+
+
+def test_admin_bulk_paging_csv_backups(user, mod):
+    ids = [user.post("/api/transfers", json={"text": f"b{i}"}).json()["id"] for i in range(3)]
+    page = user.get("/api/admin/transfers?limit=2").json()
+    assert len(page["items"]) == 2 and page["total"] >= 3
+    nxt = user.get("/api/admin/transfers?limit=2&offset=2").json()["items"]
+    assert not {x["id"] for x in nxt} & {x["id"] for x in page["items"]}
+    assert user.post("/api/admin/transfers/bulk-delete", json={"ids": ids + ["../x"]}).json()["deleted"] == 3
+    csv = user.get("/api/admin/export/daily.csv?days=3")
+    assert csv.status_code == 200 and csv.content.startswith(b"\xef\xbb\xbf") and csv.text.count("\n") == 4
+    for w in ("transfers", "users", "ads"):
+        assert user.get(f"/api/admin/export/{w}.csv").status_code == 200
+    assert user.get("/api/admin/export/nope.csv").status_code == 404
+    mod.auto_backup()
+    b = user.get("/api/admin/backups").json()["items"]
+    assert b and b[0]["name"].startswith("sendpic-")
+    assert user.get(f"/api/admin/backups/{b[0]['name']}").content[:6] == b"SQLite"
+    assert user.get("/api/admin/backups/..%2Fsendpic.db").status_code == 404
+    mod.prune_logs()

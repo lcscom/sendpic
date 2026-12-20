@@ -42,7 +42,9 @@
 .bar-a{display:flex;align-items:center;flex-wrap:wrap;margin-top:8px}
 .bar-a .chip{margin-left:8px}
 .upd{font-size:12.5px;color:var(--ink-3);font-variant-numeric:tabular-nums;margin-right:4px}
-.toolbar .upd{margin-left:12px!important;margin-bottom:6px}
+.toolbar .upd{margin-left:12px!important;margin-bottom:6px;margin-right:8px}
+.toolbar>.chip{margin-bottom:6px}
+.adm .toast{top:max(16px,env(safe-area-inset-top));bottom:auto}
 
 /* 숫자 카드 */
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
@@ -95,6 +97,13 @@
 .chip.red{color:var(--bad)}
 .chip.solid{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;border-color:transparent}
 .empty{color:var(--ink-3);font-size:15px;padding:22px 2px}
+
+/* 여러 개 골라 처리 */
+.pick{display:flex;align-items:center;justify-content:center;width:34px;height:34px;margin:0 6px 0 -6px;flex:0 0 auto;cursor:pointer}
+.pick input{width:19px;height:19px;accent-color:#5B6CFF;margin:0}
+.bulk{display:flex;align-items:center;flex-wrap:wrap;padding:8px 10px;margin:0 0 8px;border-radius:14px;background:rgba(79,107,255,.1)}
+.bulk span{font-size:14px;font-weight:650;margin-right:auto;color:var(--accent)}
+.bulk .chip{margin:3px 0 3px 6px}
 
 /* 광고 */
 .ad-row{display:grid;grid-template-columns:150px minmax(0,1fr) auto;gap:16px;align-items:center;padding:14px 0;border-top:1px solid var(--edge-2)}
@@ -165,4 +174,4 @@ pre.code{background:var(--tile);border:1px solid var(--tile-edge);border-radius:
   .rows .acts{width:100%;justify-content:flex-start;margin:6px 0 0}
   .rows .acts button,.rows .acts a{margin:3px 6px 3px 0}
 }
-@media (max-width:480px){ .kpis{gap:10px} .kpi{padding:14px} .bar-a .chip{margin:0 8px 0 0} .bar-a{width:100%} .upd{width:100%;margin:0 0 6px} }
+@media (max-width:480px){ .kpis{gap:10px} .kpi{padding:14px} .bar-a .chip{margin:0 8px 0 0} .bar-a{width:100%} .bar-a .upd{width:100%;margin:0 0 6px} }

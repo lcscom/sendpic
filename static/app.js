@@ -678,10 +678,32 @@
   window.addEventListener("beforeunload", function (e) { if (S && !S.done && !S.canceled) { e.preventDefault(); e.returnValue = ""; } });
 
   // 조각 하나 올리기 (XHR: 구형 Safari에서도 업로드 진행률 제공)
+  // 조각 무결성: 보내기 전에 SHA-256 을 계산해 함께 보냄 → 서버가 다르면 저장 안 하고 422 → 다시 보냄
+  var CAN_HASH = !!(window.crypto && crypto.subtle && window.isSecureContext && window.FileReader);
+  function readBuf(blob) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(r.result); };
+      r.onerror = function () { reject(new Error("read")); };
+      r.readAsArrayBuffer(blob);
+    });
+  }
+  function hex(buf) {
+    var b = new Uint8Array(buf), out = "";
+    for (var k = 0; k < b.length; k++) out += (b[k] < 16 ? "0" : "") + b[k].toString(16);
+    return out;
+  }
   function putChunk(i, c, blob, key) {
+    if (!CAN_HASH) return sendChunk(i, c, blob, key, "");
+    return readBuf(blob).then(function (buf) {
+      return crypto.subtle.digest("SHA-256", buf).then(function (h) { return sendChunk(i, c, buf, key, hex(h)); });
+    }, function () { return sendChunk(i, c, blob, key, ""); });   // 읽기 실패(파일 바뀜 등)는 해시 없이
+  }
+  function sendChunk(i, c, body, key, sha) {
     return new Promise(function (resolve, reject) {
       var x = new XMLHttpRequest();
       x.open("PUT", "/api/transfers/" + S.id + "/files/" + S.ids[i] + "/chunks/" + c);
+      if (sha) x.setRequestHeader("X-Chunk-SHA256", sha);
       x.withCredentials = true; x.timeout = 180000;
       x.upload.onprogress = function (e) { if (S.live[key]) S.live[key].loaded = e.loaded; };
       x.onload = function () {
@@ -695,7 +717,7 @@
         reject(er);
       };
       x.onerror = x.ontimeout = function () { reject(new Error("net")); };
-      x.send(blob);
+      x.send(body);
     });
   }
 
@@ -734,6 +756,7 @@
         }, function (e) {
           delete S.live[key]; active--;
           if (e.status === 401 || e.status === 403 || e.status === 404 || e.status === 410 || e.status === 400) return finish(false, e);
+          if (e.status === 422 && job.tries >= 5) return finish(false, new Error("같은 조각이 계속 손상돼요. 네트워크를 바꿔 다시 시도해 주세요."));
           if (e.retryAfter) {   // 429/503: 서버·Cloudflare가 알려준 만큼 쉬고 다시 (동시 개수도 줄임)
             S.par = Math.max(1, S.par - 1); retry.push(job);
             sendProgress("요청이 많아 잠시 쉬는 중", null, "err");
@@ -1120,6 +1143,24 @@
 
   // ---------------------------------------------------------- 광고 자리 (직접 광고 → 없으면 애드센스 → 없으면 비움)
   var adsenseLoaded = false;
+  // 화면에 절반 이상, 1초 넘게 보였을 때만 노출로 알림 (스크롤 밖·백그라운드 탭은 집계 안 함)
+  function watchSeen(el, tok) {
+    if (!tok) return;
+    var timer = null, sent = false;
+    function report() {
+      if (sent || document.hidden) return;
+      sent = true;
+      api("POST", "/api/ads/seen", { tok: tok }).catch(function () { });
+    }
+    if (!("IntersectionObserver" in window)) { setTimeout(report, 1000); return; }
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (e.intersectionRatio >= 0.5) { if (!timer) timer = setTimeout(function () { report(); io.disconnect(); }, 1000); }
+        else { clearTimeout(timer); timer = null; }
+      });
+    }, { threshold: [0, 0.5, 1] });
+    io.observe(el);
+  }
   function loadAd(el, tid) {
     if (!el || el.getAttribute("data-loaded")) return;
     el.setAttribute("data-loaded", "1");
@@ -1129,6 +1170,7 @@
           '<img src="' + esc(a.img) + '" alt="' + esc(a.title) + '" loading="lazy"><span class="ad-tag">광고</span>' +
           '<span class="ad-title">' + esc(a.title) + "</span></a>";
         show(el, true);
+        watchSeen(el, a.tok);
       } else if (a.type === "adsense") {
         el.innerHTML = '<ins class="adsbygoogle" data-ad-client="' + esc(a.client) + '" data-ad-slot="' + esc(a.slot) +
           '" data-ad-format="auto" data-full-width-responsive="true"></ins>';

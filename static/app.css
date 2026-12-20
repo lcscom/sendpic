@@ -502,14 +502,14 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 /* ---------------------------------------------------------------- 정리 (다국어·좁은 화면) */
 /* 언어 고르기: 바닥글의 작은 알약 */
 .lang-pick{display:inline-flex;align-items:center;margin:0 6px}
-.lang-sel,.theme-sel{-webkit-appearance:none;appearance:none;height:30px;padding:0 26px 0 28px;border-radius:999px;
+.lang-sel{-webkit-appearance:none;appearance:none;height:30px;padding:0 26px 0 28px;border-radius:999px;
   border:1px solid var(--edge-2);color:var(--ink-2);font-size:12.5px;font-weight:600;cursor:pointer;
   background:var(--glass-2) no-repeat;background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Ccircle cx='8' cy='8' r='6.2'/%3E%3Cpath d='M1.8 8h12.4M8 1.8c1.8 1.9 2.6 4 2.6 6.2S9.8 12.3 8 14.2M8 1.8C6.2 3.7 5.4 5.8 5.4 8s.8 4.3 2.6 6.2'/%3E%3C/svg%3E"),
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
   background-position:10px center,right 10px center;background-size:14px,9px}
-.lang-sel:hover,.theme-sel:hover{color:var(--ink)}
-.lang-sel option,.theme-sel option{color:#121633;background:#fff}
+.lang-sel:hover{color:var(--ink)}
+.lang-sel option{color:#121633;background:#fff}
 .foot-links{align-items:center;row-gap:10px}
 /* 받기 화면 선택 막대: 좁으면 개수 줄과 조작 줄로 나눔 */
 .selbar{flex-wrap:wrap;row-gap:8px}
@@ -869,10 +869,6 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
   border:3px solid rgba(255,255,255,.9)}
 .scan-t{position:absolute;left:16px;right:16px;bottom:max(36px,env(safe-area-inset-bottom));text-align:center;color:#fff;font-size:15px;font-weight:600;margin:0}
 .scan .lb-x{position:absolute;top:max(16px,env(safe-area-inset-top));right:16px}
-/* 테마 고르기 */
-.theme-pick{display:inline-flex;align-items:center;margin:0 6px}
-.theme-sel{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.2' fill='none' stroke='%235C6383' stroke-width='1.4'/%3E%3Cpath d='M8 1.8a6.2 6.2 0 0 1 0 12.4z' fill='%235C6383'/%3E%3C/svg%3E"),
-  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E")}
 /* 내 전송 찾기 */
 .mine-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
 .mine-q{flex:1;min-width:160px;margin:0;height:42px}
@@ -909,105 +905,6 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 .st-res.ok{color:var(--ok)}.st-res.bad{color:var(--bad)}
 .st-off{display:block;margin:12px auto 0;color:var(--bad);font-size:13.5px;text-decoration:underline}
 
-/* ================================================================ 테마
-   각 테마는 밝음/어둠 바탕 위에 색 토큰만 덮어써요 (html[data-theme] 가 :root 보다 우선).
-   장식(눈·꽃잎·전구)은 fx 캔버스 한 장과 가벼운 CSS 로만 그려요. 움직임 줄이기 설정이면 멈춰요. */
-html[data-theme="snow"]{
-  --bg:#EEF4FB; --ink:#10213A; --ink-2:#3E5474; --ink-3:#56698A;
-  --glass:rgba(255,255,255,.8); --glass-strong:rgba(255,255,255,.96); --edge:rgba(40,80,140,.1); --tile:#F4F8FD; --tile-edge:rgba(40,80,140,.09);
-  --accent:#2563C9; --a1:#2563C9; --a2:#2563C9; --accent-soft:rgba(37,99,201,.09);
-  --o1:rgba(150,190,240,.35); --o2:rgba(200,220,250,.4); --o3:rgba(170,215,235,.25);
-  --ticket:#16345F; --ticket-2:#22508E; --ticket-acc:#BFD8FF;
-}
-html[data-theme="xmas"]{
-  --bg:#0C1A14; --ink:#F6F1E6; --ink-2:#D2C9B4; --ink-3:#B0A88F;
-  --glass:rgba(22,44,34,.72); --glass-2:rgba(22,44,34,.55); --glass-strong:rgba(16,34,26,.96);
-  --edge:rgba(232,200,120,.16); --edge-2:rgba(232,200,120,.12); --hl:rgba(255,255,255,.06);
-  --tile:rgba(255,255,255,.05); --tile-edge:rgba(232,200,120,.14);
-  --accent:#E5484D; --a1:#E5484D; --a2:#E5484D; --accent-ink:#FFFFFF; --accent-soft:rgba(229,72,77,.14);
-  --ok:#6FD49B; --ok-bg:rgba(111,212,155,.12); --bad:#FF9A8A; --bad-bg:rgba(255,154,138,.1);
-  --o1:rgba(200,40,50,.22); --o2:rgba(40,140,80,.22); --o3:rgba(232,190,90,.12);
-  --shadow:0 1px 0 var(--hl) inset,0 20px 44px -26px rgba(0,0,0,.85);
-  --ticket:#7A1420; --ticket-2:#A51E2C; --ticket-ink:#FFF7EA; --ticket-ink-2:#F2CFC0; --ticket-acc:#F2CF7A;
-}
-html[data-theme="sakura"]{
-  --bg:#FBF1F3; --ink:#3A1726; --ink-2:#6E4556; --ink-3:#86606F;
-  --glass:rgba(255,255,255,.76); --glass-strong:rgba(255,252,253,.96); --edge:rgba(120,40,70,.09); --tile:#FDF6F8; --tile-edge:rgba(120,40,70,.08);
-  --accent:#C2386B; --a1:#C2386B; --a2:#C2386B; --accent-soft:rgba(194,56,107,.09);
-  --o1:rgba(245,160,190,.32); --o2:rgba(255,200,215,.35); --o3:rgba(220,170,230,.18);
-  --ticket:#5B1A36; --ticket-2:#82284F; --ticket-acc:#FFC2D8;
-}
-html[data-theme="ocean"]{
-  --bg:#06161F; --ink:#E6F6FA; --ink-2:#AFCBD4; --ink-3:#8FB0BB;
-  --glass:rgba(14,40,54,.68); --glass-2:rgba(14,40,54,.5); --glass-strong:rgba(10,30,42,.96);
-  --edge:rgba(120,220,235,.13); --edge-2:rgba(120,220,235,.1); --hl:rgba(255,255,255,.06);
-  --tile:rgba(255,255,255,.05); --tile-edge:rgba(120,220,235,.12);
-  --accent:#3CCFE0; --a1:#3CCFE0; --a2:#3CCFE0; --accent-ink:#04141B; --accent-soft:rgba(60,207,224,.13);
-  --ok:#5FE0A8; --bad:#FF907F;
-  --o1:rgba(20,120,170,.3); --o2:rgba(20,180,190,.16); --o3:rgba(60,90,200,.14);
-  --ticket:#0D4A63; --ticket-2:#137093; --ticket-ink:#F0FBFF; --ticket-ink-2:#B8E2EE; --ticket-acc:#8EEAF5;
-}
-html[data-theme="sunset"]{
-  --bg:#FBF0E8; --ink:#2E1508; --ink-2:#6A4330; --ink-3:#835B45;
-  --glass:rgba(255,250,246,.76); --glass-strong:rgba(255,251,248,.96); --edge:rgba(120,60,20,.1); --tile:#FDF6F1; --tile-edge:rgba(120,60,20,.08);
-  --accent:#C4501C; --a1:#C4501C; --a2:#C4501C; --accent-soft:rgba(196,80,28,.09);
-  --o1:rgba(255,150,90,.32); --o2:rgba(230,110,150,.22); --o3:rgba(255,200,110,.25);
-  --ticket:#4A1D3A; --ticket-2:#7A2C48; --ticket-acc:#FFC08A;
-}
-html[data-theme="forest"]{
-  --bg:#EEF3EC; --ink:#13241A; --ink-2:#3E5446; --ink-3:#56695C;
-  --glass:rgba(255,255,255,.74); --glass-strong:rgba(252,255,252,.96); --edge:rgba(30,70,40,.1); --tile:#F5F8F3; --tile-edge:rgba(30,70,40,.08);
-  --accent:#2F7A47; --a1:#2F7A47; --a2:#2F7A47; --accent-soft:rgba(47,122,71,.09);
-  --o1:rgba(120,180,120,.26); --o2:rgba(190,210,140,.24); --o3:rgba(90,160,150,.16);
-  --ticket:#1C3D2A; --ticket-2:#2A5A3D; --ticket-acc:#C6E6A6;
-}
-html[data-theme="aurora"]{
-  --bg:#070A16; --ink:#EAF0FF; --ink-2:#B5BEDF; --ink-3:#97A0C6;
-  --glass:rgba(20,26,52,.62); --glass-2:rgba(20,26,52,.48); --glass-strong:rgba(14,18,40,.96);
-  --edge:rgba(140,255,200,.12); --edge-2:rgba(140,255,200,.09); --hl:rgba(255,255,255,.06);
-  --tile:rgba(255,255,255,.05); --tile-edge:rgba(140,255,200,.11);
-  --accent:#5EF0B0; --a1:#5EF0B0; --a2:#5EF0B0; --accent-ink:#04120C; --accent-soft:rgba(94,240,176,.12);
-  --o1:rgba(60,230,160,.24); --o2:rgba(150,90,255,.24); --o3:rgba(40,180,255,.14);
-  --ticket:#1B1F55; --ticket-2:#2E2E86; --ticket-ink:#F2F6FF; --ticket-ink-2:#C4CCF2; --ticket-acc:#7FF5C3;
-}
-
-/* 장식 캔버스 (눈·꽃잎·별) */
-.fx{position:fixed;left:0;top:0;width:100%;height:100%;z-index:1;pointer-events:none}
-/* 흰 눈 쌓인: 패널 위에 소복한 눈 */
-html[data-theme="snow"] .panel.glass::before,html[data-theme="xmas"] .panel.glass::before,
-html[data-theme="snow"] .picker::before,html[data-theme="xmas"] .picker::before,
-html[data-theme="snow"] .ticket::before{
-  content:"";position:absolute;left:14px;right:14px;top:-6px;height:13px;border-radius:12px 12px 7px 7px;pointer-events:none;z-index:2;
-  background:radial-gradient(circle at 12% 100%,#fff 7px,transparent 7.5px),radial-gradient(circle at 38% 100%,#fff 9px,transparent 9.5px),
-    radial-gradient(circle at 66% 100%,#fff 6px,transparent 6.5px),radial-gradient(circle at 88% 100%,#fff 8px,transparent 8.5px),
-    linear-gradient(#fff,#F3F8FF);
-  box-shadow:0 2px 4px rgba(30,60,110,.12)}
-html[data-theme="snow"] .ticket{overflow:visible}
-html[data-theme="snow"] .picker,html[data-theme="xmas"] .picker{position:relative;overflow:visible}
-html[data-theme="xmas"] .panel.glass::before,html[data-theme="xmas"] .picker::before{opacity:.92}
-html[data-theme="snow"] .ticket::before{top:-7px}
-/* 크리스마스: 위쪽 전구 줄 */
-html[data-theme="xmas"] body::before{content:"";position:fixed;left:0;right:0;top:0;height:22px;z-index:30;pointer-events:none;
-  background:radial-gradient(circle at 12px 13px,#FF5A5F 4px,transparent 5px) 0 0/96px 22px,
-    radial-gradient(circle at 36px 15px,#F2CF7A 4px,transparent 5px) 0 0/96px 22px,
-    radial-gradient(circle at 60px 13px,#6FD49B 4px,transparent 5px) 0 0/96px 22px,
-    radial-gradient(circle at 84px 15px,#7FB2FF 4px,transparent 5px) 0 0/96px 22px,
-    radial-gradient(ellipse 52px 9px at 24px 0,transparent 8px,rgba(255,255,255,.25) 8.5px,transparent 9.5px) 0 0/48px 22px;
-  -webkit-animation:twinkle 2.4s steps(2) infinite;animation:twinkle 2.4s steps(2) infinite}
-@-webkit-keyframes twinkle{50%{opacity:.55}}
-@keyframes twinkle{50%{opacity:.55}}
-html[data-theme="xmas"] .top{padding-top:10px}
-@media (prefers-reduced-motion: reduce){ html[data-theme="xmas"] body::before{-webkit-animation:none;animation:none} }
-
-/* 테마 고르기 시트 */
-.th-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px;margin-top:12px}
-.th-card{display:block;text-align:left;border-radius:var(--r-l);border:1.5px solid var(--tile-edge);padding:8px;background:var(--tile)}
-.th-card[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-.th-sw{display:block;height:64px;border-radius:12px;position:relative;overflow:hidden}
-.th-sw i{position:absolute;left:10px;right:26px;bottom:10px;height:22px;border-radius:7px;background:rgba(255,255,255,.82)}
-.th-sw b{position:absolute;right:10px;bottom:10px;width:22px;height:22px;border-radius:50%}
-.th-n{display:block;font-weight:700;font-size:14px;margin:8px 2px 0}
-.th-d{display:block;font-size:12px;color:var(--ink-3);margin:0 2px 2px}
 
 /* 사람 확인 (Turnstile) */
 .hc-bg{position:fixed;left:0;top:0;right:0;bottom:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(8,12,30,.45);
@@ -1021,12 +918,12 @@ html[data-theme="xmas"] .top{padding-top:10px}
 .hc-x:hover{background:var(--accent-soft)}
 
 /* ================================================================ 첫 화면 런처: 흰 바탕 타일
-   테마·기기 다크 모드와 상관없이 항상 같은 깔끔한 화면. 타일을 누르면 그때부터 고른 테마로 */
+   기기 다크 모드와 상관없이 항상 같은 깔끔한 화면. 타일을 누르면 그때부터 기기 설정대로 */
 .launch{display:none}
 html.launch-on{--bg:#FFFFFF;--ink:#111827;--ink-2:#4B5563;--ink-3:#6B7280;--accent:#3346E8;--accent-soft:rgba(51,70,232,.08);
   --glass:#FFFFFF;--glass-strong:#FFFFFF;--edge:#E8EAF0;--tile:#F7F8FA;--tile-edge:#E8EAF0;color-scheme:light}
 html.launch-on,html.launch-on body{background:#FFFFFF}
-html.launch-on .aurora,html.launch-on .fx,html.launch-on #home,html.launch-on body::before{display:none!important}
+html.launch-on .aurora,html.launch-on #home{display:none!important}
 html.launch-on .launch{display:block}
 html.launch-on .top{padding-top:0}
 .launch{max-width:680px;margin:6px auto 0;padding:0 2px}

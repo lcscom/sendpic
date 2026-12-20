@@ -75,14 +75,12 @@ def browser():
         b.close()
 
 
-def _ctx(browser, lang, size, theme=""):
+def _ctx(browser, lang, size):
     w, h = SIZES[size]
     mobile = size != "desktop"
     c = browser.new_context(viewport={"width": w, "height": h}, locale=lang, is_mobile=mobile and browser.browser_type.name != "firefox",
                             has_touch=mobile, accept_downloads=True, extra_http_headers={"Accept-Language": lang})
     c.add_cookies([{"name": "sp_lang", "value": lang, "url": "http://127.0.0.1"}])
-    if theme is not None:   # 기본은 '자동' 테마로 고정 (랜덤 테마 때문에 화면이 흔들리지 않게)
-        c.add_init_script("try{if(localStorage.getItem('sp_theme')===null)localStorage.setItem('sp_theme','%s')}catch(e){}" % theme)
     return c
 
 
@@ -330,7 +328,7 @@ def test_hero_text_ticket_picks(base, browser):
     assert not errs, errs
 
 
-def test_shrink_memo_theme(base, browser):
+def test_shrink_memo(base, browser):
     """사진 '빠르게'(줄여서 .jpg), 메모가 받는 화면에, 테마 직접 고르기"""
     errs = []
     c = _ctx(browser, "ko", "phone"); s = _page(c, errs)
@@ -351,43 +349,25 @@ def test_shrink_memo_theme(base, browser):
     assert f["name"] == "big.jpg" and f["size"] < len(big) / 3
     with Image.open(io.BytesIO(r.request.get(f"{base}/d/{tid}/{f['id']}").body())) as im:
         assert max(im.size) == 2560
-    # 테마: 어둡게 고르면 기기 설정(밝게)과 상관없이 어두운 배경
-    r.goto(base + "/"); r.click('.ltile[data-go="send"]'); r.locator(".theme-sel:visible").first.select_option("dark")
-    bg = r.evaluate("getComputedStyle(document.body).backgroundColor")
-    assert bg in ("rgb(10, 13, 26)",), bg
-    r.reload(); assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"   # 첫 화면은 항상 흰 바탕
-    r.click('.ltile[data-go="send"]'); assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"
-    r.locator(".theme-sel:visible").first.select_option("")
+    # 테마 고르기는 없음 (기본 화면만)
+    r.goto(base + "/"); r.click('.ltile[data-go="send"]')
+    assert r.locator(".theme-sel").count() == 0 and r.evaluate("document.documentElement.getAttribute('data-theme')") is None
     assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(242, 244, 248)"
     c.close()
     assert not errs, errs
 
 
-THEME_NAMES = ["snow", "xmas", "sakura", "ocean", "sunset", "forest", "aurora"]
-
-
-def test_random_and_all_themes(base, browser):
-    """처음 온 사람은 랜덤 장식 테마(방문 동안 고정), 모든 테마가 접근성(대비) 검사를 통과"""
-    c = _ctx(browser, "ko-KR", "phone", theme=None); pg = c.new_page()
+def test_device_dark_and_admin_csp(base, browser):
+    """기본 화면: 기기 다크 모드를 따름(첫 화면만 흰 바탕), 접근성 통과. 관리자 화면도 CSP 아래에서 정상"""
+    c = browser.new_context(viewport={"width": 375, "height": 740}, locale="ko-KR", color_scheme="dark"); pg = c.new_page()
     errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
     csp = []; pg.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text or "Refused to" in m.text else None)
-    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]')
-    t1 = pg.evaluate("document.documentElement.getAttribute('data-theme')")
-    assert t1 in THEME_NAMES, t1
-    assert pg.locator(".theme-sel:visible").first.input_value() == "random"
-    pg.reload(); pg.click('.ltile[data-go="send"]'); assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == t1
     pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
-    for t in THEME_NAMES + ["light", "dark"]:
-        pg.evaluate(f"localStorage.setItem('sp_theme', '{t}')"); pg.goto(base + "/"); pg.click('.ltile[data-go="send"]'); pg.wait_for_selector("#sendReady:not(.hide)")
-        dt = pg.evaluate("document.documentElement.getAttribute('data-theme')")
-        assert dt == (t if t in THEME_NAMES else None), (t, dt)
-        _axe(pg, f"테마 {t}")
-    # 테마 시트에서 고르기
-    pg.click("#acctBtn"); pg.click("#mTheme"); pg.click('.th-card[data-t="sakura"]')
-    assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == "sakura"
-    assert pg.evaluate("localStorage.getItem('sp_theme')") == "sakura"
-    pg.click('.th-card[data-t="random"]')
-    assert pg.evaluate("localStorage.getItem('sp_theme')") is None
+    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"
+    _axe(pg, "다크 모드")
+    pg.goto(base + "/"); assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"
+    assert pg.locator("#acctBtn").count() == 1
+    pg.click("#acctBtn"); assert pg.locator("#mTheme").count() == 0
     # 관리자 화면도 CSP 아래에서 정상 동작 (스크립트가 막히면 로그인 폼이 안 그려짐)
     c.close()
     c2 = _ctx(browser, "ko-KR", "desktop"); ap = c2.new_page()
@@ -445,19 +425,18 @@ def test_bot_human_check_flow(base, browser):
 
 
 def test_launcher_first_screen(base, browser):
-    """첫 화면: 테마·다크 모드와 상관없이 흰 바탕 타일. 타일을 누르면 해당 화면 + 고른 테마"""
+    """첫 화면: 다크 모드와 상관없이 흰 바탕 타일. 타일을 누르면 해당 화면(기기 설정대로)"""
     c = browser.new_context(viewport={"width": 390, "height": 844}, locale="ko-KR", color_scheme="dark")
     pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
-    pg.goto(base + "/"); pg.evaluate("localStorage.setItem('sp_theme','ocean')"); pg.goto(base + "/")
+    pg.goto(base + "/")
     assert pg.locator("#launch").is_visible() and not pg.locator("#home").is_visible()
     assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"
-    assert pg.evaluate("document.documentElement.getAttribute('data-theme')") is None
     assert pg.locator(".ltile").count() == 6
     _axe(pg, "첫 화면 런처")
     pg.click('.ltile[data-go="recv"]')
     pg.wait_for_selector("#cells", state="visible")
     assert not pg.locator("#launch").is_visible()
-    assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == "ocean"
+    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"   # 기기 다크 모드
     pg.goto(base + "/"); assert pg.locator("#launch").is_visible()           # 처음으로 오면 다시 런처
     pg.click('.ltile[data-go="mine"]'); pg.wait_for_selector("#sendLogin:not(.hide)")   # 로그인 전 → 로그인 안내
     for lang in ("en-US", "ja-JP"):

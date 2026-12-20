@@ -189,7 +189,7 @@ timedatectl set-timezone Asia/Seoul
 ok "시간대 Asia/Seoul ($(date '+%F %T'))"
 apt-get -y -qq -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
 apt-get install -y -qq git curl ca-certificates gnupg jq sqlite3 ufw unattended-upgrades \
-  open-vm-tools python3 python3-venv fonts-noto-cjk >/dev/null
+  open-vm-tools python3 python3-venv fonts-noto-cjk ffmpeg >/dev/null   # ffmpeg: 동영상 썸네일
 ok "패키지 업데이트·필수 패키지 설치"
 
 cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'

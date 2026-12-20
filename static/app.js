@@ -384,6 +384,124 @@
   // 여러 파일이면 골라서 받기: 선택 상태는 2초 갱신에도 유지
   var sel = null, seen = null;
   function selectable(f) { return f.left !== 0; }
+  var recvView = null, lbIdx = -1, lbList = [], lastPick = -1;
+  try { recvView = localStorage.getItem("sp_view"); } catch (e) { }
+
+  // ---------------------------------------------------------- 사진 갤러리 (받기)
+  function tileSrc(f, s) { return "/t/" + RECV_TID + "/" + f.id + "?s=" + s; }
+  function renderGallery(d, media, multi) {
+    var g = $("rGal");
+    show(g, media.length > 0);
+    if (!media.length) { g.innerHTML = ""; return; }
+    var scanning = d.scan === "pending" || d.scan === "";
+    var dpr = window.devicePixelRatio || 1, s = dpr > 1.5 || window.innerWidth >= 720 ? 480 : 240;
+    g.innerHTML = media.map(function (f, i) {
+      var ready = f.contig >= f.size, gone = f.left === 0, on = multi && sel && sel[f.id];
+      var pic = ready && f.thumb && !scanning
+        ? '<img src="' + tileSrc(f, s) + '" alt="' + esc(f.name) + '" loading="lazy" decoding="async" onerror="this.outerHTML=\'<span class=ph>' + esc(ext(f.name)) + '</span>\'">'
+        : '<span class="ph">' + esc(ext(f.name)) + "</span>";
+      return '<div class="tile' + (on ? " on" : "") + (gone ? " gone" : "") + '" role="listitem" tabindex="0" data-i="' + i + '" data-id="' + f.id + '" aria-label="' + esc(f.name) + ", " + size(f.size) + '">' + pic +
+        (f.media === "video" ? '<span class="badge-v">동영상</span>' : "") +
+        (ready ? "" : '<span class="prog"><i style="width:' + (f.size ? Math.floor(f.contig * 100 / f.size) : 0) + '%"></i></span>') +
+        (multi ? '<button class="tck" role="checkbox" aria-checked="' + (on ? "true" : "false") + '" aria-label="' + esc(f.name) + ' 고르기"' + (gone ? " disabled" : "") + "></button>" : "") + "</div>";
+    }).join("");
+    // 전부 골라진 기본 상태에선 사진을 그대로, 일부만 골랐을 때만 고른 칸을 줄여 표시 (갤러리 앱처럼)
+    var avail = media.filter(selectable);
+    g.classList.toggle("allon", !!(multi && sel && avail.length && avail.every(function (f) { return sel[f.id]; })));
+    lbList = media;
+    if (lbIdx >= 0) paintLb();
+  }
+  function toggleSel(f, on) {
+    if (!sel || !selectable(f)) return;
+    if (on === undefined) on = !sel[f.id];
+    if (on) sel[f.id] = true; else delete sel[f.id];
+  }
+  $("rGal").addEventListener("click", function (e) {
+    var t = closest(e.target, ".tile"); if (!t || !recvData) return;
+    var i = +t.getAttribute("data-i"), f = lbList[i]; if (!f) return;
+    // 고르기 동그라미, 또는 이미 고르는 중일 때 Shift(범위)·Ctrl/⌘(하나) 클릭은 선택
+    if (closest(e.target, ".tck") || ((e.shiftKey || e.metaKey || e.ctrlKey) && sel)) {
+      if (e.shiftKey && lastPick >= 0 && sel) {
+        var a = Math.min(lastPick, i), b = Math.max(lastPick, i), on = !sel[f.id];
+        for (var k = a; k <= b; k++) toggleSel(lbList[k], on);
+      } else toggleSel(f);
+      lastPick = i; renderReceive(); return;
+    }
+    openLb(i);
+  });
+  $("rGal").addEventListener("keydown", function (e) {
+    var t = closest(e.target, ".tile"); if (!t) return;
+    if (e.key === "Enter") openLb(+t.getAttribute("data-i"));
+    if (e.key === " ") { e.preventDefault(); var f = lbList[+t.getAttribute("data-i")]; if (f && sel) { toggleSel(f); renderReceive(); } }
+  });
+  $("rView").addEventListener("click", function (e) {
+    var b = closest(e.target, "button"); if (!b) return;
+    recvView = b.getAttribute("data-v");
+    try { localStorage.setItem("sp_view", recvView); } catch (x) { }
+    renderReceive();
+  });
+
+  // 크게 보기: 1600px 사진으로 빠르게, '원본 보기'로 원본, 스와이프·화살표·Esc
+  function openLb(i) {
+    lbIdx = i; show($("lb"), true); document.documentElement.style.overflow = "hidden"; paintLb(true);
+    try { history.pushState({ lb: 1 }, ""); } catch (e) { }     // 휴대폰 '뒤로'로 크게 보기만 닫히게
+  }
+  function closeLb(fromPop) {
+    if (lbIdx < 0) return;
+    if (!fromPop && history.state && history.state.lb) { history.back(); return; }   // popstate 가 다시 불러 닫음
+    lbIdx = -1; show($("lb"), false); document.documentElement.style.overflow = "";
+    var v = $("lbStage").querySelector("video"); if (v) v.pause();
+    $("lbStage").innerHTML = "";
+  }
+  function paintLb(fresh) {
+    var f = lbList[lbIdx]; if (!f) return closeLb();
+    var multi = recvData.files.length > 1, on = multi && sel && sel[f.id];
+    $("lbCnt").textContent = (lbIdx + 1) + " / " + lbList.length;
+    $("lbName").textContent = f.name + " · " + size(f.size);
+    var ck = $("lbCk"); show(ck, multi && selectable(f)); ck.classList.toggle("on", !!on); ck.setAttribute("aria-checked", on ? "true" : "false");
+    ck.textContent = on ? "골랐어요" : "고르기";
+    $("lbPrev").disabled = lbIdx <= 0; $("lbNext").disabled = lbIdx >= lbList.length - 1;
+    var dl = $("lbDl"); dl.href = "/d/" + RECV_TID + "/" + f.id; show(dl, f.left !== 0);
+    var canPv = !!f.preview && !recvData.max_downloads;
+    show($("lbOrig"), f.media === "image" && canPv);
+    if (!fresh && $("lbStage").getAttribute("data-id") === String(f.id)) return;
+    var st = $("lbStage"); st.setAttribute("data-id", f.id);
+    if (f.contig < f.size) st.innerHTML = '<p class="lb-msg">아직 올라오는 중이에요 (' + Math.floor(f.contig * 100 / Math.max(1, f.size)) + "%)</p>";
+    else if (f.media === "video" && canPv) st.innerHTML = '<video src="/p/' + RECV_TID + "/" + f.id + '" controls playsinline preload="metadata"' + (f.thumb ? ' poster="' + tileSrc(f, 1600) + '"' : "") + "></video>";
+    else if (f.thumb) st.innerHTML = '<img src="' + tileSrc(f, 1600) + '" alt="' + esc(f.name) + '">';
+    else st.innerHTML = '<p class="lb-msg">이 파일은 미리 볼 수 없어요. 아래에서 받으세요.</p>';
+    // 앞뒤 사진 미리 불러오기 (넘길 때 바로 보이게)
+    [lbIdx - 1, lbIdx + 1].forEach(function (k) { var n = lbList[k]; if (n && n.thumb && n.contig >= n.size) { var im = new Image(); im.src = tileSrc(n, 1600); } });
+  }
+  function lbGo(d) { var n = lbIdx + d; if (n < 0 || n >= lbList.length) return; lbIdx = n; paintLb(); }
+  $("lbX").onclick = function () { closeLb(); };
+  $("lbPrev").onclick = function () { lbGo(-1); };
+  $("lbNext").onclick = function () { lbGo(1); };
+  $("lbCk").onclick = function () { var f = lbList[lbIdx]; if (!f) return; toggleSel(f); renderReceive(); paintLb(); };
+  $("lbOrig").onclick = function () {
+    var f = lbList[lbIdx]; if (!f) return;
+    $("lbStage").innerHTML = '<img src="/p/' + RECV_TID + "/" + f.id + '" alt="' + esc(f.name) + '">'; show(this, false);
+  };
+  $("lbStage").addEventListener("dblclick", function (e) { var im = e.target.tagName === "IMG" ? e.target : null; if (im) im.classList.toggle("zoom"); });
+  document.addEventListener("keydown", function (e) {
+    if (lbIdx < 0) return;
+    if (e.key === "Escape") closeLb();
+    else if (e.key === "ArrowLeft") lbGo(-1);
+    else if (e.key === "ArrowRight") lbGo(1);
+    else if (e.key === " " && e.target === document.body) { e.preventDefault(); $("lbCk").click(); }
+  });
+  (function () {   // 스와이프: 좌우로 넘기기, 아래로 내리면 닫기
+    var x0 = 0, y0 = 0, t0 = 0;
+    $("lb").addEventListener("touchstart", function (e) { if (e.touches.length !== 1) return; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); }, { passive: true });
+    $("lb").addEventListener("touchend", function (e) {
+      if (!t0 || e.changedTouches.length !== 1) return;
+      var dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0, fast = Date.now() - t0 < 600; t0 = 0;
+      var im = $("lbStage").querySelector("img.zoom"); if (im) return;
+      if (fast && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) lbGo(dx < 0 ? 1 : -1);
+      else if (fast && dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeLb();
+    }, { passive: true });
+  })();
+  window.addEventListener("popstate", function () { if (lbIdx >= 0) closeLb(true); });
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
     show($("rLock"), !!d.locked);
@@ -408,10 +526,18 @@
     $("rTitle").textContent = (d.sender ? d.sender + "님이 보낸 " : "") + "파일 " + d.files.length + "개";
     $("rSub").textContent = size(d.total) + ", " + until(d.expires) + " 받을 수 있어요." +
       (d.max_downloads === 1 ? " 한 번 받으면 사라져요." : d.max_downloads ? " 파일마다 " + d.max_downloads + "번까지 받을 수 있어요." : "");
-    $("rFiles").innerHTML = d.files.map(function (f) {
+    var media = d.files.filter(function (f) { return f.media; });
+    var useGrid = media.length >= 2 && (recvView === "grid" || (!recvView && media.length * 2 >= d.files.length));
+    show($("rView"), media.length >= 2);
+    [].forEach.call($("rView").children, function (b) { b.classList.toggle("on", b.getAttribute("data-v") === (useGrid ? "grid" : "list")); b.setAttribute("aria-selected", b.classList.contains("on")); });
+    $("receive").classList.toggle("wide", useGrid);
+    renderGallery(d, useGrid ? media : [], multi);
+    var listFiles = useGrid ? d.files.filter(function (f) { return !f.media; }) : d.files;
+    show($("rOtherH"), useGrid && listFiles.length > 0);
+    left0 = d.files.filter(function (f) { return f.left === 0; }).length;
+    $("rFiles").innerHTML = listFiles.map(function (f) {
       var done = f.received >= f.size, pct = f.size ? Math.floor(f.received * 100 / f.size) : 100;
       var gone = f.left === 0, got = p2pGot[f.name + "|" + f.size];
-      if (gone) left0++;
       var dir = f.path && f.path.lastIndexOf("/") > 0 ? f.path.slice(0, f.path.lastIndexOf("/")) + ", " : "";
       var sub = dir + size(f.size) + (done ? "" : ", 올리는 중 " + pct + "%") + (got ? ", 이 기기에 받음" : "") +
         (f.left != null && !gone ? ", " + f.left + "번 남음" : "");

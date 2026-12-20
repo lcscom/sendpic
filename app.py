@@ -415,13 +415,16 @@ def fpath(fid) -> Path:
     return FILES_DIR / str(fid)
 
 
-def thumb_path(fid) -> Path:
-    return FILES_DIR / f"{fid}.thumb.jpg"
+def thumb_path(fid, size=240) -> Path:
+    return FILES_DIR / (f"{fid}.thumb.jpg" if size == 240 else f"{fid}.thumb{size}.jpg")
+
+
+THUMB_SIZES = (240, 480, 1600)   # 목록·갤러리 칸·크게 보기 (원본은 /p 또는 받기)
 
 
 def delete_transfer(tid):
     for f in q("SELECT id FROM files WHERE tid=?", (tid,)):
-        for pth in (fpath(f["id"]), thumb_path(f["id"])):
+        for pth in [fpath(f["id"])] + [thumb_path(f["id"], z) for z in THUMB_SIZES]:
             try:
                 pth.unlink()
             except FileNotFoundError:
@@ -1143,7 +1146,9 @@ def info(tid: str, req: Request):
     files = [dict(id=f["id"], name=f["name"], path=f["path"], size=f["size"], received=f["received"],
                   contig=f["contig"], left=(max(0, m - f["downloads"]) if m else None),
                   preview=(not m and t["kind"] == "files" and preview_type(f["name"]) or None),
-                  thumb=bool(not m and t["kind"] == "files" and f["name"].rsplit(".", 1)[-1].lower() in THUMB_EXT))
+                  thumb=bool(not m and t["kind"] == "files" and (media_kind(f["name"]) == "image" and f["name"].rsplit(".", 1)[-1].lower() in THUMB_EXT
+                                                                 or media_kind(f["name"]) == "video" and FFMPEG)),
+                  media=(media_kind(f["name"]) if t["kind"] == "files" else None))
              for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
     return nocache(JSONResponse({"id": tid, "kind": t["kind"], "status": t["status"], "expires": t["expires"], "total": t["total"],
                                  "max_downloads": m, "sender": owner["nickname"] if owner else "", "locked": False,
@@ -1325,42 +1330,75 @@ def preview(tid: str, fid: int, req: Request):
 
 
 THUMB_EXT = {"jpg", "jpeg", "png", "gif", "webp", "bmp"}
+try:   # 아이폰 사진(HEIC)도 썸네일로 — pillow-heif 가 있으면
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    THUMB_EXT |= {"heic", "heif"}
+except Exception:  # noqa
+    pass
+VIDEO_EXT = {"mp4", "m4v", "mov", "webm"}
+FFMPEG = shutil.which("ffmpeg")              # 있으면 동영상 첫 장면을 썸네일로
 
 
-def _make_thumb(src, dst):
+def media_kind(name):
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    return "image" if ext in THUMB_EXT or ext in ("avif",) else "video" if ext in VIDEO_EXT else None
+
+
+def _make_thumb(src, dst, size=240, video=False):
     from PIL import Image, ImageOps
     Image.MAX_IMAGE_PIXELS = 80_000_000          # 압축 폭탄 방지
+    if video:
+        import subprocess
+        frame = dst.with_suffix(".frame.jpg")
+        for at in ("1", "0"):                     # 1초 장면, 너무 짧으면 첫 장면
+            r = subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", "-ss", at, "-i", str(src), "-frames:v", "1",
+                                "-vf", f"scale='min({size},iw)':-2", "-q:v", "4", str(frame)], timeout=20, capture_output=True)
+            if r.returncode == 0 and frame.exists() and frame.stat().st_size:
+                break
+        else:
+            raise ValueError("no frame")
+        src = frame
     with Image.open(src) as im:
         im = ImageOps.exif_transpose(im)         # 휴대폰 사진 회전 정보 반영
-        im.thumbnail((240, 240))
+        im.thumbnail((size, size))
         if im.mode not in ("RGB", "L"):
             bg = Image.new("RGB", im.size, (255, 255, 255))
             bg.paste(im, mask=im.convert("RGBA").split()[-1])
             im = bg
         tmp = dst.with_suffix(".tmp")
-        im.convert("RGB").save(tmp, "JPEG", quality=78, optimize=False)
+        im.convert("RGB").save(tmp, "JPEG", quality=78 if size <= 480 else 84, optimize=False)   # 메타데이터(GPS 등)는 다시 저장하며 빠짐
         os.replace(tmp, dst)
+    if video:
+        src.unlink(missing_ok=True)
+
+
+_thumb_sem = asyncio.Semaphore(2)
 
 
 @app.get("/t/{tid}/{fid}")
-async def thumbnail(tid: str, fid: int, req: Request):
-    """사진 목록용 작은 썸네일 (서버에서 240px로 줄여 저장, 데이터 절약)"""
+async def thumbnail(tid: str, fid: int, req: Request, s: int = 240):
+    """사진 썸네일: 240(목록)·480(갤러리 칸)·1600(크게 보기) — 원본 대신 줄인 사진으로 데이터 절약. 동영상은 첫 장면"""
+    size = min(THUMB_SIZES, key=lambda z: abs(z - s))
     t = live_transfer(tid)
     if not unlocked(t, req.cookies) or (CLAMD and t["scan"] == "infected"):
         raise HTTPException(403)
     if t["max_dl"]:
         raise HTTPException(403)
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
-    if not f or f["name"].rsplit(".", 1)[-1].lower() not in THUMB_EXT or f["size"] > 60 * 1024 * 1024:
+    kind = f and media_kind(f["name"])
+    if not kind or (kind == "image" and f["size"] > 60 * 1024 * 1024) or (kind == "video" and not FFMPEG):
         raise HTTPException(404)
     if f["contig"] < f["size"]:
         raise HTTPException(409)
-    dst = thumb_path(fid)
+    dst = thumb_path(fid, size)
     if not dst.exists():
-        try:
-            await asyncio.to_thread(_make_thumb, fpath(fid), dst)
-        except Exception:
-            raise HTTPException(404)
+        async with _thumb_sem:      # 큰 사진 수십 장을 한꺼번에 열어도 서버가 버티게 동시 2개
+            if not dst.exists():
+                try:
+                    await asyncio.to_thread(_make_thumb, fpath(fid), dst, size, kind == "video")
+                except Exception:
+                    raise HTTPException(404)
     return FileResponse(dst, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400",
                                                                "X-Content-Type-Options": "nosniff"})
 

@@ -184,7 +184,12 @@
       <div class="note hide" id="rNote"></div>
       <div class="selbar hide" id="rSel">
         <span id="rSelCount"></span>
-        <button class="chip" id="rSelAll">전체 해제</button>
+        <span class="selbar-r">
+          <span class="seg mini hide" id="rView" role="tablist" aria-label="보기 방식">
+            <button data-v="grid" role="tab">사진</button><button data-v="list" role="tab">목록</button>
+          </span>
+          <button class="chip" id="rSelAll">전체 해제</button>
+        </span>
       </div>
       <form class="unlock hide" id="rLock" autocomplete="off">
         <input class="pw-in" id="rPw" type="password" autocomplete="off" maxlength="64" placeholder="비밀번호" aria-label="비밀번호">
@@ -197,6 +202,8 @@
         <pre id="rText"></pre>
         <div class="row2"><button class="btn primary" id="rCopy">복사</button><a class="btn ghost hide" id="rGo" href="#" target="_blank" rel="noopener noreferrer">링크 열기</a></div>
       </div>
+      <div class="gal hide" id="rGal" role="list"></div>
+      <p class="gal-h hide" id="rOtherH">다른 파일</p>
       <ul class="flist" id="rFiles"></ul>
     </div>
     <div class="ad-slot hide" id="adRecv" data-slot="recv"></div>
@@ -207,6 +214,20 @@
 
 <div class="sheet-bg hide" id="sheetBg"></div>
 <div class="sheet hide" id="sheet" role="dialog" aria-modal="true"></div>
+<div class="lb hide" id="lb" role="dialog" aria-modal="true" aria-label="사진 크게 보기">
+  <div class="lb-top">
+    <button class="lb-x" id="lbX" aria-label="닫기"></button>
+    <span class="lb-cnt" id="lbCnt"></span>
+    <button class="lb-ck" id="lbCk" role="checkbox" aria-checked="false">고르기</button>
+  </div>
+  <div class="lb-stage" id="lbStage"></div>
+  <button class="lb-nav prev" id="lbPrev" aria-label="이전"></button>
+  <button class="lb-nav next" id="lbNext" aria-label="다음"></button>
+  <div class="lb-bot">
+    <span class="lb-name" id="lbName"></span>
+    <span class="lb-acts"><button class="chip" id="lbOrig">원본 보기</button><a class="chip solid" id="lbDl" href="#" download>이 파일 받기</a></span>
+  </div>
+</div>
 <div class="toast hide" id="toast" role="status" aria-live="polite"></div>
 
 <script>window.SP = __CONFIG__;</script>

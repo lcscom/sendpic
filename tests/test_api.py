@@ -585,3 +585,42 @@ def test_diag_stat_and_client_errors(user, anon):
     errs = [e for e in user.get("/api/admin/errors").json()["items"] if e["msg"].startswith("TypeError: x")]
     assert len(errs) == 1 and errs[0]["n"] == 3                             # 같은 오류는 한 줄로 묶어 횟수
     assert anon.get("/api/admin/errors").status_code == 401
+
+
+def test_gallery_thumbnails(user, anon, mod, tmp_path):
+    import subprocess, shutil as _sh
+    from PIL import Image
+    big = io.BytesIO(); Image.new("RGB", (3000, 2000), (200, 60, 60)).save(big, "JPEG"); big = big.getvalue()
+    files = [("a.jpg", big)]
+    try:
+        import pillow_heif
+        h = io.BytesIO(); pillow_heif.from_pillow(Image.new("RGB", (800, 600), (10, 120, 200))).save(h, quality=60); files.append(("b.HEIC", h.getvalue()))
+    except Exception:
+        pass
+    if _sh.which("ffmpeg"):
+        v = tmp_path / "v.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=10", "-t", "2", "-pix_fmt", "yuv420p", str(v)], check=True)
+        files.append(("c.mp4", v.read_bytes()))
+    files.append(("d.pdf", b"%PDF-1.4"))
+    t = make(user, [{"name": n, "size": len(b), "chunk_size": 32 * MB} for n, b in files])
+    upload_all(user, t, [b for _, b in files])
+    info = {f["name"]: f for f in anon.get(f"/api/r/{t['id']}").json()["files"]}
+    assert info["a.jpg"]["media"] == "image" and info["a.jpg"]["thumb"] and info["d.pdf"]["media"] is None
+    fid = info["a.jpg"]["id"]
+    for s_, want in ((240, 240), (480, 480), (1600, 1600), (999, 480), (1300, 1600)):
+        r = anon.get(f"/t/{t['id']}/{fid}?s={s_}")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+        assert max(Image.open(io.BytesIO(r.content)).size) == want
+    if "b.HEIC" in info:
+        assert info["b.HEIC"]["thumb"]
+        assert Image.open(io.BytesIO(anon.get(f"/t/{t['id']}/{info['b.HEIC']['id']}?s=480").content)).size == (480, 360)
+    if "c.mp4" in info:
+        assert info["c.mp4"]["media"] == "video" and info["c.mp4"]["thumb"]
+        r = anon.get(f"/t/{t['id']}/{info['c.mp4']['id']}?s=480")
+        assert r.status_code == 200 and Image.open(io.BytesIO(r.content)).size[0] == 480
+    assert anon.get(f"/t/{t['id']}/{info['d.pdf']['id']}").status_code == 404
+    # 선택한 사진만 ZIP
+    z = zipfile.ZipFile(io.BytesIO(anon.get(f"/d/{t['id']}/all.zip?ids={fid}").content))
+    assert z.namelist() == ["a.jpg"]
+    user.delete(f"/api/transfers/{t['id']}")
+    assert not list(mod.FILES_DIR.glob(f"{fid}.thumb*"))                   # 지우면 크기별 썸네일도 같이

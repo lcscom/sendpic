@@ -87,7 +87,7 @@
       <section class="pane hide" data-pane="recv">
         <div class="panel glass">
           <h1 class="title">받을 번호 6자리</h1>
-          <p class="lead">보내는 사람 화면의 번호예요. <span id="pinTtlTxt"></span>초마다 바뀌니 지금 보이는 번호를 넣으세요.</p>
+          <p class="lead" id="pinLead">보내는 사람 화면의 번호예요.</p>
           <form id="pinForm" class="pin-entry" autocomplete="off">
             <div class="cells" id="cells" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span><span></span>
@@ -116,7 +116,7 @@
         <input type="file" id="peerFileInput" multiple class="hide">
       </div>
       <div class="ad-slot hide" id="adHome" data-slot="home"></div>
-      <p class="foot-links"><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a></p>
+      <p class="foot-links"><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
     </aside>
   </main>
 
@@ -208,7 +208,7 @@
     </div>
     <div class="ad-slot hide" id="adRecv" data-slot="recv"></div>
     <a class="btn ghost" href="/">처음으로</a>
-    <p class="foot-links"><button class="lnk" id="rReport">신고하기</button><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a></p>
+    <p class="foot-links"><button class="lnk" id="rReport">신고하기</button><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
   </main>
 </div>
 

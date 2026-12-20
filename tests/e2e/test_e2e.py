@@ -1,0 +1,196 @@
+"""브라우저 E2E — 실제 서버를 띄우고 5개 언어 × 폰/데스크톱으로 보내기·받기·갤러리를 돌림.
+실행: E2E=1 pytest tests/e2e  (E2E_BROWSER=chromium|webkit, 기본 chromium)
+보는 것: JS 오류 0, 가로 넘침 0, 화면에 한국어가 남지 않음(ko 제외), 글자가 버튼 밖으로 잘리지 않음,
+        업로드 → 6자리 번호 → 다른 기기에서 받기 → 바이트 그대로, 사진 갤러리 선택 다운로드."""
+import io
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+if not os.environ.get("E2E"):
+    pytest.skip("E2E=1 일 때만 실행", allow_module_level=True)
+
+from PIL import Image  # noqa: E402
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+LANGS = ["ko", "en", "zh", "ja", "es"]
+SIZES = {"small": (320, 640), "phone": (375, 740), "desktop": (1366, 860)}
+SHOTS = Path(os.environ.get("E2E_SHOTS", tempfile.gettempdir() + "/sendpic-e2e"))
+HAN = re.compile(r"[\uac00-\ud7a3]")
+
+
+def _free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+@pytest.fixture(scope="session")
+def base():
+    port = _free_port()
+    data = tempfile.mkdtemp(prefix="sendpic-e2e-")
+    env = dict(os.environ, SENDPIC_DATA=data, SENDPIC_DEV="1", SENDPIC_BASE_URL=f"http://127.0.0.1:{port}",
+               SENDPIC_MIN_FREE_GB="0", SENDPIC_SECRET="e2e", SENDPIC_ADMIN_PASSWORD="e2e-admin")
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--port", str(port)], cwd=ROOT, env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    url = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.2).close(); break
+        except OSError:
+            time.sleep(0.1)
+    yield url
+    proc.terminate(); proc.wait(10)
+
+
+@pytest.fixture(scope="session")
+def browser():
+    with sync_playwright() as p:
+        b = getattr(p, os.environ.get("E2E_BROWSER", "chromium")).launch()
+        yield b
+        b.close()
+
+
+def _ctx(browser, lang, size):
+    w, h = SIZES[size]
+    mobile = size != "desktop"
+    c = browser.new_context(viewport={"width": w, "height": h}, locale=lang, is_mobile=mobile and browser.browser_type.name != "firefox",
+                            has_touch=mobile, accept_downloads=True, extra_http_headers={"Accept-Language": lang})
+    c.add_cookies([{"name": "sp_lang", "value": lang, "url": "http://127.0.0.1"}])
+    return c
+
+
+def _page(ctx, errs):
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errs.append(f"pageerror: {e}"))
+    pg.on("console", lambda m: m.type == "error" and "favicon" not in m.text and errs.append(f"console: {m.text}"))
+    return pg
+
+
+LAYOUT_JS = """() => {
+  const out = {overflow: document.documentElement.scrollWidth - innerWidth, clipped: [], korean: [], offscreen: []};
+  const vis = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  for (const el of document.querySelectorAll('button, .btn, a, label, h1, h2, h3, p, span, .chip')) {
+    if (!vis(el)) continue;
+    const s = getComputedStyle(el);
+    const rr = el.getBoundingClientRect();
+    if (!el.closest('.lb, .sheet, .gal, .aurora') && (rr.right > innerWidth + 1 || rr.left < -1))
+      out.offscreen.push((el.id || el.className || el.tagName) + ': ' + el.textContent.trim().slice(0, 30));
+    if (el.scrollWidth > el.clientWidth + 2 && s.overflow !== 'visible' && s.textOverflow !== 'ellipsis' && el.clientWidth > 0)
+      out.clipped.push((el.id || el.className || el.tagName) + ': ' + el.textContent.trim().slice(0, 40));
+  }
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) { const n = walk.currentNode, p = n.parentElement;
+    if (!p || p.closest('script,style,option') || !vis(p)) continue;
+    if (/[\\uac00-\\ud7a3]/.test(n.textContent)) out.korean.push(n.textContent.trim().slice(0, 50)); }
+  for (const el of document.querySelectorAll('[placeholder],[aria-label]'))
+    for (const a of ['placeholder', 'aria-label']) { const v = el.getAttribute(a);
+      if (v && /[\\uac00-\\ud7a3]/.test(v)) out.korean.push(a + ': ' + v); }
+  return out; }"""
+
+
+def _check(pg, lang, where, allow_korean=()):
+    r = pg.evaluate(LAYOUT_JS)
+    assert r["overflow"] <= 0, f"{where}: 가로 넘침 {r['overflow']}px"
+    assert not r["clipped"], f"{where}: 잘린 글자 {r['clipped']}"
+    assert not r["offscreen"], f"{where}: 화면 밖으로 나간 요소 {r['offscreen']}"
+    if lang != "ko":
+        left = [k for k in r["korean"] if not any(a in k for a in allow_korean)]
+        assert not left, f"{where}: 번역 안 된 글자 {left}"
+
+
+def _png(color, w=640, h=480):
+    b = io.BytesIO(); Image.new("RGB", (w, h), color).save(b, "PNG"); return b.getvalue()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+@pytest.mark.parametrize("lang", LANGS)
+def test_send_and_receive(base, browser, lang, size):
+    errs = []
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    tag = f"{os.environ.get('E2E_BROWSER', 'chromium')}_{lang}_{size}"
+
+    # 1) 처음 화면 (로그인 전)
+    snd = _ctx(browser, lang, size); sp = _page(snd, errs)
+    sp.goto(base + "/")
+    sp.wait_for_selector("#home")
+    assert sp.get_attribute("html", "lang") == lang
+    assert sp.locator(".lang-sel").first.input_value() == lang
+    _check(sp, lang, f"{tag} 홈", allow_korean=("한국어",))
+    sp.screenshot(path=str(SHOTS / f"{tag}_1_home.png"), full_page=True)
+
+    # 2) 로그인(개발 모드) → 사진 3장 + 텍스트 파일 1개 보내기
+    sp.goto(base + "/auth/kakao/login"); sp.wait_for_selector("#sendReady:not(.hide)")
+    files = [{"name": f"photo{i}.png", "mimeType": "image/png", "buffer": _png(c)} for i, c in enumerate(["#e33", "#3a6", "#36c"])]
+    doc = os.urandom(300_000)
+    files.append({"name": "notes.bin", "mimeType": "application/octet-stream", "buffer": doc})
+    sp.set_input_files("#fileInput", files)
+    sp.wait_for_selector("#sending:not(.hide)")
+    sp.wait_for_function("() => /^\\d{6}$/.test(document.querySelector('#sDigits').textContent.replace(/\\D/g, ''))", timeout=20000)
+    sp.wait_for_function("() => document.querySelector('#sPct') && /100/.test(document.querySelector('#sPct').textContent)", timeout=30000)
+    pin = re.sub(r"\D", "", sp.inner_text("#sDigits"))
+    sp.wait_for_timeout(900)
+    _check(sp, lang, f"{tag} 보냄", allow_korean=("한국어", "테스트"))
+    sp.screenshot(path=str(SHOTS / f"{tag}_2_sent.png"), full_page=True)
+
+    # 3) 다른 기기(같은 언어)에서 번호로 받기
+    rcv = _ctx(browser, lang, size); rp = _page(rcv, errs)
+    rp.goto(base + "/")
+    rp.click('.tab[data-tab="recv"]')
+    rp.wait_for_selector("#cells", state="visible")
+    _check(rp, lang, f"{tag} 번호 넣기", allow_korean=("한국어",))
+    rp.screenshot(path=str(SHOTS / f"{tag}_2b_pin.png"), full_page=True)
+    rp.locator("#pinInput").click(force=True)
+    rp.keyboard.type(pin)
+    rp.wait_for_selector("#receive:not(.hide)", timeout=15000)
+    rp.wait_for_selector("#rGal .tile", timeout=15000)
+    assert rp.locator("#rGal .tile").count() == 3
+    _check(rp, lang, f"{tag} 받기", allow_korean=("한국어", "테스트"))
+    rp.screenshot(path=str(SHOTS / f"{tag}_3_receive.png"), full_page=True)
+
+    # 사진 하나 크게 보기 → 닫기
+    rp.locator("#rGal .tile").first.click()
+    rp.wait_for_selector("#lb:not(.hide)")
+    _check(rp, lang, f"{tag} 사진 보기", allow_korean=("한국어", "테스트"))
+    rp.screenshot(path=str(SHOTS / f"{tag}_4_viewer.png"))
+    rp.click("#lbX"); rp.wait_for_selector("#lb", state="hidden")
+
+    # 텍스트 아닌 파일 하나만 골라 받기 → 바이트 그대로
+    tid = rp.evaluate("location.pathname.split('/').pop()")
+    import urllib.request
+    with urllib.request.urlopen(f"{base}/api/r/{tid}") as r:
+        import json
+        meta = json.load(r)
+    fid = next(f["id"] for f in meta["files"] if f["name"] == "notes.bin")
+    got = rp.request.get(f"{base}/d/{tid}/{fid}").body()
+    assert got == doc
+
+    # 전체 ZIP 에 4개가 다 들어 있음
+    z = zipfile.ZipFile(io.BytesIO(rp.request.get(f"{base}/d/{tid}/all.zip").body()))
+    assert sorted(z.namelist()) == ["notes.bin", "photo0.png", "photo1.png", "photo2.png"]
+
+    snd.close(); rcv.close()
+    assert not errs, errs
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_language_switch_and_privacy(base, browser, lang):
+    errs = []
+    c = _ctx(browser, "ko", "desktop"); pg = _page(c, errs)
+    pg.goto(base + "/")
+    pg.locator(".lang-sel").first.select_option(lang)
+    pg.wait_for_function(f"() => document.documentElement.lang === '{lang}'")
+    assert any(k["name"] == "sp_lang" and k["value"] == lang for k in c.cookies())
+    pg.goto(base + "/privacy")
+    assert pg.get_attribute("html", "lang") == lang
+    _check(pg, lang, f"privacy {lang}", allow_korean=("한국어",))
+    c.close()
+    assert not errs, errs

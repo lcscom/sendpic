@@ -11,6 +11,36 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: 번역 사전 검사 (빠진 번역·자리표시자 불일치)
+        run: python tools/i18n_keys.py --check
       - run: pytest -q
       - name: JS 문법 검사
-        run: node --check static/app.js && node --check static/sw.js
+        run: node --check static/app.js && node --check static/sw.js && node --check static/i18n.js && node --check static/admin.js
+      - name: 구형 기기 문법 검사 (ES2017, iOS 15 · Android 10)
+        run: npm i --no-save acorn@8 && node tools/check_es2017.js
+
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r requirements-dev.txt playwright
+      - run: python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: 브라우저 E2E (5개 언어 × 320/375/데스크톱)
+        run: pytest -q tests/e2e
+        env:
+          E2E: "1"
+          E2E_BROWSER: ${{ matrix.browser }}
+          E2E_SHOTS: shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.browser }}
+          path: shots
+          retention-days: 7

@@ -41,6 +41,7 @@
 | 보안 | 번호 30초 만료, 틀린 번호 15번이면 10분 잠금 → 반복 시 2배씩 최대 24시간, 받기 링크는 추측 불가한 22자 ID, HMAC 서명 세션 쿠키, WebSocket 출처 검사, 미리보기는 CSP sandbox + nosniff |
 | 보안 헤더 | 다른 사이트의 변경 요청 차단(Origin·Sec-Fetch-Site 검사, CSRF), 다른 사이트에 화면 끼워 넣기 차단(X-Frame-Options·frame-ancestors, 클릭재킹), Permissions-Policy, HTTPS면 HSTS |
 | 남용 방지 | 사용자별 시간당 전송 수 제한(기본 60건, 넘으면 429 + Retry-After) |
+| 다국어 | 한국어·영어·중국어(간체)·일본어·스페인어. 처음엔 브라우저 언어로(그 밖의 언어는 영어), 화면 아래 🌐 언어 고르기로 바꾸면 1년 기억(`sp_lang` 쿠키). 서버가 HTML을 번역해서 보내 깜빡임 없음, 서버 오류 메시지·링크 미리보기 카드·개인정보처리방침·주변 기기 무작위 이름까지 번역, 날짜·시각은 그 언어 형식. 사전은 `i18n_catalog.py`(한국어 문장 → 4개 언어), `{n\|단수\|복수}` 복수형 지원. 관리자 콘솔은 한국어 |
 | 운영 자동화 | 하루 한 번 DB 자동 백업(최근 7개, `/var/lib/sendpic/backups`), 받기 기록·처리된 신고 90일·감사 로그 1년 지나면 정리, `/healthz`는 DB·디스크 여유까지 확인해 문제 있으면 503 |
 
 ## 1. 설치 (Ubuntu VM)
@@ -200,10 +201,18 @@ sudo systemctl restart sendpic
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest -q          # API 자동 테스트 36개 (병렬 업로드·골라 받기·횟수 제한·폴더 경로·텍스트·이어 올리기·미리보기·썸네일·받기 기록·용량 한도·번호 잠금·WebSocket 출처·관리자·비밀번호·파일 추가·바이러스 검사(가짜 clamd)·지표·관리자 비밀번호 로그인·설정 즉시 적용·직접 광고/애드센스/ads.txt·신고와 차단·개인정보처리방침·DB 백업·다른 사이트 요청 차단·전송 수 제한·조각 해시·일괄 삭제·페이지·CSV·자동 백업)
+python tools/i18n_keys.py --check   # 화면·서버의 모든 한국어 문장이 4개 언어로 번역됐는지, {자리표시자}가 맞는지
+pytest -q                           # API·다국어 자동 테스트 56개
+npm i --no-save acorn@8 && node tools/check_es2017.js   # 구형 기기(iOS 15·Android 10)가 못 읽는 문법·함수 검사
+
+# 브라우저 E2E: 실제 서버를 띄워 5개 언어 × 320px·375px·데스크톱으로
+# 로그인 → 사진 3장+파일 보내기 → 다른 기기에서 번호로 받기 → 갤러리·크게 보기 → 바이트 그대로 받기·ZIP 확인.
+# 화면마다 JS 오류, 가로 넘침, 화면 밖으로 나간 버튼, 잘린 글자, 번역 안 된 한국어를 검사하고 스크린숏을 남김
+pip install playwright && python -m playwright install chromium
+E2E=1 E2E_BROWSER=chromium E2E_SHOTS=shots pytest -q tests/e2e
 ```
 
-GitHub에 올릴 때마다 `.github/workflows/test.yml`이 같은 테스트를 돌립니다.
+GitHub에 올릴 때마다 `.github/workflows/test.yml`이 위 검사를 모두 돌리고, E2E는 Chromium과 WebKit(사파리 엔진) 둘 다로 돌려 스크린숏을 아티팩트로 남깁니다.
 
 ## 로컬 개발
 

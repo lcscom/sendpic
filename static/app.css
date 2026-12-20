@@ -8,7 +8,7 @@
   --tile:rgba(255,255,255,.7); --tile-edge:rgba(18,22,51,.06);
   --a1:#4F6BFF; --a2:#8A5CFF; --a3:#22C3D6; --accent:#4558F0; --accent-ink:#FFFFFF;
   --ok:#0E9F6E; --ok-bg:rgba(14,159,110,.12); --bad:#D83A2E; --bad-bg:rgba(216,58,46,.1);
-  --o1:rgba(91,124,255,.55); --o2:rgba(162,107,255,.45); --o3:rgba(34,195,214,.38);
+  --o1:rgba(91,124,255,.30); --o2:rgba(162,107,255,.22); --o3:rgba(34,195,214,.16);
   --shadow:0 1px 0 var(--hl) inset,0 24px 60px -28px rgba(40,48,110,.45),0 2px 8px -2px rgba(40,48,110,.08);
   --r-xl:28px; --r-l:22px; --r-m:16px; --r-s:12px;
   --blur:saturate(170%) blur(22px);
@@ -21,7 +21,7 @@
     --tile:rgba(255,255,255,.07); --tile-edge:rgba(160,175,255,.16);
     --accent:#8C9DFF; --accent-ink:#0B1024;
     --ok:#4FD9A2; --ok-bg:rgba(79,217,162,.13); --bad:#FF8C7E; --bad-bg:rgba(255,140,126,.12);
-    --o1:rgba(79,107,255,.42); --o2:rgba(138,92,255,.36); --o3:rgba(34,195,214,.22);
+    --o1:rgba(79,107,255,.28); --o2:rgba(138,92,255,.22); --o3:rgba(34,195,214,.12);
     --shadow:0 1px 0 var(--hl) inset,0 30px 70px -30px rgba(0,0,0,.7);
   }
 }
@@ -38,6 +38,7 @@ img,video{max-width:100%}
 :focus{outline:2px solid var(--accent);outline-offset:3px}
 :focus:not(:focus-visible){outline:none}
 .hide{display:none!important}
+html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 
 /* ---------------------------------------------------------------- 오로라 배경 */
 .aurora{position:fixed;left:0;top:0;right:0;bottom:0;z-index:0;overflow:hidden;pointer-events:none}
@@ -75,7 +76,7 @@ img,video{max-width:100%}
   .app{max-width:1080px;padding-left:28px;padding-right:28px}
   .home,.split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:22px;align-items:start}
   .col-side{margin-top:0}
-  .home .col-side{position:-webkit-sticky;position:sticky;top:20px;padding-top:62px}
+  .home .col-side{position:-webkit-sticky;position:sticky;top:20px;padding-top:70px}
 }
 @media (min-width:1200px){ .app{max-width:1160px} }
 
@@ -495,3 +496,31 @@ img,video{max-width:100%}
 @media (prefers-reduced-motion: reduce){
   *{-webkit-animation:none!important;animation:none!important;-webkit-transition:none!important;transition:none!important}
 }
+
+/* ---------------------------------------------------------------- 정리 (다국어·좁은 화면) */
+/* 언어 고르기: 바닥글의 작은 알약 */
+.lang-pick{display:inline-flex;align-items:center;margin:0 6px}
+.lang-sel{-webkit-appearance:none;appearance:none;height:30px;padding:0 26px 0 28px;border-radius:999px;
+  border:1px solid var(--edge-2);color:var(--ink-2);font-size:12.5px;font-weight:600;cursor:pointer;
+  background:var(--glass-2) no-repeat;background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238A90AD' stroke-width='1.4'%3E%3Ccircle cx='8' cy='8' r='6.2'/%3E%3Cpath d='M1.8 8h12.4M8 1.8c1.8 1.9 2.6 4 2.6 6.2S9.8 12.3 8 14.2M8 1.8C6.2 3.7 5.4 5.8 5.4 8s.8 4.3 2.6 6.2'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%238A90AD' stroke-width='1.4'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-position:10px center,right 10px center;background-size:14px,9px}
+.lang-sel:hover{color:var(--ink)}
+.lang-sel option{color:#121633;background:#fff}
+.foot-links{align-items:center;row-gap:10px}
+/* 받기 화면 선택 막대: 좁으면 개수 줄과 조작 줄로 나눔 */
+.selbar{flex-wrap:wrap;row-gap:8px}
+#rSelCount{white-space:nowrap;margin-right:10px}
+.selbar-r{margin-left:auto}
+/* 상단: 좁은 화면에선 이름·사진을 숨겨 로고와 겹치지 않게 */
+.account .pick-chip,.account .chip,.account button{flex:0 0 auto}
+@media (max-width:479px){
+  .account img,.account .name{display:none}
+  .account .chip{margin-left:6px!important;padding:0 11px;font-size:13px}
+  .account button{margin-left:8px}
+}
+.title{overflow-wrap:anywhere}
+.account #logout{display:inline-flex;align-items:center}
+.lo-i{display:none;width:20px;height:20px}
+@media (max-width:479px){ .lo-i{display:block} .lo-t{display:none} .account #logout{padding:4px} }

@@ -563,41 +563,183 @@ def _esc(v):
     return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
 
 
-def page(tid=None):
+# ---------------------------------------------------------------- 다국어 (ko·en·zh·ja·es)
+import i18n_catalog as I18N   # noqa: E402
+
+LANGS = I18N.LANGS
+_HAN = re.compile(r"[가-힣]")
+
+
+def req_lang(req) -> str:
+    """쿠키(sp_lang, 사용자가 고른 언어) → 브라우저 Accept-Language → 그 밖의 언어는 영어"""
+    c = (req.cookies.get("sp_lang") or "") if req is not None else ""
+    if c in LANGS:
+        return c
+    al = (req.headers.get("accept-language") or "") if req is not None else ""
+    best = []
+    for part in al.split(","):
+        bits = part.strip().split(";q=")
+        tag = bits[0].strip().lower()
+        try:
+            qv = float(bits[1]) if len(bits) > 1 else 1.0
+        except ValueError:
+            qv = 0.0
+        if tag:
+            best.append((qv, tag))
+    for _, tag in sorted(best, key=lambda x: -x[0]):
+        base = tag.split("-")[0]
+        if base in LANGS:
+            return base
+    return "en" if al else "ko"
+
+
+def tr(lang: str, ko: str, **v) -> str:
+    """한국어 기준 문장 → 언어별 문장 ({name} 채움, {name|단수|복수} 지원)"""
+    t = ko
+    if lang != "ko":
+        row = I18N.CATALOG.get(ko)
+        if row:
+            t = row[LANGS.index(lang) - 1] or ko
+
+    def sub(m):
+        k, one, other = m.group(1), m.group(2), m.group(3)
+        if k not in v:
+            return m.group(0)
+        if one is not None:
+            return one if str(v[k]) == "1" else other
+        return str(v[k])
+    return re.sub(r"\{(\w+)(?:\|([^|}]*)\|([^}]*))?\}", sub, t)
+
+
+# 서버 오류 메시지(한국어 템플릿)를 그대로 두고, 응답 직전에 사용자의 언어로 바꿈
+_SRV_PAT = []
+for _k in I18N.SERVER_KEYS:
+    _rx = re.escape(_k)
+    _rx = re.sub(r"\\\{(\w+)\\\}", lambda m: f"(?P<{m.group(1)}>.+?)", _rx)
+    _SRV_PAT.append((re.compile("^" + _rx + "$"), _k))
+
+
+def tr_detail(lang: str, msg):
+    if lang == "ko" or not isinstance(msg, str) or not _HAN.search(msg):
+        return msg
+    for rx, k in _SRV_PAT:
+        m = rx.match(msg)
+        if m:
+            return tr(lang, k, **m.groupdict())
+    return msg
+
+
+def tr_html(lang: str, html: str) -> str:
+    """정적 HTML 의 한국어 글자·속성·data-i18n 블록을 서버에서 번역 (JS 실행 전 깜빡임 없음)"""
+    html = re.sub(r"\n?[ \t]*<!--(?!OG-->).*?-->", "", html, flags=re.S)   # 개발용 주석은 보내지 않음
+    if lang == "ko":
+        return html
+    cat = I18N.CATALOG
+    i = LANGS.index(lang) - 1
+
+    html = re.sub(r'(<(\w+)[^>]*\sdata-i18n="([^"]+)"[^>]*>)(.*?)(</\2>)',
+                  lambda m: m.group(1) + (cat[_html_unesc(m.group(3))][i] if _html_unesc(m.group(3)) in cat else m.group(4)) + m.group(5),
+                  html, flags=re.S)
+
+    def text(m):
+        raw = m.group(1)
+        k = raw.strip()
+        row = cat.get(_html_unesc(k))
+        return ">" + (raw.replace(k, _esc(row[i])) if row and _HAN.search(k) else raw) + "<"
+    html = re.sub(r">([^<>]*[가-힣][^<>]*)<", text, html)
+
+    def attr(m):
+        k = _html_unesc(m.group(2))
+        row = cat.get(k)
+        return f'{m.group(1)}="{_esc(row[i]) if row else m.group(2)}"'
+    html = re.sub(r'\b(placeholder|aria-label|title|alt|content)="([^"]*[가-힣][^"]*)"', attr, html)
+    return html.replace('<html lang="ko">', f'<html lang="{lang}">')
+
+
+def _html_unesc(s):
+    import html as _h
+    return _h.unescape(s)
+
+
+def lang_script(lang):
+    return (f'<script src="/i18n/{lang}.js?v={_ver()}"></script><script src="/static/i18n.js?v={_ver()}"></script>')
+
+
+from fastapi.exception_handlers import http_exception_handler as _default_http_handler  # noqa: E402
+from starlette.exceptions import HTTPException as _StarletteHTTPException  # noqa: E402
+
+
+@app.exception_handler(_StarletteHTTPException)
+async def _localized_http_error(request: Request, exc: _StarletteHTTPException):
+    lang = req_lang(request)
+    if lang != "ko" and isinstance(exc.detail, str):
+        exc = _StarletteHTTPException(exc.status_code, tr_detail(lang, exc.detail), headers=getattr(exc, "headers", None))
+    return await _default_http_handler(request, exc)
+
+
+@app.get("/i18n/{lang}.js")
+def i18n_js(lang: str):
+    """언어 사전 (한국어 기준 문장 → 번역). 버전이 주소에 붙어 있어 오래 캐시"""
+    if lang not in LANGS:
+        raise HTTPException(404)
+    d = {} if lang == "ko" else {k: v[LANGS.index(lang) - 1] for k, v in I18N.CATALOG.items() if v[LANGS.index(lang) - 1]}
+    body = "window.SP_DICT=" + json.dumps(d, ensure_ascii=False, separators=(",", ":")) + ";"
+    return Response(body, media_type="application/javascript; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+def page(tid=None, req=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "ttlHours": TTL_SEC // 3600,
                        "premiumDays": round(PREMIUM_SEC / 86400), "extendCost": cfg("extend_cost"), "kakaoJs": KAKAO_JS_KEY,
                        "reasons": REPORT_REASONS})
     # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
-    title, desc, url = "SendPic", "파일을 올리면 6자리 번호로 바로 받는 파일 전송", BASE_URL + "/"
+    lang = req_lang(req)
+    title, desc, url = "SendPic", tr(lang, "파일을 올리면 6자리 번호로 바로 받는 파일 전송"), BASE_URL + "/"
     t = q("SELECT * FROM transfers WHERE id=? AND expires>?", (tid, int(time.time())), one=True) if tid and TID_RE.match(tid) else None
     if t:
         owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
-        who = (owner["nickname"] + "님이 보낸 ") if owner else ""
         n = q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"]
-        title = f"{who}{'텍스트' if t['kind'] == 'text' else f'파일 {n}개'}"
-        desc = "링크를 누르면 바로 받을 수 있어요. " + time.strftime("%m월 %d일 %H:%M까지", time.localtime(t["expires"]))
+        what = tr(lang, "텍스트") if t["kind"] == "text" else tr(lang, "파일 {n}개", n=n)
+        title = tr(lang, "{name}님이 보낸 {what}", name=owner["nickname"], what=what) if owner else what
+        exp = time.localtime(t["expires"])
+        desc = tr(lang, "링크를 누르면 바로 받을 수 있어요.") + " " + tr(lang, "{d} {t}까지", d=_fmt_date(lang, exp), t=time.strftime("%H:%M", exp))
         url = f"{BASE_URL}/r/{tid}"
     og = (f'<meta property="og:type" content="website"><meta property="og:site_name" content="SendPic">'
           f'<meta property="og:title" content="{_esc(title)}"><meta property="og:description" content="{_esc(desc)}">'
           f'<meta property="og:url" content="{_esc(url)}"><meta property="og:image" content="{BASE_URL}/static/og.jpg">'
           f'<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
           f'<meta name="twitter:card" content="summary_large_image">')
+    html = tr_html(lang, html)
     html = html.replace("__CONFIG__", conf).replace("__V__", _ver()).replace("<!--OG-->", og)
-    return nocache(HTMLResponse(html))
+    html = html.replace('<script>window.SP = ', lang_script(lang) + '<script>window.SP = ')
+    resp = nocache(HTMLResponse(html))
+    resp.headers["Content-Language"] = lang
+    resp.headers["Vary"] = "Cookie, Accept-Language"
+    return resp
+
+
+_MON_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+_MON_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"]
+
+
+def _fmt_date(lang, tm):
+    m, d = tm.tm_mon, tm.tm_mday
+    return {"ko": f"{m}월 {d}일", "ja": f"{m}月{d}日", "zh": f"{m}月{d}日", "en": f"{_MON_EN[m - 1]} {d}",
+            "es": f"{d} {_MON_ES[m - 1]}"}.get(lang, f"{m}/{d}")
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
-def index():
-    return page()
+def index(req: Request):
+    return page(req=req)
 
 
 @app.get("/r/{tid}")
-def receive_page(tid: str):
-    return page(tid)
+def receive_page(tid: str, req: Request):
+    return page(tid, req)
 
 
 @app.get("/sw.js")
@@ -1684,11 +1826,14 @@ def ads_txt():
 
 
 @app.get("/privacy")
-def privacy():
-    html = (STATIC_DIR / "privacy.html").read_text(encoding="utf-8")
-    html = (html.replace("__CONTACT__", _esc(cfg("contact") or "관리자에게 문의"))
-                .replace("__TTL_DAYS__", str(round(TTL_SEC / 86400))).replace("__V__", _ver()))
-    return nocache(HTMLResponse(html))
+def privacy(req: Request):
+    lang = req_lang(req)
+    html = tr_html(lang, (STATIC_DIR / "privacy.html").read_text(encoding="utf-8"))
+    html = (html.replace("__CONTACT__", _esc(cfg("contact") or tr(lang, "관리자에게 문의")))
+                .replace("__PREMIUM_DAYS__", str(round(PREMIUM_SEC / 86400))).replace("__V__", _ver()))
+    resp = nocache(HTMLResponse(html))
+    resp.headers["Content-Language"] = lang
+    return resp
 
 
 # ---------------------------------------------------------------- 공지 · 신고
@@ -2279,8 +2424,19 @@ async def admin_backup(req: Request):
 # ---------------------------------------------------------------- 같은 망 직접 전송 (LocalSend 방식)
 # 브라우저는 UDP 멀티캐스트를 못 쓰므로, 같은 공인 IP(IPv6는 /64)를 '같은 망'으로 묶고
 # 서버는 WebRTC 시그널링(offer/answer/ice)과 LocalSend식 요청/수락 메시지만 중계한다.
-ADJ = ["반짝이는", "용감한", "조용한", "빠른", "상냥한", "푸른", "따뜻한", "씩씩한", "느긋한", "영리한"]
-NOUN = ["수달", "고래", "여우", "펭귄", "부엉이", "판다", "다람쥐", "돌고래", "고양이", "토끼"]
+# 주변 기기 목록의 무작위 이름 — 언어마다 자연스러운 어순으로
+ALIAS_WORDS = {
+    "ko": ("{a} {n}", ["반짝이는", "용감한", "조용한", "빠른", "상냥한", "푸른", "따뜻한", "씩씩한", "느긋한", "영리한"],
+           ["수달", "고래", "여우", "펭귄", "부엉이", "판다", "다람쥐", "돌고래", "고양이", "토끼"]),
+    "en": ("{a} {n}", ["Shiny", "Brave", "Quiet", "Swift", "Kind", "Blue", "Warm", "Bold", "Calm", "Clever"],
+           ["Otter", "Whale", "Fox", "Penguin", "Owl", "Panda", "Squirrel", "Dolphin", "Cat", "Rabbit"]),
+    "zh": ("{a}的{n}", ["闪亮", "勇敢", "安静", "敏捷", "温柔", "蔚蓝", "温暖", "坚强", "悠闲", "聪明"],
+           ["水獭", "鲸鱼", "狐狸", "企鹅", "猫头鹰", "熊猫", "松鼠", "海豚", "小猫", "兔子"]),
+    "ja": ("{a}{n}", ["きらきらの", "勇敢な", "静かな", "すばやい", "やさしい", "青い", "あたたかい", "元気な", "のんびりした", "かしこい"],
+           ["ラッコ", "クジラ", "キツネ", "ペンギン", "フクロウ", "パンダ", "リス", "イルカ", "ネコ", "ウサギ"]),
+    "es": ("{n} {a}", ["brillante", "valiente", "veloz", "amable", "azul", "audaz", "feliz", "alegre", "genial", "ágil"],
+           ["Nutria", "Ballena", "Zorro", "Pingüino", "Búho", "Panda", "Ardilla", "Delfín", "Gato", "Conejo"]),
+}
 _rooms: dict = {}   # room -> {peer_id: peer}
 _peers: dict = {}   # peer_id -> peer (전체) — 같은 전송으로 이어진 짝은 방이 달라도 신호를 주고받음
 #   테더링: 핫스팟을 켠 폰은 셀룰러 IPv6, 붙은 노트북은 폰을 거친 IPv4 로 나가 '공인 IP 방'이 갈리는 일이 흔함.
@@ -2335,7 +2491,8 @@ async def ws_signal(ws: WebSocket):
         if not _t or not unlocked(_t, ws.cookies) or (CLAMD and _t["scan"] == "infected"):
             tid = ""   # 비밀번호를 풀지 않은 받는 사람에게는 직접 전송하지 않음
     # 주변 기기 목록에는 카카오 닉네임을 쓰지 않음 (같은 통신사 공인 IP 를 쓰는 낯선 사람에게 이름이 보이지 않게)
-    alias = f"{secrets.choice(ADJ)} {secrets.choice(NOUN)}"
+    fmt_, adj_, noun_ = ALIAS_WORDS.get(req_lang(ws), ALIAS_WORDS["en"])
+    alias = fmt_.format(a=secrets.choice(adj_), n=secrets.choice(noun_))
     peer = {"id": pid, "ws": ws, "alias": alias, "device": dev, "canSend": bool(u), "tid": tid,
             "owner": u["kakao_id"] if u else None, "room": room}
     _rooms.setdefault(room, {})[pid] = peer
@@ -2416,7 +2573,7 @@ def _cross_site(request: Request) -> bool:
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and _cross_site(request):
-        return JSONResponse({"detail": "다른 사이트에서 온 요청은 처리하지 않아요."}, status_code=403)
+        return JSONResponse({"detail": tr_detail(req_lang(request), "다른 사이트에서 온 요청은 처리하지 않아요.")}, status_code=403)
     resp = await call_next(request)
     h = resp.headers
     h.setdefault("X-Content-Type-Options", "nosniff")

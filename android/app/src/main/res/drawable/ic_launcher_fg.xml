@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- static/icon.svg 의 종이비행기("M9 16.5 22 10l-4.2 13-3-5.3z")를 108dp 안전 영역에 맞춰 확대 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35.8,55.3 L69.6,38.4 L58.7,72.2 L50.9,57.5 Z" />
+</vector>

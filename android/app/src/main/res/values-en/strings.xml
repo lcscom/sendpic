@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SendPic</string>
+    <string name="attach_title">File to send</string>
+    <string name="attach_files">Choose from files</string>
+    <string name="attach_camera">Take a photo</string>
+    <string name="cancel">Cancel</string>
+    <string name="no_camera_app">Couldn’t open the camera app</string>
+    <string name="camera_permission_needed">Camera permission is needed</string>
+    <string name="storage_permission_needed">Storage permission is needed</string>
+    <string name="no_app">No app can open this</string>
+    <string name="kakao_not_installed">KakaoTalk isn’t installed. Please sign in on the web.</string>
+    <string name="download_started">Download started</string>
+    <string name="download_saved">Saved to Downloads</string>
+    <string name="download_failed">Couldn’t download the file</string>
+    <string name="offline_title">Can’t connect</string>
+    <string name="offline_body">Check your network and try again.</string>
+    <string name="retry">Try again</string>
+</resources>

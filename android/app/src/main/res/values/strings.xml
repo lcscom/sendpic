@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">샌드픽</string>
+    <string name="attach_title">보낼 파일</string>
+    <string name="attach_files">파일에서 고르기</string>
+    <string name="attach_camera">카메라로 찍기</string>
+    <string name="cancel">취소</string>
+    <string name="no_camera_app">카메라 앱을 열 수 없어요</string>
+    <string name="camera_permission_needed">카메라 권한이 필요해요</string>
+    <string name="storage_permission_needed">저장 권한이 필요해요</string>
+    <string name="no_app">열 수 있는 앱이 없어요</string>
+    <string name="kakao_not_installed">카카오톡 앱이 설치되어 있지 않아요. 웹에서 로그인해 주세요.</string>
+    <string name="download_started">다운로드를 시작했어요</string>
+    <string name="download_saved">다운로드 폴더에 저장했어요</string>
+    <string name="download_failed">다운로드하지 못했어요</string>
+    <string name="offline_title">연결할 수 없어요</string>
+    <string name="offline_body">네트워크 상태를 확인한 뒤 다시 시도해 주세요.</string>
+    <string name="retry">다시 시도</string>
+</resources>

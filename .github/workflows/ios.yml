@@ -1,0 +1,42 @@
+name: ios
+
+# 샌드픽 iOS: 항상 시뮬레이터 빌드로 Swift 컴파일 확인,
+# APPLE_TEAM_ID·ASC_KEY_ID·ASC_ISSUER_ID·ASC_KEY_P8_B64 비밀값이 있으면 TestFlight 업로드 (ios/ci/testflight.sh)
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build (and upload to TestFlight when secrets exist)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+        run: bash ios/ci/testflight.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-build-log
+          path: |
+            ios/build.log
+            ios/archive.log
+            ios/export.log
+          if-no-files-found: ignore
+          retention-days: 7

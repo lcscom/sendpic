@@ -49,12 +49,15 @@ KAKAO_KEY = E("KAKAO_REST_API_KEY", "")
 KAKAO_SECRET = E("KAKAO_CLIENT_SECRET", "")
 KAKAO_JS_KEY = E("KAKAO_JS_KEY", "")                       # 카카오톡 공유 버튼용 (선택)
 ADMIN_IDS = {x.strip() for x in E("SENDPIC_ADMIN_KAKAO_IDS", "").split(",") if x.strip()}
-USER_QUOTA = int(float(E("SENDPIC_USER_QUOTA_GB", "30")) * 1024**3)   # 사용자별 보관 용량 한도
+USER_QUOTA = int(float(E("SENDPIC_USER_QUOTA_GB", "100")) * 1024**3)   # 사용자별 보관 용량 한도
 CLAMD = E("SENDPIC_CLAMD", "")                 # 바이러스 검사(선택): /run/clamav/clamd.ctl 또는 127.0.0.1:3310
 SCAN_STRICT = E("SENDPIC_SCAN_STRICT", "") == "1"   # 1이면 검사 실패(크기 초과 등)도 받기 차단
 METRICS_TOKEN = E("SENDPIC_METRICS_TOKEN", "")
 ALLOWED_IDS = {x.strip() for x in E("SENDPIC_ALLOWED_KAKAO_IDS", "").split(",") if x.strip()}
 TTL_SEC = int(float(E("SENDPIC_TTL_DAYS", "7")) * 86400)
+# 큰 전송 정책: 합계가 BIG_BYTES 이상이면 보관 기간을 BIG_TTL 이하로 강제 (연장 불가). 디스크를 빨리 비우기 위함
+BIG_BYTES = int(float(E("SENDPIC_BIG_GB", "1")) * 1024**3)
+BIG_TTL = int(min(24.0, float(E("SENDPIC_BIG_TTL_HOURS", "24"))) * 3600)
 PIN_TTL = int(E("SENDPIC_PIN_SECONDS", "30"))
 MAX_TRANSFER = int(float(E("SENDPIC_MAX_GB", "10")) * 1024**3)
 MAX_FILES = int(E("SENDPIC_MAX_FILES", "200"))
@@ -113,6 +116,7 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "pw_salt", "TEXT"),
                          ("transfers", "scan", "TEXT NOT NULL DEFAULT ''"),   # ''|pending|clean|infected|error
                          ("transfers", "scan_detail", "TEXT"),
+                         ("transfers", "big_since", "INTEGER"),
                          ("users", "blocked", "INTEGER NOT NULL DEFAULT 0"),   # 차단: 로그인·보내기 불가
                          ("users", "ad_free", "INTEGER NOT NULL DEFAULT 0")):  # 광고 없음 (유료 플랜 대비)
     if _col not in [r[1] for r in _db.execute(f"PRAGMA table_info({_tbl})").fetchall()]:
@@ -131,6 +135,8 @@ SETTINGS = {
     "max_gb": ("float", MAX_TRANSFER / 1024**3, "전송 1건 최대 용량(GB)", "전송", ""),
     "max_files": ("int", MAX_FILES, "전송 1건 최대 파일 수", "전송", ""),
     "quota_gb": ("float", USER_QUOTA / 1024**3, "사용자별 보관 한도(GB)", "전송", "한 사람이 동시에 보관할 수 있는 총 용량"),
+    "big_gb": ("float", BIG_BYTES / 1024**3, "큰 전송 기준(GB)", "전송", "합계가 이 크기 이상인 전송은 아래 시간 안에 반드시 삭제 (보관 연장 불가)"),
+    "big_ttl_hours": ("float", BIG_TTL / 3600, "큰 전송 보관 시간", "전송", "1~24시간. 이미 올라온 큰 전송에도 바로 적용"),
     "min_free_gb": ("float", MIN_FREE / 1024**3, "디스크 여유 하한(GB)", "전송", "남은 공간이 이보다 적으면 새 업로드를 막음"),
     "rate_per_hour": ("int", 60, "사용자별 시간당 전송 수", "전송", "한 사람이 1시간에 만들 수 있는 전송(파일·텍스트) 수. 스팸 방지"),
     "backup_keep": ("int", 7, "자동 백업 보관 개수", "운영", "하루 한 번 DB를 자동 백업해 최근 N개를 남김. 0이면 끔"),
@@ -177,7 +183,7 @@ def _coerce(key, v):
 
 def apply_settings():
     """DB 설정을 읽어 실행 중 값에 반영 (재시작 없이 적용)"""
-    global TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT
+    global BIG_BYTES, BIG_TTL, TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT
     _settings.clear()
     for r in _db.execute("SELECT key, value FROM settings").fetchall():
         if r[0] in SETTINGS:
@@ -186,6 +192,8 @@ def apply_settings():
             except Exception:
                 pass
     TTL_SEC = int(cfg("ttl_days") * 86400)
+    BIG_BYTES = int(cfg("big_gb") * 1024**3)
+    BIG_TTL = int(min(24.0, max(1.0, cfg("big_ttl_hours"))) * 3600)
     PIN_TTL = max(10, int(cfg("pin_seconds")))
     MAX_TRANSFER = int(cfg("max_gb") * 1024**3)
     MAX_FILES = int(cfg("max_files"))
@@ -399,8 +407,19 @@ def delete_transfer(tid):
     q("DELETE FROM transfers WHERE id=?", (tid,))
 
 
+def is_big(total):
+    return total >= BIG_BYTES
+
+
+def enforce_big_ttl():
+    """큰 전송은 올린 시각 기준 BIG_TTL 이 지나면 무조건 만료 (설정을 낮추면 기존 전송에도 즉시 적용)"""
+    q("UPDATE transfers SET big_since=created WHERE total>=? AND big_since IS NULL", (BIG_BYTES,))
+    q("UPDATE transfers SET expires=big_since+? WHERE total>=? AND expires>big_since+?", (BIG_TTL, BIG_BYTES, BIG_TTL))
+
+
 def cleanup():
     now = int(time.time())
+    enforce_big_ttl()
     for t in q("SELECT id FROM transfers WHERE expires<? OR (status='uploading' AND created<?)",
                (now, now - STALE_UPLOAD_SEC)):
         delete_transfer(t["id"])
@@ -493,7 +512,7 @@ def _esc(v):
 
 def page(tid=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "kakaoJs": KAKAO_JS_KEY,
+    conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "kakaoJs": KAKAO_JS_KEY,
                        "reasons": REPORT_REASONS})
     # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
     title, desc, url = "SendPic", "파일을 올리면 6자리 번호로 바로 받는 파일 전송", BASE_URL + "/"
@@ -669,16 +688,18 @@ async def create_transfer(req: Request):
         raise HTTPException(400, f"파일은 1~{MAX_FILES}개까지 보낼 수 있습니다.")
     total = check_space(u, files)
     ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
+    if is_big(total):
+        ttl = min(ttl, BIG_TTL)
     max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
     pw_hash, pw_salt = password_of(body)
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt) VALUES(?,?,?,?,?,?,?,?,?)",
-      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt))
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt, now if is_big(total) else None))
     bump("transfers"); bump("bytes", total)
     out = insert_files(tid, files)
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "locked": bool(pw_hash),
-           "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out}
+           "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out, "big": is_big(total)}
     res.update(issue_pin(tid))
     return res
 
@@ -741,10 +762,16 @@ async def add_files(tid: str, req: Request):
     if len(files) + q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"] > MAX_FILES:
         raise HTTPException(400, f"전송 1건에는 파일을 {MAX_FILES}개까지 담을 수 있어요.")
     total = check_space(u, files)
-    q("UPDATE transfers SET total=total+?, status='uploading', scan=? WHERE id=?", (total, "", tid))
+    expires, since = t["expires"], t["big_since"]
+    if is_big(t["total"] + total):   # 더해서 커지면 그때부터 큰 전송 보관 시간 안에 삭제
+        since = since or int(time.time())
+        expires = min(expires, since + BIG_TTL)
+    q("UPDATE transfers SET total=total+?, status='uploading', scan=?, expires=?, big_since=? WHERE id=?",
+      (total, "", expires, since, tid))
     out = insert_files(tid, files)
-    res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": t["expires"], "locked": bool(t["pw_hash"]),
-           "max_downloads": t["max_dl"], "chunk_size": CHUNK_SIZE, "files": out, "added": True}
+    res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": expires, "locked": bool(t["pw_hash"]),
+           "max_downloads": t["max_dl"], "chunk_size": CHUNK_SIZE, "files": out, "added": True,
+           "big": is_big(t["total"] + total)}
     res.update(issue_pin(tid))
     return res
 
@@ -1057,6 +1084,8 @@ def events(tid: str, req: Request):
 def extend(tid: str, req: Request):
     """보관 기간을 지금부터 최대 기간(기본 7일)으로 다시 늘림"""
     t = owned(tid, require_user(req))
+    if is_big(t["total"]):
+        raise HTTPException(400, f"{BIG_BYTES / 1024**3:g}GB 이상 전송은 {BIG_TTL // 3600}시간 안에 삭제되고, 보관 연장을 할 수 없어요.")
     new = max(t["expires"], int(time.time()) + TTL_SEC)
     q("UPDATE transfers SET expires=? WHERE id=?", (new, tid))
     return {"expires": new}
@@ -1596,7 +1625,7 @@ def admin_transfers(req: Request, offset: int = 0, limit: int = 500):
     return nocache(JSONResponse({"total": total, "offset": offset, "items": [{"id": r["id"], "owner": r["nickname"] or r["owner"], "owner_id": r["owner"],
                                             "kind": r["kind"], "status": r["status"], "files": r["n"], "total": r["total"],
                                             "created": r["created"], "expires": r["expires"], "max_dl": r["max_dl"],
-                                            "received": r["got"], "reports": r["rep"],
+                                            "received": r["got"], "reports": r["rep"], "big": r["total"] >= BIG_BYTES,
                                             "locked": bool(r["pw_hash"]), "scan": r["scan"]} for r in rows]}))
 
 
@@ -1775,8 +1804,10 @@ async def admin_settings_save(req: Request):
             raise HTTPException(400, f"'{SETTINGS[k][2]}' 값이 올바르지 않아요.")
         if k == "adsense_client" and val and not re.match(r"^ca-pub-\d{6,20}$", val):
             raise HTTPException(400, "애드센스 게시자 ID는 ca-pub-숫자 형식이에요.")
-        if k in ("ttl_days", "quota_gb", "max_gb") and val <= 0:
+        if k in ("ttl_days", "quota_gb", "max_gb", "big_gb") and val <= 0:
             raise HTTPException(400, f"'{SETTINGS[k][2]}'는 0보다 커야 해요.")
+        if k == "big_ttl_hours" and not 1 <= val <= 24:
+            raise HTTPException(400, "큰 전송 보관 시간은 1~24시간이에요.")
         if val != cfg(k):
             changed.append(f"{k}={val}")
         with _lock:
@@ -1788,6 +1819,7 @@ async def admin_settings_save(req: Request):
                 _db.execute("DELETE FROM settings WHERE key=?", (k,))
             changed.append(f"{k}=기본값")
     apply_settings()
+    enforce_big_ttl()
     if changed:
         audit(who, "설정 변경", "", ", ".join(changed))
     return {"ok": True, "changed": len(changed)}

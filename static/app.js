@@ -497,6 +497,9 @@
     setPin(r); renderSendFiles(); keepAwake(true);
     $("sLog").innerHTML = ""; show($("sLogPanel"), false);
     show($("sLock"), !!r.locked); show($("sAdd"), false); loadAd($("adSend"));
+    var big = $("sBig");
+    if (r.big) big.textContent = bigGb() + " 이상이라 " + until(r.expires) + " 자동으로 지워져요. 보관 기간은 늘릴 수 없어요.";
+    show(big, !!r.big);
     if (r.added) toast("같은 번호로 " + items.length + "개를 더 보내요");
     wsSend({ type: "watch", tid: r.id });
     uploadAll();
@@ -802,7 +805,7 @@
         return '<li data-id="' + t.id + '"><div class="fname">' + esc(t.first) + (t.count > 1 ? " 외 " + (t.count - 1) + "개" : "") + "</div>" +
           '<div class="fsub">' + (t.kind === "text" ? "텍스트" : size(t.total)) + ", " + (t.status === "ready" ? until(t.expires) : "올리다 멈춤") + ", " + dl +
           (t.last_at ? ", 최근 " + esc(t.last_device) + " " + hm(t.last_at) : "") + '<span class="livepin"></span></div>' +
-          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button><button data-a="ext">기간 연장</button>' + (t.kind === "files" ? '<button data-a="add">파일 추가</button>' : "") + '<button data-a="log">받은 기록</button>' : "") +
+          '<div class="acts">' + (t.status === "ready" ? '<button data-a="pin">번호 받기</button><button data-a="copy">링크 복사</button>' + (t.total >= C.bigBytes ? "" : '<button data-a="ext">기간 연장</button>') + '' + (t.kind === "files" ? '<button data-a="add">파일 추가</button>' : "") + '<button data-a="log">받은 기록</button>' : "") +
           '<button data-a="del" class="rm">삭제</button></div></li>';
       }).join("");
     }).catch(function () { });
@@ -1126,6 +1129,10 @@
       });
     });
   }
+
+  // 큰 전송 정책 안내 (서버가 강제, 화면은 미리 알려 주기만)
+  function bigGb() { var g = C.bigBytes / 1073741824; return (g >= 1 ? Math.round(g * 10) / 10 + "GB" : Math.round(g * 1024) + "MB"); }
+  if (C.bigBytes) $("bigNote").textContent = "파일 합계가 " + bigGb() + " 이상이면 고른 기간과 상관없이 " + C.bigHours + "시간 안에 자동 삭제돼요.";
 
   // ---------------------------------------------------------- 공지 띠
   function loadNotice() {

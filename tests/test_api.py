@@ -1,6 +1,7 @@
 """SendPic API 자동 테스트 — pytest -q"""
 import io
 import random
+import time
 import zipfile
 
 import pytest
@@ -429,3 +430,25 @@ def test_admin_bulk_paging_csv_backups(user, mod):
     assert user.get(f"/api/admin/backups/{b[0]['name']}").content[:6] == b"SQLite"
     assert user.get("/api/admin/backups/..%2Fsendpic.db").status_code == 404
     mod.prune_logs()
+
+
+def test_big_transfer_deleted_within_a_day(user, mod):
+    user.put("/api/admin/settings", json={"values": {"big_gb": 0.0001}})          # 약 105KB 이상을 '큰 전송'으로
+    assert user.put("/api/admin/settings", json={"values": {"big_ttl_hours": 25}}).status_code == 400
+    now = time.time()
+    big = make(user, [{"name": "big.bin", "size": 200_000}], ttl=604800)
+    assert big["big"] and big["expires"] <= now + 86400 + 2
+    r = user.post(f"/api/transfers/{big['id']}/extend")
+    assert r.status_code == 400 and "연장" in r.json()["detail"]
+
+    small = make(user, [{"name": "s.bin", "size": 1000}], ttl=604800)
+    assert not small["big"] and small["expires"] > now + 6 * 86400
+    added = user.post(f"/api/transfers/{small['id']}/files", json={"files": [{"name": "more.bin", "size": 200_000}]}).json()
+    assert added["big"] and added["expires"] <= time.time() + 86400 + 2
+
+    # 기준 시간을 줄이면 이미 있는 큰 전송에도 바로 적용
+    user.put("/api/admin/settings", json={"values": {"big_ttl_hours": 2}})
+    exp = mod.q("SELECT expires, big_since FROM transfers WHERE id=?", (big["id"],), one=True)
+    assert exp["expires"] <= exp["big_since"] + 7200
+    assert mod.q("SELECT expires FROM transfers WHERE id=?", (small["id"],), one=True)["expires"] <= time.time() + 7200 + 2
+    user.put("/api/admin/settings", json={"reset": ["big_gb", "big_ttl_hours"]})

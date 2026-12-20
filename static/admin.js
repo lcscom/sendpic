@@ -333,7 +333,7 @@
         var sc = SCAN[t.scan];
         return '<li><div class="m click" data-open="' + esc(t.id) + '"><div class="t">' + esc(t.owner || "알 수 없음") +
           (t.kind === "text" ? '<span class="badge">텍스트</span>' : "") + (t.status === "uploading" ? '<span class="badge blue">올리는 중</span>' : "") +
-          (t.locked ? '<span class="badge">비밀번호</span>' : "") + (sc ? '<span class="badge ' + sc[1] + '">' + sc[0] + "</span>" : "") +
+          (t.locked ? '<span class="badge">비밀번호</span>' : "") + (t.big ? '<span class="badge red">하루 안에 삭제</span>' : "") + (sc ? '<span class="badge ' + sc[1] + '">' + sc[0] + "</span>" : "") +
           (t.reports ? '<span class="badge red">신고 ' + t.reports + "</span>" : "") + '</div><div class="s">' + esc(t.id) + " · " +
           (t.kind === "text" ? "텍스트" : "파일 " + t.files + "개 · " + size(t.total)) + " · 받기 " + t.received + (t.max_dl ? "/" + t.max_dl : "") +
           " · " + ago(t.created) + " 올림 · " + ago(t.expires) + ' 만료</div></div><div class="acts"><button class="chip" data-open="' + esc(t.id) +

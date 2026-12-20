@@ -215,7 +215,7 @@
     var axisMax = key === "bytes" ? size(max) : num(max) + unit;
     return '<div class="card glass chart"><div class="card-h"><h2>' + esc(title) + '</h2><span class="total">' + esc(total) + '</span></div><p class="sub">최근 14일</p>' +
       '<svg id="' + id + '" viewBox="0 0 ' + W + " " + H + '" style="height:' + H + 'px" role="img" aria-label="' + esc(title) + " 최근 14일, 합계 " + esc(total) + '">' +
-      '<defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4F6BFF"/><stop offset="1" stop-color="#7B63FF"/></linearGradient></defs>' +
+      '<defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3346E8"/><stop offset="1" stop-color="#3346E8" stop-opacity=".72"/></linearGradient></defs>' +
       '<line class="gl" x1="0" x2="' + W + '" y1="' + base + '" y2="' + base + '"/>' +
       '<line class="gl" x1="0" x2="' + W + '" y1="' + padT + '" y2="' + padT + '" stroke-dasharray="3 4"/>' +
       '<text class="ax" x="2" y="' + (padT - 4) + '">최대 ' + esc(axisMax) + "</text>" +
@@ -566,6 +566,15 @@
   }
 
   // ---------------------------------------------------------- 연동 (카카오·ClamAV·지표)
+  // 마지막 카카오 로그인 실패: 단계·코드·해결 방법
+  function kakaoDiag(k) {
+    if (!k) return "";
+    var stage = { authorize: "카카오 로그인 화면", state: "돌아오는 단계(쿠키)", token: "토큰 받기", profile: "프로필 읽기", network: "서버 → 카카오 접속" }[k.stage] || k.stage;
+    return '<div class="card glass kk-err" style="margin-bottom:14px"><h2>최근 카카오 로그인 실패</h2><p class="sub">' + esc(dt(k.at)) + " · " + esc(stage) +
+      (k.code ? ' · <b>' + esc(k.code) + "</b>" : "") + "</p>" + (k.advice ? "<p>" + esc(k.advice) + "</p>" : "") +
+      (k.msg ? '<p class="sub">카카오 메시지: ' + esc(k.msg) + "</p>" : "") +
+      '<p class="sub">당시 Redirect URI: <code>' + esc(k.redirect_uri || "") + "</code></p></div>";
+  }
   function viewConnect() {
     loading();
     Promise.all([loadSettings(), api("GET", "/api/admin/system")]).then(function (r) {
@@ -578,12 +587,22 @@
         '<div class="kpi glass"><span>카카오 로그인 (업로드)</span><b>' + st(by.kakao_rest_key.set, "켜짐", "꺼짐") + "</b><small>" + (by.kakao_rest_key.set ? "REST API 키 설정됨" : "REST API 키를 넣으면 켜져요") + "</small></div>" +
         '<div class="kpi glass"><span>카카오톡 공유 버튼</span><b>' + st(!!by.kakao_js_key.value, "켜짐", "꺼짐") + "</b><small>JavaScript 키</small></div>" +
         '<div class="kpi glass"><span>바이러스 검사</span><b>' + st(!!by.clamd.value, "켜짐", "꺼짐") + "</b><small>" + esc(by.clamd.value || "clamd 주소 없음") + "</small></div></div>" +
-        '<div class="card glass" style="margin-bottom:14px"><h2>카카오 디벨로퍼스에 넣을 값</h2><p class="sub">developers.kakao.com &gt; 내 애플리케이션 &gt; (앱)에서 아래 값을 그대로 등록하세요.</p>' +
+        kakaoDiag(SETMETA.kakao_last) +
+        '<div class="card glass" style="margin-bottom:14px"><h2>카카오 디벨로퍼스에 넣을 값</h2><p class="sub">developers.kakao.com &gt; 내 애플리케이션 &gt; (앱)에서 아래 값을 그대로 등록하세요. ' +
+        'Redirect URI 는 한 글자라도 다르면 KOE006 오류가 나요 (http/https, 끝의 / 까지 같아야 해요).</p>' +
         cp("플랫폼 > Web 사이트 도메인", host) + cp("카카오 로그인 > Redirect URI", SETMETA.redirect_uri) +
-        '<div class="copyrow"><span>카카오 로그인</span><code>활성화 ON, 동의항목: 닉네임(필수)·프로필 사진(선택)</code></div></div>' +
+        '<div class="copyrow"><span>카카오 로그인</span><code>활성화 ON, 동의항목: 닉네임(필수)·프로필 사진(선택)</code></div>' +
+        '<div class="kk-check"><button class="chip solid" id="kkCheck">카카오 연결 점검</button><a class="chip" href="/auth/kakao/login" target="_blank" rel="noopener">새 창에서 직접 로그인해 보기</a><span id="kkRes"></span></div></div>' +
         '<div class="card glass" style="margin-bottom:14px"><h2>카카오 키</h2><p class="sub">앱 키는 내 애플리케이션 &gt; 앱 설정 &gt; 앱 키에 있어요. 저장하면 바로 적용되고, 키 원문은 다시 보여 주지 않아요.</p><div id="kkSet"></div></div>' +
         '<div class="card glass"><h2>바이러스 검사·지표</h2><p class="sub">설치 스크립트에서 ClamAV 를 켰다면 /run/clamav/clamd.ctl 이 들어가 있어요. 바이러스 검사 실패 처리는 설정 &gt; 보안에서 바꿔요.</p><div id="etcSet"></div></div>';
       settingsForm($("kkSet"), items.filter(function (it) { return it.group === "카카오"; }));
+      $("kkCheck").onclick = function () {
+        var b = this; b.disabled = true; $("kkRes").innerHTML = '<span class="sub">카카오에 물어보는 중…</span>';
+        api("POST", "/api/admin/kakao/check").then(function (r) {
+          $("kkRes").innerHTML = '<span class="' + (r.ok ? "status-ok" : "status-no") + '">' + (r.ok ? "정상" : "문제") + (r.code ? " · " + esc(r.code) : "") + "</span> " +
+            esc(r.advice || "") + (r.msg && !r.ok ? '<br><small class="sub">' + esc(r.msg) + "</small>" : "");
+        }).catch(function (e) { $("kkRes").textContent = e.message; }).then(function () { b.disabled = false; });
+      };
       settingsForm($("etcSet"), items.filter(function (it) { return it.group === "연동"; }));
       area.onclick = function (e) {
         var b = e.target.closest("[data-copy]"); if (!b) return;
@@ -714,15 +733,67 @@
   }
 
   // ---------------------------------------------------------- 시스템
+  // ---------------------------------------------------------- 업데이트 (GitHub)
+  var updPoll = null;
+  function updCard(u) {
+    var st = u.status, ins = u.installed || {};
+    var RES = { up_to_date: ["최신", "status-ok"], updated: ["업데이트함", "status-ok"], updating: ["업데이트 중", "status-wait"],
+      failed: ["확인 실패", "status-no"], rolled_back: ["되돌림", "status-no"] };
+    var r = st ? (RES[st.result] || [st.result, ""]) : null;
+    var newer = st && st.latest && st.current && st.latest !== st.current;
+    return '<div class="card glass upd" style="margin-bottom:14px"><div class="card-h"><h2>업데이트</h2>' +
+      (r ? '<span class="' + r[1] + '">' + esc(r[0]) + "</span>" : "") + "</div>" +
+      '<p class="sub">GitHub lcscom/sendpic 의 main 을 ' + (u.auto ? "3분마다 확인해서 새 버전이 있으면 자동으로 설치해요." : "자동으로 확인하지 않아요 (꺼짐).") +
+      " 새 버전이 실행되지 않으면 이전 버전으로 되돌려요.</p>" +
+      '<dl class="kv" style="margin-top:10px"><dt>실행 중인 버전</dt><dd><code>' + esc(ins.short || "-") + "</code> " + esc(ins.subject || "") +
+      (ins.at ? ' <span class="sub">(' + dt(ins.at) + ")</span>" : "") + "</dd>" +
+      (st ? "<dt>GitHub 최신</dt><dd><code>" + esc(st.latest || "-") + "</code> " + esc(st.latest_subject || "") + (newer ? ' <span class="status-wait">새 버전 있음</span>' : "") + "</dd>" +
+        "<dt>마지막 확인</dt><dd>" + dt(st.checked_at) + " (" + ago(st.checked_at) + ") · " + esc({ auto: "자동", button: "관리자 버튼", manual: "서버 명령" }[st.mode] || st.mode) + "</dd>" +
+        "<dt>결과</dt><dd>" + esc(st.message || "") + (st.last_update_at ? ' <span class="sub">· 마지막 업데이트 ' + dt(st.last_update_at) + "</span>" : "") + "</dd>"
+        : "<dt>업데이트 도구</dt><dd>아직 실행 기록이 없어요. 서버에서 <code>sudo sendpic-update</code> 를 한 번 실행하면 3분 자동 확인과 이 버튼이 켜져요.</dd>") +
+      "</dl>" +
+      '<div class="kk-check"><button class="chip solid" id="updNow"' + (u.pending ? " disabled" : "") + ">" + (u.pending ? "업데이트 요청됨…" : "지금 업데이트") + "</button>" +
+      '<button class="chip" id="updAuto">' + (u.auto ? "자동 업데이트 끄기" : "자동 업데이트 켜기") + '</button><span id="updRes"></span></div></div>';
+  }
+  function updBind(u) {
+    $("updNow").onclick = function () {
+      if (!confirm("GitHub 최신 버전으로 지금 업데이트할까요? 새 버전이 있으면 서비스가 몇 초 동안 다시 시작돼요.")) return;
+      this.disabled = true; this.textContent = "업데이트 요청됨…";
+      api("POST", "/api/admin/update").then(function () { toast("업데이트를 요청했어요. 보통 1분 안에 끝나요."); updWatch(u); }).catch(function (e) { toast(e.message); });
+    };
+    $("updAuto").onclick = function () {
+      api("PUT", "/api/admin/settings", { values: { auto_update: !u.auto } }).then(function () { toast(u.auto ? "자동 업데이트를 껐어요" : "자동 업데이트를 켰어요"); route(true); })
+        .catch(function (e) { toast(e.message); });
+    };
+    if (u.pending || (u.status && u.status.result === "updating")) updWatch(u);
+  }
+  // 요청 후 3초마다 상태 확인. 서비스가 다시 시작되는 동안 요청이 실패해도 계속 기다림 (최대 3분)
+  function updWatch(u0) {
+    clearInterval(updPoll);
+    var t0 = Date.now(), before = (u0.installed || {}).sha, checked0 = u0.status && u0.status.checked_at;
+    updPoll = setInterval(function () {
+      if (Date.now() - t0 > 180000) { clearInterval(updPoll); var el = $("updRes"); if (el) el.textContent = "아직 끝나지 않았어요. 서버의 update.log 를 확인하세요."; return; }
+      api("GET", "/api/admin/update").then(function (u) {
+        var el = $("updRes"); if (el) el.innerHTML = '<span class="sub">' + (u.pending ? "서버가 요청을 받기를 기다리는 중…" : "진행 중…") + "</span>";
+        var done = !u.pending && u.status && u.status.result !== "updating" && u.status.checked_at !== checked0;
+        if (done) {
+          clearInterval(updPoll);
+          if ((u.installed || {}).sha !== before) { toast("새 버전으로 업데이트했어요. 화면을 새로 불러요."); setTimeout(function () { location.reload(); }, 1200); }
+          else { toast(u.status.message || "확인했어요"); route(true); }
+        }
+      }).catch(function () { var el = $("updRes"); if (el) el.innerHTML = '<span class="sub">서비스 다시 시작 중…</span>'; });
+    }, 3000);
+  }
+
   function viewSystem() {
     loading();
-    Promise.all([api("GET", "/api/admin/system"), api("GET", "/api/admin/stats"), api("GET", "/api/admin/backups")]).then(function (r) {
-      var s = r[0], st = r[1], bk = r[2], yn = function (b) { return b ? "켜짐" : "꺼짐"; };
+    Promise.all([api("GET", "/api/admin/system"), api("GET", "/api/admin/stats"), api("GET", "/api/admin/backups"), api("GET", "/api/admin/update")]).then(function (r) {
+      var s = r[0], st = r[1], bk = r[2], upd = r[3], yn = function (b) { return b ? "켜짐" : "꺼짐"; };
       var bkList = bk.items.length ? '<ul class="rows">' + bk.items.map(function (b) {
         return '<li><div class="m"><div class="t">' + esc(b.name) + '</div><div class="s">' + size(b.bytes) + " · " + dt(b.at) + '</div></div><div class="acts"><a class="chip" href="/api/admin/backups/' +
           encodeURIComponent(b.name) + '" download>받기</a></div></li>';
       }).join("") + "</ul>" : '<p class="empty">아직 자동 백업이 없어요. 서버가 켜진 뒤 1시간 안에 첫 백업이 만들어져요.</p>';
-      area.innerHTML = '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
+      area.innerHTML = updCard(upd) + '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
         "<dt>버전</dt><dd>" + esc(s.version) + "</dd><dt>실행 시작</dt><dd>" + dt(s.started) + " (" + ago(s.started) + ")</dd><dt>주소</dt><dd>" + esc(s.base_url) +
         "</dd><dt>Python</dt><dd>" + esc(s.python) + "</dd><dt>OS</dt><dd>" + esc(s.os) + "</dd><dt>DB 크기</dt><dd>" + size(s.db_bytes) +
         "</dd><dt>저장된 파일</dt><dd>" + size(st.stored) + "</dd><dt>디스크</dt><dd>" + size(st.disk.used) + " / " + size(st.disk.total) + "</dd></dl></div>" +
@@ -748,6 +819,7 @@
           toast("관리자 비밀번호를 바꿨어요"); route(true);
         }).catch(function (e) { toast(e.message); });
       };
+      updBind(upd);
       stamp();
     }).catch(failed);
   }

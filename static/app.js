@@ -68,6 +68,10 @@
   }
   var toastT;
   // 토스트: 성공(ok)·주의(warn)는 앞에 작은 표시, 그 밖은 글자만
+  function netBand() { show($("offline"), navigator.onLine === false); }
+  window.addEventListener("online", function () { netBand(); toast(T("다시 연결됐어요"), "ok"); });
+  window.addEventListener("offline", netBand);
+  netBand();
   function toast(msg, kind) {
     var t = $("toast"); t.textContent = msg; t.className = "toast" + (kind ? " " + kind : ""); show(t, true);
     clearTimeout(toastT); toastT = setTimeout(function () { show(t, false); }, 2600);
@@ -167,6 +171,29 @@
     }, 4000);
   }
   $("haveCode").onclick = function () { setTab("recv"); };
+
+  // ---------------------------------------------------------- 앱으로 설치 (안드로이드: 설치 창, 아이폰: 홈 화면에 추가 안내)
+  var STANDALONE = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+  var IOS_SAFARI = /iPhone|iPad|iPod/.test(navigator.userAgent) && !/CriOS|FxiOS|EdgiOS|KAKAOTALK|NAVER|Instagram|FBAN/.test(navigator.userAgent);
+  var installEvt = null;
+  window.addEventListener("beforeinstallprompt", function (e) { e.preventDefault(); installEvt = e; installRefresh(); });
+  window.addEventListener("appinstalled", function () { installEvt = null; installRefresh(); toast(T("홈 화면에 추가했어요"), "ok"); });
+  function canInstall() { return !STANDALONE && (!!installEvt || IOS_SAFARI); }
+  function installRefresh() {
+    var on = canInstall(), els = document.querySelectorAll(".install-lnk, #mInstall");
+    for (var i = 0; i < els.length; i++) show(els[i], on);
+  }
+  function installGo() {
+    acctMenu(false);
+    if (installEvt) { installEvt.prompt(); installEvt.userChoice.then(function () { installEvt = null; installRefresh(); }); return; }
+    openSheet("<h3>" + T("홈 화면에 추가하기") + '</h3><p class="sub">' + T("아이폰은 홈 화면에 추가한 SendPic에서 받기 알림을 받을 수 있어요 (iOS 16.4 이상).") + "</p>" +
+      '<ol class="steps"><li><span class="st-i"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 12V3M6.5 6.5 10 3l3.5 3.5M5 9H4v8h12V9h-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
+      T("사파리 아래쪽의 공유 버튼을 눌러요") + "</li><li><span class=\"st-i\">＋</span>" + T("'홈 화면에 추가'를 골라요") + "</li><li><span class=\"st-i\"><svg viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"9\" fill=\"#3346E8\"/><path d=\"M9 16.5 22 10l-4.2 13-3-5.3z\" fill=\"#fff\"/></svg></span>" +
+      T("홈 화면의 SendPic 으로 열어요") + "</li></ol>" + '<div class="row"><button class="btn ghost" id="insClose">' + T("닫기") + "</button></div>");
+    $("insClose").onclick = closeSheet;
+  }
+  document.addEventListener("click", function (e) { if (closest(e.target, ".install-lnk") || closest(e.target, "#mInstall")) installGo(); });
+  installRefresh();
   function acctMenu(open) {
     var m = $("acctMenu"), b = $("acctBtn"); if (!m) return;
     show(m, open); b.setAttribute("aria-expanded", open ? "true" : "false");
@@ -185,11 +212,13 @@
           (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "<span>" + esc((nick.trim()[0] || "S").toUpperCase()) + "</span>") + "</button>" +
           '<div class="menu hide" id="acctMenu" role="menu"><div class="menu-h"><b>' + esc(nick) + "</b><span>" + picksTxt + "</span></div>" +
           '<button role="menuitem" id="mPicks">' + T("픽 충전") + "</button>" +
+          '<button role="menuitem" id="mInstall" class="hide">' + T("앱으로 설치") + "</button>" +
           (me.admin ? '<a role="menuitem" href="/admin">' + T("관리") + "</a>" : "") +
           '<button role="menuitem" id="logout">' + T("로그아웃") + "</button></div>";
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
         $("pickChip").onclick = function () { openPicks(); };
         $("mPicks").onclick = function () { acctMenu(false); openPicks(); };
+        installRefresh();
         $("acctBtn").onclick = function (e) { e.stopPropagation(); acctMenu($("acctMenu").className.indexOf("hide") >= 0); };
       } else acc.innerHTML = "";
       show($("sendLogin"), !me); show($("sendReady"), !!me); show($("tabMine"), !!me);
@@ -259,7 +288,14 @@
   });
   loadMe().then(function () { if (me && /[?&]tab=mine/.test(location.search)) { setTab("mine"); history.replaceState(null, "", "/"); } });
   if (RECV_TID) { show($("home"), false); show($("receive"), true); loadReceive(); }
-  else if (err) { if (err === "pin" || err === "limit") setTab("recv"); toast(ERRS[err] || T("문제가 생겼어요. 다시 시도하세요.")); history.replaceState(null, "", "/"); }
+  else if (err) {
+    if (err === "pin" || err === "limit") setTab("recv");
+    // 카카오 로그인 실패: 카카오 오류 코드(KOE…)를 함께 보여 줌 → 관리자가 연동 화면에서 원인 확인
+    var kc = err === "login" ? (location.search.match(/[?&]c=([\w-]+)/) || [])[1] : "";
+    var msg = ERRS[err] || T("문제가 생겼어요. 다시 시도하세요.");
+    if (kc && kc !== "state" && kc !== "KOE320" && kc !== "access_denied") msg = T("카카오 로그인 설정에 문제가 있어요 ({code}). 관리자에게 알려 주세요.", { code: kc });
+    toast(msg, "warn"); history.replaceState(null, "", "/");
+  }
   else if (location.hash === "#recv") setTab("recv");
 
   // ---------------------------------------------------------- 받기: 번호 입력
@@ -482,6 +518,7 @@
         : '<span class="ph">' + esc(ext(f.name)) + "</span>";
       return '<div class="tile' + (on ? " on" : "") + (gone ? " gone" : "") + '" role="listitem" tabindex="0" data-i="' + i + '" data-id="' + f.id + '" aria-label="' + esc(f.name) + ", " + size(f.size) + '">' + pic +
         (f.media === "video" ? '<span class="badge-v">' + T("동영상") + "</span>" : "") +
+        (gotHas(f.id) ? '<span class="tgot" title="' + esc(T("이 기기에 받음")) + '"></span>' : "") +
         (ready ? "" : '<span class="prog"><i style="width:' + (f.size ? Math.floor(f.contig * 100 / f.size) : 0) + '%"></i></span>') +
         (multi ? '<button class="tck" role="checkbox" aria-checked="' + (on ? "true" : "false") + '" aria-label="' + esc(T("{name} 고르기", { name: f.name })) + '"' + (gone ? " disabled" : "") + "></button>" : "") + "</div>";
     }).join("");
@@ -610,6 +647,25 @@
   $("recentClear").onclick = function () { recentSave([]); recentPaint(); toast(T("기록을 지웠어요"), "ok"); };
   recentPaint();
 
+  function gotLoad() { try { return JSON.parse(localStorage.getItem("sp_got") || "{}") || {}; } catch (e) { return {}; } }
+  function gotHas(fid) { var g = gotLoad()[RECV_TID]; return !!g && g.indexOf(+fid) >= 0; }
+  function gotAdd(fids) {
+    var g = gotLoad(), cur = g[RECV_TID] || [];
+    fids.forEach(function (f) { f = +f; if (f && cur.indexOf(f) < 0) cur.push(f); });
+    g[RECV_TID] = cur;
+    var keys = Object.keys(g); if (keys.length > 40) delete g[keys[0]];   // 최근 40개 전송만
+    try { localStorage.setItem("sp_got", JSON.stringify(g)); } catch (e) { }
+  }
+  // 받기 링크(/d/전송/파일, all.zip, ?ids=)를 누르면 이 기기에 받은 것으로 표시
+  document.addEventListener("click", function (e) {
+    var a = closest(e.target, "a"); if (!a || !RECV_TID || !recvData) return;
+    var h = a.getAttribute("href") || "", m = /^\/d\/[^/]+\/(\d+)$/.exec(h), ids = [];
+    if (m) ids = [m[1]];
+    else if (/^\/d\/[^/]+\/all\.zip\?ids=/.test(h)) ids = h.split("ids=")[1].split(",");
+    else if (/^\/d\/[^/]+\/all\.zip$/.test(h)) ids = recvData.files.map(function (f) { return f.id; });
+    if (!ids.length || a.classList.contains("off")) return;
+    gotAdd(ids); setTimeout(renderReceive, 400);
+  }, true);
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
     recentAdd(d); senderAvatar(d); show($("rSkel"), false);
@@ -647,13 +703,13 @@
     left0 = d.files.filter(function (f) { return f.left === 0; }).length;
     $("rFiles").innerHTML = listFiles.map(function (f) {
       var done = f.received >= f.size, pct = f.size ? Math.floor(f.received * 100 / f.size) : 100;
-      var gone = f.left === 0, got = p2pGot[f.name + "|" + f.size];
+      var gone = f.left === 0, got = p2pGot[f.name + "|" + f.size] || gotHas(f.id);
       var dir = f.path && f.path.lastIndexOf("/") > 0 ? f.path.slice(0, f.path.lastIndexOf("/")) + ", " : "";
       var sub = dir + size(f.size) + (done ? "" : ", " + T("올리는 중 {pct}%", { pct: pct })) + (got ? ", " + T("이 기기에 받음") : "") +
         (f.left != null && !gone ? ", " + T("{n}번 남음", { n: f.left }) : "");
       var canPv = f.preview && f.contig >= f.size;
       var act = gone ? '<span class="fstate">' + T("다 받음") + "</span>"
-        : '<a class="fbtn" href="/d/' + RECV_TID + "/" + f.id + '" download>' + T("받기") + "</a>";
+        : '<a class="fbtn' + (got ? " again" : "") + '" href="/d/' + RECV_TID + "/" + f.id + '" download>' + (got ? T("다시 받기") : T("받기")) + "</a>";
       var nm = canPv ? '<button class="pvbtn" data-id="' + f.id + '">' + esc(f.name) + "</button>" : esc(f.name);
       if (gone && sel) delete sel[f.id];
       var on = multi && sel[f.id];
@@ -960,18 +1016,35 @@
   // 번호 (30초마다 새로 발급)
   var pinTick = null, pinBusy = false;
   function setPin(r) {
-    S.pinEnd = Date.now() + r.pin_ttl * 1000;
+    S.pinEnd = Date.now() + r.pin_ttl * 1000; S.pin = r.pin;
     var d = $("sDigits");
     d.innerHTML = r.pin.split("").map(function (c) { return "<b>" + c + "</b>"; }).join("");
     d.setAttribute("aria-label", T("받을 번호 {pin}", { pin: r.pin.split("").join(" ") }));
     d.classList.remove("fresh"); void d.offsetWidth; d.classList.add("fresh");
     $("sQr").src = "/api/qr.svg?d=" + encodeURIComponent(r.pin_url);
     clearInterval(pinTick); pinTick = setInterval(tickPin, 250); tickPin();
+    setTimeout(bigPaint, 30);
   }
+  function bigOpen(open) {
+    show($("bigView"), open);
+    document.documentElement.style.overflow = open ? "hidden" : "";
+    if (open) { bigPaint(); $("bigX").focus(); }
+  }
+  function bigPaint() {
+    if (!S || !S.pin || $("bigView").className.indexOf("hide") >= 0) return;
+    $("bigD").innerHTML = S.pin.split("").map(function (c) { return "<b>" + c + "</b>"; }).join("");
+    $("bigQr").src = $("sQr").src;
+    $("bigU").textContent = BASE.replace(/^https?:\/\//, "") + "/" + S.pin;
+  }
+  $("sBig2").onclick = function () { bigOpen(true); };
+  $("sDigits").onclick = function () { bigOpen(true); };
+  $("bigX").onclick = function () { bigOpen(false); };
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && $("bigView").className.indexOf("hide") < 0) bigOpen(false); });
   function tickPin() {
     if (!S) return;
     var left = Math.max(0, S.pinEnd - Date.now()), sec = Math.ceil(left / 1000);
     $("sFuse").style.width = (left / (PIN_TTL * 10)) + "%";
+    $("bigF").style.width = (left / (PIN_TTL * 10)) + "%";
     $("sFuse").parentNode.className = "fuse" + (sec <= 5 ? " low" : "");
     $("sSec").textContent = T("{s}초 뒤 새 번호", { s: sec });
     if (left <= 0 && !pinBusy && !document.hidden && !S.canceled) {
@@ -1165,7 +1238,14 @@
   function loadMine() {
     api("GET", "/api/my").then(function (r) {
       var ul = $("mine");
-      if (!r.items.length) { ul.innerHTML = '<li class="empty">' + T("아직 보낸 파일이 없어요. 보내기에서 파일을 고르면 여기에 쌓여요.") + "</li>"; return; }
+      if (!r.items.length) {
+        ul.innerHTML = '<li class="empty"><svg class="empty-i" viewBox="0 0 96 72" aria-hidden="true"><rect x="10" y="14" width="64" height="44" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity=".35"/>' +
+          '<rect x="22" y="6" width="64" height="44" rx="10" fill="var(--glass-strong)" stroke="var(--accent)" stroke-opacity=".45"/><path d="M44 34l10-14 10 14" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M54 20v18" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg><p>' + T("아직 보낸 파일이 없어요. 보내기에서 파일을 고르면 여기에 쌓여요.") +
+          '</p><button class="btn primary" id="emptyGo">' + T("파일 보내기") + "</button></li>";
+        $("emptyGo").onclick = function () { setTab("send"); };
+        return;
+      }
       mineItems = {};
       ul.innerHTML = r.items.map(function (t) {
         mineItems[t.id] = t;
@@ -1457,6 +1537,12 @@
   }
   function pushInit() {
     show($("sPushBox"), false);
+    if (!PUSH_OK && IOS_SAFARI && !STANDALONE && me) {
+      $("sPushBox").className = "pushline";
+      $("sPushT").textContent = T("아이폰은 홈 화면에 추가하면 받기 알림을 받을 수 있어요.");
+      $("sPush").textContent = T("방법 보기"); $("sPush").setAttribute("data-on", ""); $("sPush").setAttribute("data-ios", "1");
+      show($("sPushBox"), true); return;
+    }
     if (!PUSH_OK || !me || Notification.permission === "denied") return;
     pushSub().then(function (x) { pushPaint(!!x.sub && Notification.permission === "granted"); show($("sPushBox"), true); }).catch(function () { });
   }
@@ -1482,7 +1568,9 @@
     }).then(function () { pushPaint(false); toast(T("받기 알림을 껐어요"), "ok"); });
   }
   $("sPush").onclick = function () {
-    var b = this; b.disabled = true;
+    var b = this;
+    if (b.getAttribute("data-ios")) return installGo();
+    b.disabled = true;
     (b.getAttribute("data-on") ? pushOff() : pushOn()).catch(function (e) { toast(e.message || T("알림을 켜지 못했어요")); })
       .then(function () { b.disabled = false; });
   };
@@ -1826,6 +1914,10 @@
       $("pkClose").onclick = closeSheet;
     }).catch(function (e) { toast(e.message); });
   }
+  $("bigNoteT").onclick = function () {
+    var n = $("bigNote"), open = n.className.indexOf("folded") >= 0;
+    n.className = "opt-note" + (open ? "" : " folded"); this.setAttribute("aria-expanded", open ? "true" : "false");
+  };
   if (C.extendCost) {
     var tn = $("bigNote");
     tn.textContent = T("무료 보관은 최대 하루예요. 보낸 뒤 {n}픽으로 {days}일까지 늘릴 수 있어요.", { n: C.extendCost, days: C.premiumDays }) + (tn.textContent ? " " + tn.textContent : "");

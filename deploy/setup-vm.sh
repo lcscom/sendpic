@@ -356,19 +356,11 @@ else
 fi
 
 # ---------------------------------------------------------------- 9. 업데이트 명령
-step "9/11 업데이트 명령 sendpic-update"
-cat >/usr/local/bin/sendpic-update <<EOF
-#!/usr/bin/env bash
-# 샌드픽 최신 버전으로 업데이트: sudo sendpic-update
-set -euo pipefail
-[ "\$(id -u)" = 0 ] || { echo "sudo sendpic-update 로 실행하세요"; exit 1; }
-git -C $SRC_DIR fetch -q origin main
-git -C $SRC_DIR reset -q --hard origin/main
-echo "버전: \$(git -C $SRC_DIR log --oneline -1)"
-PORT=$PORT bash $SRC_DIR/install.sh
-EOF
-chmod 755 /usr/local/bin/sendpic-update
-ok "이후 업데이트는 'sudo sendpic-update' 한 줄"
+step "9/11 업데이트 (자동 3분 + 관리자 버튼)"
+# install.sh 가 sendpic-update 명령, 3분 자동 업데이트 타이머, 관리자 '지금 업데이트' 감시 유닛을 설치함
+systemctl is-active --quiet sendpic-autoupdate.timer && ok "자동 업데이트: GitHub main 을 3분마다 확인 (관리자 화면 > 시스템 > 업데이트)" \
+  || warn "자동 업데이트 타이머가 꺼져 있어요: systemctl enable --now sendpic-autoupdate.timer sendpic-update-now.path"
+ok "수동 업데이트는 'sudo sendpic-update' 한 줄"
 
 # ---------------------------------------------------------------- 11번 점검 먼저 (고정 IP 바꾸기 전에)
 step "10/11 점검"

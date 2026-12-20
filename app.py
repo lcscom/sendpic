@@ -27,6 +27,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -44,6 +45,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, Redirec
 E = os.environ.get
 DATA_DIR = Path(E("SENDPIC_DATA", "/var/lib/sendpic"))
 BASE_URL = E("SENDPIC_BASE_URL", "https://s.withpic.app").rstrip("/")
+ENV_BASE_URL = BASE_URL     # 관리자 설정 '사이트 주소'가 비어 있으면 이 값
 SECRET = (E("SENDPIC_SECRET") or secrets.token_hex(32)).encode()
 KAKAO_KEY = E("KAKAO_REST_API_KEY", "")
 KAKAO_SECRET = E("KAKAO_CLIENT_SECRET", "")
@@ -155,6 +157,7 @@ SETTINGS = {
     "big_ttl_hours": ("float", BIG_TTL / 3600, "큰 전송 보관 시간", "전송", "1~24시간. 이미 올라온 큰 전송에도 바로 적용"),
     "min_free_gb": ("float", MIN_FREE / 1024**3, "디스크 여유 하한(GB)", "전송", "남은 공간이 이보다 적으면 새 업로드를 막음"),
     "rate_per_hour": ("int", 60, "사용자별 시간당 전송 수", "전송", "한 사람이 1시간에 만들 수 있는 전송(파일·텍스트) 수. 스팸 방지"),
+    "auto_update": ("bool", True, "자동 업데이트 (3분마다)", "운영", "GitHub 에 새 버전이 올라오면 3분 안에 받아 설치. 새 버전이 실행되지 않으면 이전 버전으로 자동으로 되돌림"),
     "backup_keep": ("int", 7, "자동 백업 보관 개수", "운영", "하루 한 번 DB를 자동 백업해 최근 N개를 남김. 0이면 끔"),
     "log_days": ("int", 90, "받기 기록 보관(일)", "운영", "받은 기록·처리 끝난 신고를 이 기간이 지나면 정리 (감사 로그는 1년)"),
     "allowed_ids": ("list", sorted(ALLOWED_IDS), "업로드 허용 카카오 회원번호", "사용자", "비우면 카카오 로그인한 누구나 보낼 수 있음"),
@@ -164,6 +167,7 @@ SETTINGS = {
     "adsense_slot_home": ("str", "", "애드센스 광고 단위: 홈", "광고", ""),
     "adsense_slot_recv": ("str", "", "애드센스 광고 단위: 받기 화면", "광고", ""),
     "adsense_slot_send": ("str", "", "애드센스 광고 단위: 업로드 대기", "광고", ""),
+    "site_url": ("str", "", "사이트 주소", "카카오", "사용자가 접속하는 주소 (예: https://s.withpic.app). 카카오 Redirect URI·받기 링크·QR 이 이 주소로 만들어져요. 비우면 설치할 때 정한 주소"),
     "kakao_rest_key": ("secret", KAKAO_KEY, "카카오 REST API 키", "카카오", "카카오 디벨로퍼스 > 앱 > 앱 키 > REST API 키. 이게 있어야 카카오 로그인(업로드)이 돼요"),
     "kakao_client_secret": ("secret", KAKAO_SECRET, "카카오 Client Secret", "카카오", "카카오 로그인 > 보안 > Client Secret 을 '사용함'으로 켰을 때만"),
     "kakao_js_key": ("str", KAKAO_JS_KEY, "카카오 JavaScript 키", "카카오", "카카오톡 공유 버튼용. 비우면 버튼 숨김 (플랫폼 > Web 에 사이트 도메인 등록 필요)"),
@@ -207,7 +211,7 @@ def _coerce(key, v):
 def apply_settings():
     """DB 설정을 읽어 실행 중 값에 반영 (재시작 없이 적용)"""
     global PREMIUM_SEC, BIG_BYTES, BIG_TTL, TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT, \
-        KAKAO_KEY, KAKAO_SECRET, CLAMD, METRICS_TOKEN
+        KAKAO_KEY, KAKAO_SECRET, CLAMD, METRICS_TOKEN, BASE_URL, REDIRECT_URI, _SELF_ORIGIN
     _settings.clear()
     for r in _db.execute("SELECT key, value FROM settings").fetchall():
         if r[0] in SETTINGS:
@@ -229,8 +233,22 @@ def apply_settings():
     KAKAO_JS_KEY = cfg("kakao_js_key")
     KAKAO_KEY = cfg("kakao_rest_key")
     KAKAO_SECRET = cfg("kakao_client_secret")
+    # 사이트 주소: 카카오 Redirect URI·링크·QR·출처 검사가 모두 이 값을 따름 (재시작 없이 바로 적용)
+    BASE_URL = (cfg("site_url") or ENV_BASE_URL).rstrip("/")
+    REDIRECT_URI = BASE_URL + "/auth/kakao/callback"
+    _u = urllib.parse.urlsplit(BASE_URL)
+    _SELF_ORIGIN = f"{_u.scheme}://{_u.netloc}"
     CLAMD = cfg("clamd")
     METRICS_TOKEN = cfg("metrics_token")
+    # 자동 업데이트 끄기: root 의 업데이트 스크립트가 이 파일을 보고 건너뜀
+    try:
+        off = DATA_DIR / "autoupdate.off"
+        if cfg("auto_update"):
+            off.unlink(missing_ok=True)
+        else:
+            off.touch()
+    except OSError:
+        pass
     SCAN_STRICT = bool(cfg("scan_strict"))
 
 
@@ -907,29 +925,85 @@ def _login_done(kid, nickname, image, nxt=""):
     return resp
 
 
+# 카카오 로그인 오류 해석 (developers.kakao.com 문제 해결 문서 기준)
+KAKAO_ERR = {
+    "KOE004": "카카오 로그인이 꺼져 있어요. 카카오 디벨로퍼스에서 카카오 로그인을 '사용함(ON)'으로 바꾸세요.",
+    "KOE005": "테스트 앱이라 팀원만 로그인할 수 있어요. 앱을 출시하거나 로그인할 계정을 팀원으로 추가하세요.",
+    "KOE006": "등록하지 않은 Redirect URI 예요. 아래 Redirect URI 를 카카오 디벨로퍼스에 그대로 등록하세요.",
+    "KOE009": "등록되지 않은 플랫폼에서 요청했어요. 카카오 디벨로퍼스 플랫폼(Web) 설정을 확인하세요.",
+    "KOE010": "Client Secret 이 빠졌거나 틀렸어요. 카카오 디벨로퍼스의 Client Secret 을 '카카오 Client Secret' 칸에 넣거나, 콘솔에서 Client Secret 기능을 끄세요.",
+    "KOE101": "REST API 키가 틀렸어요(없는 키·오타). 앱 키의 'REST API 키'를 다시 복사해 넣으세요. JavaScript 키·네이티브 앱 키가 아니에요.",
+    "KOE114": "인가 코드를 다른 앱에서 받았어요. 같은 앱의 REST API 키를 쓰세요.",
+    "KOE205": "앱에 설정하지 않은 동의항목을 요청했어요. 카카오 디벨로퍼스 동의항목 설정을 확인하세요.",
+    "KOE303": "인가 요청과 토큰 요청의 Redirect URI 가 달라요. 사이트 주소 설정이 실제 접속 주소와 같은지 확인하세요.",
+    "KOE320": "인가 코드가 만료됐거나 이미 쓰였어요. 다시 로그인하면 돼요.",
+    "state": "로그인 확인 쿠키가 없어요. 사이트 주소 설정이 실제 접속 주소와 다르거나, 로그인을 다른 브라우저(카카오톡 안 브라우저 등)에서 마쳤을 때 생겨요.",
+    "access_denied": "사용자가 동의를 취소했어요.",
+}
+
+
+def _kakao_note(stage, code, msg=""):
+    """마지막 카카오 로그인 오류를 남겨 관리자 화면에서 원인을 보여 줌"""
+    rec = {"at": int(time.time()), "stage": stage, "code": code or "", "msg": (msg or "")[:300],
+           "advice": KAKAO_ERR.get(code or "", ""), "redirect_uri": REDIRECT_URI}
+    q("INSERT INTO settings(key,value) VALUES('_kakao_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(rec),))
+    bump("kakao_fail")
+    print("kakao login error:", rec)
+
+
+def _kakao_http_error(e):
+    """urllib HTTPError 본문 {error, error_description, error_code} → (코드, 메시지)"""
+    try:
+        body = json.loads(e.read().decode("utf-8", "replace"))
+        return body.get("error_code") or body.get("error") or str(e.code), body.get("error_description") or ""
+    except Exception:
+        return str(getattr(e, "code", "")), str(e)
+
+
+def _login_fail(code):
+    return RedirectResponse("/?e=login" + (f"&c={urllib.parse.quote(code)}" if code else ""), status_code=302)
+
+
 @app.get("/auth/kakao/callback")
-def kakao_callback(req: Request, code: str = "", state: str = "", error: str = ""):
+def kakao_callback(req: Request, code: str = "", state: str = "", error: str = "", error_description: str = "",
+                   error_code: str = ""):
     saved = (read_cookie(req.cookies.get("sp_state", "")) or "").split("|")
-    if error or not code or not state or saved[0] != state:
-        return RedirectResponse("/?e=login", status_code=302)
+    if error:
+        c = error_code or error
+        _kakao_note("authorize", c, error_description)
+        return _login_fail(c)
+    if not code or not state or saved[0] != state:
+        _kakao_note("state", "state", f"host={req.headers.get('host', '')} site={BASE_URL}")
+        return _login_fail("state")
     nxt = saved[1] if len(saved) > 1 and saved[1] in ("/admin",) else ""
     try:
         data = {"grant_type": "authorization_code", "client_id": KAKAO_KEY,
                 "redirect_uri": REDIRECT_URI, "code": code}
         if KAKAO_SECRET:
             data["client_secret"] = KAKAO_SECRET
-        tok = _http_json("https://kauth.kakao.com/oauth/token", data,
-                         {"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
-        me = _http_json("https://kapi.kakao.com/v2/user/me",
-                        headers={"Authorization": "Bearer " + tok["access_token"]})
-    except Exception as e:  # noqa
-        print("kakao error:", e)
-        return RedirectResponse("/?e=login", status_code=302)
+        try:
+            tok = _http_json("https://kauth.kakao.com/oauth/token", data,
+                             {"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
+        except urllib.error.HTTPError as e:
+            c, m = _kakao_http_error(e)
+            _kakao_note("token", c, m)
+            return _login_fail(c)
+        try:
+            me = _http_json("https://kapi.kakao.com/v2/user/me",
+                            headers={"Authorization": "Bearer " + tok["access_token"]})
+        except urllib.error.HTTPError as e:
+            c, m = _kakao_http_error(e)
+            _kakao_note("profile", c, m)
+            return _login_fail(c)
+    except Exception as e:  # noqa — 네트워크 등
+        _kakao_note("network", "", str(e))
+        return _login_fail("net")
     kid = str(me["id"])
     if ALLOWED_IDS and kid not in ALLOWED_IDS and kid not in ADMIN_IDS:   # 관리자는 허용 목록과 무관하게 로그인
         print("blocked kakao id:", kid)
         return RedirectResponse("/?e=denied", status_code=302)
     prof = (me.get("kakao_account") or {}).get("profile") or {}
+    q("DELETE FROM settings WHERE key='_kakao_last'")
     return _login_done(kid, prof.get("nickname") or "카카오 사용자", prof.get("thumbnail_image_url") or "", nxt)
 
 
@@ -2327,8 +2401,34 @@ def admin_settings(req: Request):
         return {"key": k, "type": v[0], "value": "" if secret else val, "default": "" if secret else v[1],
                 "set": bool(val) if secret else None, "hint": (val[:4] + "…" + val[-2:]) if secret and len(val) > 8 else None,
                 "label": v[2], "group": v[3], "help": v[4], "custom": k in stored}
+    last = q("SELECT value FROM settings WHERE key='_kakao_last'", one=True)
     return nocache(JSONResponse({"items": [row(k, v) for k, v in SETTINGS.items()],
-                                 "redirect_uri": REDIRECT_URI, "site": BASE_URL}))
+                                 "redirect_uri": REDIRECT_URI, "site": BASE_URL,
+                                 "kakao_last": json.loads(last["value"]) if last else None}))
+
+
+@app.post("/api/admin/kakao/check")
+def admin_kakao_check(req: Request):
+    """카카오에 가짜 인가 코드로 토큰을 요청해 키·시크릿을 점검.
+    KOE320(코드 없음)이 오면 REST API 키와 Client Secret 은 맞는 것. Redirect URI 등록(KOE006)은 카카오 로그인 화면에서만 확인됨"""
+    require_admin(req)
+    if not KAKAO_KEY:
+        return {"ok": False, "code": "nokey", "advice": "REST API 키를 먼저 넣고 저장하세요.", "redirect_uri": REDIRECT_URI}
+    data = {"grant_type": "authorization_code", "client_id": KAKAO_KEY, "redirect_uri": REDIRECT_URI, "code": "sendpic-config-check"}
+    if KAKAO_SECRET:
+        data["client_secret"] = KAKAO_SECRET
+    try:
+        _http_json("https://kauth.kakao.com/oauth/token", data, {"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
+        return {"ok": True, "code": "", "advice": "키가 정상이에요.", "redirect_uri": REDIRECT_URI}
+    except urllib.error.HTTPError as e:
+        c, m = _kakao_http_error(e)
+        if c == "KOE320":
+            return {"ok": True, "code": c, "advice": "REST API 키와 Client Secret 이 맞아요. 이제 Redirect URI 가 등록돼 있으면 로그인이 돼요.",
+                    "msg": m, "redirect_uri": REDIRECT_URI}
+        return {"ok": False, "code": c, "msg": m, "advice": KAKAO_ERR.get(c, "카카오가 알려 준 오류예요. 메시지를 확인하세요."), "redirect_uri": REDIRECT_URI}
+    except Exception as e:
+        return {"ok": False, "code": "net", "msg": str(e)[:200], "advice": "서버가 kauth.kakao.com 에 접속하지 못했어요. VM 의 인터넷 연결·DNS·방화벽을 확인하세요.",
+                "redirect_uri": REDIRECT_URI}
 
 
 @app.put("/api/admin/settings")
@@ -2359,6 +2459,10 @@ async def admin_settings_save(req: Request):
             for it in val:
                 if not re.match(r"^\d{1,5}:\d{1,9}$", it):
                     raise HTTPException(400, "픽 상품은 '픽:원' 형식이에요. 예: 10:1000")
+        if k == "site_url" and val:
+            val = val.rstrip("/")
+            if not re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$", val):
+                raise HTTPException(400, "사이트 주소는 https://도메인 형식이에요 (경로 없이). 예: https://s.withpic.app")
         if k == "pay_url" and val and not re.match(r"^https://", val):
             raise HTTPException(400, "결제 주소는 https:// 로 시작해야 해요.")
         if k == "big_ttl_hours" and not 1 <= val <= 24:
@@ -2499,6 +2603,34 @@ def admin_system(req: Request):
         "kakao_login": bool(KAKAO_KEY), "clamd": CLAMD or None, "dev_mode": DEV_INSECURE,
         "password_login": admin_pw_enabled(), "password_from": "admin" if _admin_pw_row() else ("env" if ADMIN_PASSWORD else None),
         "env_admins": len(ENV_ADMIN_IDS), "metrics_token": bool(METRICS_TOKEN)}))
+
+
+# ---------------------------------------------------------------- 업데이트 (GitHub)
+def _read_json(p: Path):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+@app.get("/api/admin/update")
+def admin_update_status(req: Request):
+    require_admin(req)
+    st = _read_json(DATA_DIR / "update.json")
+    return nocache(JSONResponse({
+        "installed": _read_json(Path(__file__).resolve().parent / "version.json"),
+        "status": st, "agent": st is not None, "pending": (DATA_DIR / "update.request").exists(),
+        "auto": bool(cfg("auto_update")), "app_version": APP_VERSION, "started": STARTED}))
+
+
+@app.post("/api/admin/update")
+def admin_update_now(req: Request):
+    """'지금 업데이트': 요청 파일만 만듦 → root 의 sendpic-update-now.path 가 보고 GitHub 에서 받아 설치 (보통 1분 안)"""
+    who = require_admin(req)
+    p = DATA_DIR / "update.request"
+    p.write_text(str(int(time.time())))
+    audit(who, "업데이트 요청", "", "관리자 화면 '지금 업데이트'")
+    return {"ok": True}
 
 
 @app.get("/api/admin/backups")
@@ -2667,8 +2799,7 @@ async def ws_signal(ws: WebSocket):
         await _broadcast_peers(room)
 
 
-_SELF_ORIGIN = urllib.parse.urlsplit(BASE_URL)
-_SELF_ORIGIN = f"{_SELF_ORIGIN.scheme}://{_SELF_ORIGIN.netloc}"
+_SELF_ORIGIN = f"{urllib.parse.urlsplit(BASE_URL).scheme}://{urllib.parse.urlsplit(BASE_URL).netloc}"
 
 
 def _cross_site(request: Request) -> bool:

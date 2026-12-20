@@ -70,12 +70,12 @@
 
           <div class="panel glass opts">
             <div class="opt">
-              <span class="opt-l">보관</span>
+              <span class="opt-l">보관<button class="info" type="button" id="bigNoteT" aria-expanded="false" aria-controls="bigNote" aria-label="보관 규칙 보기">i</button></span>
               <div class="seg" data-name="ttl">
                 <button data-v="3600">1시간</button><button data-v="86400" class="on">하루</button>
               </div>
             </div>
-            <p class="opt-note" id="bigNote"></p>
+            <p class="opt-note folded" id="bigNote"></p>
             <div class="opt">
               <span class="opt-l">받기 횟수</span>
               <div class="seg" data-name="dl">
@@ -132,7 +132,7 @@
         <input type="file" id="peerFileInput" multiple class="hide">
       </div>
       <div class="ad-slot hide" id="adHome" data-slot="home"></div>
-      <p class="foot-links"><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
+      <p class="foot-links"><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><button class="lnk install-lnk hide" type="button">앱으로 설치</button><span class="lang-pick"></span></p>
     </aside>
   </main>
 
@@ -157,6 +157,7 @@
             <p>카메라로 찍으면 바로 받아요.</p>
             <button class="chip" id="sCopy">링크 복사</button>
             <button class="chip" id="sShare">공유하기</button>
+            <button class="chip" id="sBig2"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>크게 보기</button>
             <button class="chip kakao hide" id="sKakao">카카오톡</button>
           </div>
         </div>
@@ -242,7 +243,7 @@
     </div>
     <div class="ad-slot hide" id="adRecv" data-slot="recv"></div>
     <a class="exit" href="/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 5 6.5 10l5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>처음으로</a>
-    <p class="foot-links"><button class="lnk" id="rReport">신고하기</button><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
+    <p class="foot-links"><button class="lnk" id="rReport">신고하기</button><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><button class="lnk install-lnk hide" type="button">앱으로 설치</button><span class="lang-pick"></span></p>
   </main>
 </div>
 
@@ -262,6 +263,19 @@
     <span class="lb-acts"><button class="chip" id="lbOrig">원본 보기</button><a class="chip solid" id="lbDl" href="#" download>이 파일 받기</a></span>
   </div>
 </div>
+<div class="big hide" id="bigView" role="dialog" aria-modal="true" aria-label="받을 번호 크게 보기">
+  <button class="lb-x" id="bigX" aria-label="닫기"></button>
+  <div class="big-in">
+    <div class="big-l">받을 번호</div>
+    <div class="big-d" id="bigD"></div>
+    <div class="fuse big-f"><i id="bigF"></i></div>
+    <div class="big-row">
+      <img class="big-qr" id="bigQr" alt="받기 QR 코드">
+      <div class="big-t"><b id="bigU"></b><span>주소창에 이 주소를 넣거나 QR을 찍으면 바로 받아요.</span></div>
+    </div>
+  </div>
+</div>
+<div class="offline hide" id="offline" role="status"><i></i>인터넷 연결이 끊겼어요. 다시 연결되면 이어서 해요.</div>
 <div class="dropzone hide" id="dropzone" aria-hidden="true"><div>여기에 놓으면 바로 보내요</div></div>
 <div class="toast hide" id="toast" role="status" aria-live="polite"></div>
 

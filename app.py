@@ -90,6 +90,14 @@ CREATE TABLE IF NOT EXISTS chunks(fid INTEGER NOT NULL, idx INTEGER NOT NULL, le
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT NOT NULL, fid INTEGER,
     kind TEXT NOT NULL, name TEXT, device TEXT, who TEXT, state TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS events_tid ON events(tid);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT, action TEXT, target TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS daily(day TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, key));
+CREATE TABLE IF NOT EXISTS ads(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, link TEXT NOT NULL, placement TEXT NOT NULL,
+    weight INTEGER NOT NULL DEFAULT 1, starts INTEGER, ends INTEGER, active INTEGER NOT NULL DEFAULT 1, img TEXT,
+    impressions INTEGER NOT NULL DEFAULT 0, clicks INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT NOT NULL, reason TEXT NOT NULL, detail TEXT,
+    who TEXT, at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', owner TEXT, summary TEXT);
 CREATE INDEX IF NOT EXISTS files_tid ON files(tid);
 CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
 """)
@@ -104,15 +112,108 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "pw_hash", "TEXT"),                    # 비밀번호 보호 (scrypt)
                          ("transfers", "pw_salt", "TEXT"),
                          ("transfers", "scan", "TEXT NOT NULL DEFAULT ''"),   # ''|pending|clean|infected|error
-                         ("transfers", "scan_detail", "TEXT")):
+                         ("transfers", "scan_detail", "TEXT"),
+                         ("users", "blocked", "INTEGER NOT NULL DEFAULT 0"),   # 차단: 로그인·보내기 불가
+                         ("users", "ad_free", "INTEGER NOT NULL DEFAULT 0")):  # 광고 없음 (유료 플랜 대비)
     if _col not in [r[1] for r in _db.execute(f"PRAGMA table_info({_tbl})").fetchall()]:
         _db.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_ddl}")
+
+
+ADMIN_PASSWORD = E("SENDPIC_ADMIN_PASSWORD", "")
+ENV_ADMIN_IDS = set(ADMIN_IDS)
+APP_VERSION = "2026.12.20"
+STARTED = int(time.time())
+
+# key: (형식, 기본값, 이름, 묶음, 설명)
+SETTINGS = {
+    "ttl_days": ("float", TTL_SEC / 86400, "최대 보관 기간(일)", "전송", "보낼 때 고를 수 있는 가장 긴 보관 기간"),
+    "pin_seconds": ("int", PIN_TTL, "번호 유효 시간(초)", "전송", "6자리 받을 번호가 바뀌는 간격"),
+    "max_gb": ("float", MAX_TRANSFER / 1024**3, "전송 1건 최대 용량(GB)", "전송", ""),
+    "max_files": ("int", MAX_FILES, "전송 1건 최대 파일 수", "전송", ""),
+    "quota_gb": ("float", USER_QUOTA / 1024**3, "사용자별 보관 한도(GB)", "전송", "한 사람이 동시에 보관할 수 있는 총 용량"),
+    "min_free_gb": ("float", MIN_FREE / 1024**3, "디스크 여유 하한(GB)", "전송", "남은 공간이 이보다 적으면 새 업로드를 막음"),
+    "allowed_ids": ("list", sorted(ALLOWED_IDS), "업로드 허용 카카오 회원번호", "사용자", "비우면 카카오 로그인한 누구나 보낼 수 있음"),
+    "admin_ids": ("list", [], "관리자 카카오 회원번호(추가)", "사용자", "환경변수 SENDPIC_ADMIN_KAKAO_IDS 에 더해 관리자로 인정"),
+    "ads_enabled": ("bool", True, "광고 표시", "광고", "끄면 모든 광고 자리가 비어요"),
+    "adsense_client": ("str", "", "애드센스 게시자 ID", "광고", "ca-pub- 로 시작. 직접 광고가 없을 때 애드센스를 보여 줌"),
+    "adsense_slot_home": ("str", "", "애드센스 광고 단위: 홈", "광고", ""),
+    "adsense_slot_recv": ("str", "", "애드센스 광고 단위: 받기 화면", "광고", ""),
+    "adsense_slot_send": ("str", "", "애드센스 광고 단위: 업로드 대기", "광고", ""),
+    "kakao_js_key": ("str", KAKAO_JS_KEY, "카카오 JavaScript 키", "연동", "카카오톡 공유 버튼용. 비우면 버튼 숨김"),
+    "scan_strict": ("bool", SCAN_STRICT, "검사 실패도 받기 차단", "보안", "바이러스 검사를 끝내지 못한 파일도 막음"),
+    "notice_text": ("str", "", "공지 문구", "공지", "비우면 공지 띠가 사라짐"),
+    "notice_level": ("choice:info,warn", "info", "공지 종류", "공지", "info=안내, warn=주의"),
+    "notice_link": ("str", "", "공지 링크", "공지", "누르면 열 주소 (선택)"),
+    "contact": ("str", "", "문의 연락처", "정책", "개인정보처리방침·신고 안내에 표시할 이메일"),
+}
+_settings: dict = {}
+
+
+def cfg(key):
+    return _settings.get(key, SETTINGS[key][1])
+
+
+def _coerce(key, v):
+    kind = SETTINGS[key][0]
+    if kind == "int":
+        return int(float(v))
+    if kind == "float":
+        return float(v)
+    if kind == "bool":
+        return v in (True, "1", "true", "on", 1)
+    if kind == "list":
+        items = v if isinstance(v, list) else str(v).replace("\n", ",").split(",")
+        return [str(x).strip() for x in items if str(x).strip()]
+    if kind.startswith("choice:"):
+        v = str(v)
+        if v not in kind.split(":", 1)[1].split(","):
+            raise ValueError(key)
+        return v
+    return str(v).strip()
+
+
+def apply_settings():
+    """DB 설정을 읽어 실행 중 값에 반영 (재시작 없이 적용)"""
+    global TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT
+    _settings.clear()
+    for r in _db.execute("SELECT key, value FROM settings").fetchall():
+        if r[0] in SETTINGS:
+            try:
+                _settings[r[0]] = _coerce(r[0], json.loads(r[1]))
+            except Exception:
+                pass
+    TTL_SEC = int(cfg("ttl_days") * 86400)
+    PIN_TTL = max(10, int(cfg("pin_seconds")))
+    MAX_TRANSFER = int(cfg("max_gb") * 1024**3)
+    MAX_FILES = int(cfg("max_files"))
+    USER_QUOTA = int(cfg("quota_gb") * 1024**3)
+    MIN_FREE = int(cfg("min_free_gb") * 1024**3)
+    ALLOWED_IDS = set(cfg("allowed_ids"))
+    ADMIN_IDS = ENV_ADMIN_IDS | set(cfg("admin_ids"))
+    KAKAO_JS_KEY = cfg("kakao_js_key")
+    SCAN_STRICT = bool(cfg("scan_strict"))
+
+
+def bump(key, n=1):
+    """일별 통계 (전송 삭제 후에도 추이가 남도록 따로 누적)"""
+    day = time.strftime("%Y-%m-%d")
+    with _lock:
+        _db.execute("INSERT INTO daily(day,key,n) VALUES(?,?,?) ON CONFLICT(day,key) DO UPDATE SET n=n+excluded.n", (day, key, n))
+
+
+def audit(actor, action, target="", detail=""):
+    with _lock:
+        _db.execute("INSERT INTO audit(at,actor,action,target,detail) VALUES(?,?,?,?,?)",
+                    (int(time.time()), actor, action, str(target)[:200], str(detail)[:500]))
 
 
 def q(sql, args=(), one=False):
     with _lock:
         rows = _db.execute(sql, args).fetchall()
     return (rows[0] if rows else None) if one else rows
+
+
+apply_settings()
 
 
 def insert(sql, args):
@@ -167,6 +268,8 @@ def require_user(req: Request):
     u = user_from_cookies(req.cookies)
     if not u:
         raise HTTPException(401, "카카오 로그인이 필요합니다.")
+    if u["blocked"]:
+        raise HTTPException(403, "이용이 제한된 계정이에요. 문의처로 연락해 주세요.")
     return u
 
 
@@ -341,7 +444,8 @@ def _esc(v):
 
 def page(tid=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    cfg = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "kakaoJs": KAKAO_JS_KEY})
+    conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "kakaoJs": KAKAO_JS_KEY,
+                       "reasons": REPORT_REASONS})
     # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
     title, desc, url = "SendPic", "파일을 올리면 6자리 번호로 바로 받는 파일 전송", BASE_URL + "/"
     t = q("SELECT * FROM transfers WHERE id=? AND expires>?", (tid, int(time.time())), one=True) if tid and TID_RE.match(tid) else None
@@ -357,7 +461,7 @@ def page(tid=None):
           f'<meta property="og:url" content="{_esc(url)}"><meta property="og:image" content="{BASE_URL}/static/og.jpg">'
           f'<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
           f'<meta name="twitter:card" content="summary_large_image">')
-    html = html.replace("__CONFIG__", cfg).replace("__V__", _ver()).replace("<!--OG-->", og)
+    html = html.replace("__CONFIG__", conf).replace("__V__", _ver()).replace("<!--OG-->", og)
     return nocache(HTMLResponse(html))
 
 
@@ -398,16 +502,17 @@ def health():
 
 # ---------------------------------------------------------------- 카카오 로그인
 @app.get("/auth/kakao/login")
-def kakao_login():
+def kakao_login(next: str = ""):
+    nxt = next if next in ("/admin",) else ""   # 돌아갈 곳은 정해진 주소만 (열린 리디렉션 방지)
     if DEV_INSECURE and not KAKAO_KEY:
-        return _login_done("dev-user", "테스트 사용자", "")
+        return _login_done("dev-user", "테스트 사용자", "", nxt)
     if not KAKAO_KEY:
         raise HTTPException(500, "KAKAO_REST_API_KEY 미설정")
     state = secrets.token_urlsafe(16)
     url = "https://kauth.kakao.com/oauth/authorize?" + urllib.parse.urlencode(
         {"client_id": KAKAO_KEY, "redirect_uri": REDIRECT_URI, "response_type": "code", "state": state})
     resp = RedirectResponse(url, status_code=302)
-    set_cookie(resp, "sp_state", make_cookie(state, 600), 600)
+    set_cookie(resp, "sp_state", make_cookie(state + "|" + nxt, 600), 600)
     return resp
 
 
@@ -418,12 +523,17 @@ def _http_json(url, data=None, headers=None):
         return json.loads(resp.read().decode())
 
 
-def _login_done(kid, nickname, image):
+def _login_done(kid, nickname, image, nxt=""):
     now = int(time.time())
+    old = q("SELECT blocked FROM users WHERE kakao_id=?", (kid,), one=True)
+    if old and old["blocked"]:
+        return RedirectResponse("/?e=blocked", status_code=302)
+    if not old:
+        bump("users_new")
     q("""INSERT INTO users(kakao_id,nickname,image,created,last_login) VALUES(?,?,?,?,?)
          ON CONFLICT(kakao_id) DO UPDATE SET nickname=excluded.nickname, image=excluded.image,
          last_login=excluded.last_login""", (kid, nickname, image, now, now))
-    resp = RedirectResponse("/", status_code=302)
+    resp = RedirectResponse(nxt or "/", status_code=302)
     set_cookie(resp, "sp_sess", make_cookie(kid, SESSION_SEC), SESSION_SEC)
     resp.delete_cookie("sp_state", path="/")
     return resp
@@ -431,8 +541,10 @@ def _login_done(kid, nickname, image):
 
 @app.get("/auth/kakao/callback")
 def kakao_callback(req: Request, code: str = "", state: str = "", error: str = ""):
-    if error or not code or not state or read_cookie(req.cookies.get("sp_state", "")) != state:
+    saved = (read_cookie(req.cookies.get("sp_state", "")) or "").split("|")
+    if error or not code or not state or saved[0] != state:
         return RedirectResponse("/?e=login", status_code=302)
+    nxt = saved[1] if len(saved) > 1 and saved[1] in ("/admin",) else ""
     try:
         data = {"grant_type": "authorization_code", "client_id": KAKAO_KEY,
                 "redirect_uri": REDIRECT_URI, "code": code}
@@ -446,11 +558,11 @@ def kakao_callback(req: Request, code: str = "", state: str = "", error: str = "
         print("kakao error:", e)
         return RedirectResponse("/?e=login", status_code=302)
     kid = str(me["id"])
-    if ALLOWED_IDS and kid not in ALLOWED_IDS:
+    if ALLOWED_IDS and kid not in ALLOWED_IDS and kid not in ADMIN_IDS:   # 관리자는 허용 목록과 무관하게 로그인
         print("blocked kakao id:", kid)
         return RedirectResponse("/?e=denied", status_code=302)
     prof = (me.get("kakao_account") or {}).get("profile") or {}
-    return _login_done(kid, prof.get("nickname") or "카카오 사용자", prof.get("thumbnail_image_url") or "")
+    return _login_done(kid, prof.get("nickname") or "카카오 사용자", prof.get("thumbnail_image_url") or "", nxt)
 
 
 @app.post("/auth/logout")
@@ -463,7 +575,8 @@ def logout():
 @app.get("/api/me")
 def me(req: Request):
     u = user_from_cookies(req.cookies)
-    return nocache(JSONResponse({"user": dict(nickname=u["nickname"], image=u["image"], admin=is_admin(u)) if u else None}))
+    return nocache(JSONResponse({"user": dict(nickname=u["nickname"], image=u["image"], admin=is_admin(u),
+                                              ad_free=bool(u["ad_free"])) if u else None}))
 
 
 def is_admin(u):
@@ -488,6 +601,7 @@ async def create_transfer(req: Request):
     tid = secrets.token_urlsafe(16)
     q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt) VALUES(?,?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt))
+    bump("transfers"); bump("bytes", total)
     out = insert_files(tid, files)
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "locked": bool(pw_hash),
            "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out}
@@ -579,6 +693,7 @@ def create_text(u, body):
     q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,kind,text,pw_hash,pw_salt,scan) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "ready", len(text.encode()), max_dl, "text", text, pw_hash, pw_salt,
        "clean" if CLAMD else ""))
+    bump("transfers"); bump("texts")
     q("INSERT INTO files(tid,name,size,received,contig,chunk_size) VALUES(?,?,?,?,?,?)",
       (tid, "텍스트", len(text.encode()), len(text.encode()), len(text.encode()), CHUNK_SIZE))
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "max_downloads": max_dl,
@@ -841,6 +956,8 @@ async def notify(tid, payload):
 async def log_event(tid, fid, kind, name, req_meta, state):
     device, who = req_meta
     now = int(time.time())
+    if state == "done":
+        bump("downloads")
     q("INSERT INTO events(tid,fid,kind,name,device,who,state,at) VALUES(?,?,?,?,?,?,?,?)",
       (tid, fid, kind, name, device, who, state, now))
     await notify(tid, {"type": "dl", "tid": tid, "kind": kind, "name": name, "device": device, "state": state, "at": now})
@@ -1136,12 +1253,173 @@ async def metrics(req: Request):
     return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
-# ---------------------------------------------------------------- 관리자 (SENDPIC_ADMIN_KAKAO_IDS)
+# ---------------------------------------------------------------- 광고 (직접 광고 우선, 없으면 애드센스)
+ADS_DIR = DATA_DIR / "ads"
+ADS_DIR.mkdir(parents=True, exist_ok=True)
+SLOTS = ("home", "recv", "send")
+_ad_ips: dict = {}
+
+
+def _ad_candidates(slot):
+    now = int(time.time())
+    return q("""SELECT * FROM ads WHERE active=1 AND img IS NOT NULL AND (placement=? OR placement='all')
+                AND (starts IS NULL OR starts<=?) AND (ends IS NULL OR ends>=?)""", (slot, now, now))
+
+
+@app.get("/api/ads")
+def serve_ad(req: Request, slot: str, tid: str = ""):
+    """광고 자리마다 1개: 기간·노출 비중(weight)으로 고름. 광고 없는 사용자·전송에는 표시 안 함"""
+    none = nocache(JSONResponse({"type": "none"}))
+    if slot not in SLOTS or not cfg("ads_enabled"):
+        return none
+    u = user_from_cookies(req.cookies)
+    if u and u["ad_free"]:
+        return none
+    if tid and TID_RE.match(tid):
+        own = q("SELECT u.ad_free FROM transfers t JOIN users u ON u.kakao_id=t.owner WHERE t.id=?", (tid,), one=True)
+        if own and own["ad_free"]:
+            return none
+    ads = _ad_candidates(slot)
+    if ads:
+        total = sum(max(1, a["weight"]) for a in ads)
+        pick, acc = secrets.randbelow(total), 0
+        for a in ads:
+            acc += max(1, a["weight"])
+            if pick < acc:
+                q("UPDATE ads SET impressions=impressions+1 WHERE id=?", (a["id"],))
+                bump("ad_imp"); bump(f"ad_imp:{a['id']}")
+                return nocache(JSONResponse({"type": "direct", "id": a["id"], "title": a["title"],
+                                             "img": f"/ad-img/{a['id']}?v={a['img']}", "href": f"/ad/{a['id']}/click"}))
+    client, unit = cfg("adsense_client"), cfg(f"adsense_slot_{slot}")
+    if client and unit:
+        return nocache(JSONResponse({"type": "adsense", "client": client, "slot": unit}))
+    return none
+
+
+@app.get("/ad/{aid}/click")
+def ad_click(aid: int, req: Request):
+    """누르면 집계 후 바로 광고주 주소로 이동 (같은 IP 연타는 1분에 1번만 집계)"""
+    a = q("SELECT * FROM ads WHERE id=?", (aid,), one=True)
+    if not a or not re.match(r"^https?://", a["link"] or ""):
+        raise HTTPException(404)
+    key, now = (aid, who_of(req)), time.time()
+    if now - _ad_ips.get(key, 0) > 60:
+        _ad_ips[key] = now
+        q("UPDATE ads SET clicks=clicks+1 WHERE id=?", (aid,))
+        bump("ad_clk"); bump(f"ad_clk:{aid}")
+    if len(_ad_ips) > 50000:
+        _ad_ips.clear()
+    return RedirectResponse(a["link"], status_code=302)
+
+
+@app.get("/ad-img/{aid}")
+def ad_img(aid: int):
+    a = q("SELECT img FROM ads WHERE id=?", (aid,), one=True)
+    if not a or not a["img"]:
+        raise HTTPException(404)
+    pth = ADS_DIR / a["img"]
+    if not pth.exists():
+        raise HTTPException(404)
+    return FileResponse(pth, headers={"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/ads.txt")
+def ads_txt():
+    client = cfg("adsense_client")
+    if not client.startswith("ca-pub-"):
+        raise HTTPException(404)
+    return Response(f"google.com, {client[3:]}, DIRECT, f08c47fec0942fa0\n", media_type="text/plain")
+
+
+@app.get("/privacy")
+def privacy():
+    html = (STATIC_DIR / "privacy.html").read_text(encoding="utf-8")
+    html = (html.replace("__CONTACT__", _esc(cfg("contact") or "관리자에게 문의"))
+                .replace("__TTL_DAYS__", str(round(TTL_SEC / 86400))).replace("__V__", _ver()))
+    return nocache(HTMLResponse(html))
+
+
+# ---------------------------------------------------------------- 공지 · 신고
+@app.get("/api/notice")
+def notice():
+    t = cfg("notice_text")
+    return nocache(JSONResponse({"text": t, "level": cfg("notice_level"), "link": cfg("notice_link")} if t else {"text": ""}))
+
+
+REPORT_REASONS = {"illegal": "불법 촬영물·불법 정보", "copyright": "저작권 침해", "malware": "악성 파일·사기",
+                  "privacy": "개인정보 노출", "adult": "음란물", "other": "기타"}
+_report_ips: dict = {}
+
+
+@app.post("/api/r/{tid}/report")
+async def report(tid: str, req: Request):
+    t = live_transfer(tid)
+    body = await req.json()
+    reason = body.get("reason")
+    if reason not in REPORT_REASONS:
+        raise HTTPException(400, "신고 사유를 고르세요.")
+    who, now = who_of(req), time.time()
+    hits = [x for x in _report_ips.get(who, []) if now - x < 3600]
+    if len(hits) >= 5:
+        raise HTTPException(429, "신고가 너무 많아요. 잠시 뒤에 다시 해 주세요.")
+    _report_ips[who] = hits + [now]
+    if q("SELECT id FROM reports WHERE tid=? AND who=? AND status='open'", (tid, who), one=True):
+        return {"ok": True, "dup": True}
+    names = [f["name"] for f in q("SELECT name FROM files WHERE tid=? ORDER BY id LIMIT 5", (tid,))]
+    summary = (t["text"] or "")[:120] if t["kind"] == "text" else ", ".join(names)
+    q("INSERT INTO reports(tid,reason,detail,who,at,owner,summary) VALUES(?,?,?,?,?,?,?)",
+      (tid, reason, str(body.get("detail") or "")[:500], who, int(now), t["owner"], summary))
+    bump("reports")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 관리자 인증 (카카오 관리자 계정 또는 관리자 비밀번호)
+def admin_actor(req: Request):
+    u = user_from_cookies(req.cookies)
+    if u and is_admin(u) and not u["blocked"]:
+        return f"kakao:{u['nickname']}"
+    if ADMIN_PASSWORD and read_cookie(req.cookies.get("sp_admin", "")) == "admin":
+        return "password"
+    return None
+
+
 def require_admin(req: Request):
-    u = require_user(req)
-    if not is_admin(u):
+    who = admin_actor(req)
+    if not who:
+        if not user_from_cookies(req.cookies) and not req.cookies.get("sp_admin"):
+            raise HTTPException(401, "관리자 로그인이 필요해요.")
         raise HTTPException(403, "관리자만 볼 수 있어요.")
-    return u
+    return who
+
+
+@app.post("/api/admin/login")
+async def admin_login(req: Request):
+    if not ADMIN_PASSWORD:
+        raise HTTPException(400, "관리자 비밀번호가 설정되지 않았어요. SENDPIC_ADMIN_PASSWORD 를 넣거나 카카오 관리자 계정으로 로그인하세요.")
+    ip = ip_of(req.headers, req.client)
+    check_blocked(ip)
+    pw = str((await req.json()).get("password") or "")
+    if not hmac.compare_digest(pw.encode(), ADMIN_PASSWORD.encode()):
+        record_fail(ip)
+        raise HTTPException(403, "비밀번호가 맞지 않아요.")
+    resp = JSONResponse({"ok": True})
+    set_cookie(resp, "sp_admin", make_cookie("admin", 12 * 3600), 12 * 3600)
+    audit("password", "관리자 로그인", ip_of(req.headers, req.client))
+    return resp
+
+
+@app.post("/api/admin/logout")
+def admin_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("sp_admin", path="/")
+    return resp
+
+
+@app.get("/api/admin/whoami")
+def admin_whoami(req: Request):
+    who = admin_actor(req)
+    return nocache(JSONResponse({"admin": bool(who), "who": who, "password_login": bool(ADMIN_PASSWORD),
+                                 "kakao": bool(KAKAO_KEY) or DEV_INSECURE}))
 
 
 @app.get("/admin")
@@ -1162,31 +1440,69 @@ async def admin_stats(req: Request):
     row = q("""SELECT COUNT(*) n, COALESCE(SUM(total),0) bytes,
                       SUM(CASE WHEN status='uploading' THEN 1 ELSE 0 END) up FROM transfers WHERE expires>?""", (now,), one=True)
     day = q("SELECT COUNT(*) c FROM events WHERE state='done' AND at>?", (now - 86400,), one=True)["c"]
+    ads = q("SELECT COALESCE(SUM(impressions),0) i, COALESCE(SUM(clicks),0) c, SUM(active) a FROM ads", one=True)
     return nocache(JSONResponse({
         "disk": {"total": du.total, "used": du.used, "free": du.free},
         "stored": await asyncio.to_thread(_dir_size, FILES_DIR),
         "transfers": row["n"], "transfer_bytes": row["bytes"], "uploading": row["up"] or 0,
         "users": q("SELECT COUNT(*) c FROM users", one=True)["c"], "received_24h": day,
-        "online": sum(len(r) for r in _rooms.values()), "quota": USER_QUOTA}))
+        "online": sum(len(r) for r in _rooms.values()), "quota": USER_QUOTA,
+        "reports_open": q("SELECT COUNT(*) c FROM reports WHERE status='open'", one=True)["c"],
+        "ads": {"impressions": ads["i"], "clicks": ads["c"], "active": ads["a"] or 0}}))
+
+
+@app.get("/api/admin/daily")
+def admin_daily(req: Request, days: int = 14):
+    require_admin(req)
+    days = max(1, min(days, 90))
+    keys = ("transfers", "bytes", "downloads", "users_new", "ad_imp", "ad_clk", "reports")
+    out = []
+    for i in range(days - 1, -1, -1):
+        d = time.strftime("%Y-%m-%d", time.localtime(time.time() - i * 86400))
+        row = {k: 0 for k in keys}
+        for r in q("SELECT key, n FROM daily WHERE day=?", (d,)):
+            if r["key"] in row:
+                row[r["key"]] = r["n"]
+        row["day"] = d
+        out.append(row)
+    return nocache(JSONResponse({"days": out}))
 
 
 @app.get("/api/admin/transfers")
 def admin_transfers(req: Request):
     require_admin(req)
     rows = q("""SELECT t.*, u.nickname, (SELECT COUNT(*) FROM files f WHERE f.tid=t.id) n,
-                       (SELECT COUNT(*) FROM events e WHERE e.tid=t.id AND e.state='done') got
+                       (SELECT COUNT(*) FROM events e WHERE e.tid=t.id AND e.state='done') got,
+                       (SELECT COUNT(*) FROM reports r WHERE r.tid=t.id AND r.status='open') rep
                 FROM transfers t LEFT JOIN users u ON u.kakao_id=t.owner WHERE t.expires>? ORDER BY t.created DESC LIMIT 500""",
              (int(time.time()),))
-    return nocache(JSONResponse({"items": [{"id": r["id"], "owner": r["nickname"] or r["owner"], "kind": r["kind"],
-                                            "status": r["status"], "files": r["n"], "total": r["total"], "created": r["created"],
-                                            "expires": r["expires"], "max_dl": r["max_dl"], "received": r["got"],
+    return nocache(JSONResponse({"items": [{"id": r["id"], "owner": r["nickname"] or r["owner"], "owner_id": r["owner"],
+                                            "kind": r["kind"], "status": r["status"], "files": r["n"], "total": r["total"],
+                                            "created": r["created"], "expires": r["expires"], "max_dl": r["max_dl"],
+                                            "received": r["got"], "reports": r["rep"],
                                             "locked": bool(r["pw_hash"]), "scan": r["scan"]} for r in rows]}))
+
+
+@app.get("/api/admin/transfers/{tid}")
+def admin_transfer_detail(tid: str, req: Request):
+    require_admin(req)
+    t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True)
+    if not t:
+        raise HTTPException(404)
+    files = [dict(name=f["path"] or f["name"], size=f["size"], downloads=f["downloads"])
+             for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
+    ev = [dict(r) for r in q("SELECT kind,name,device,state,at FROM events WHERE tid=? ORDER BY id DESC LIMIT 50", (tid,))]
+    return nocache(JSONResponse({"id": tid, "kind": t["kind"], "text": (t["text"] or "")[:2000], "files": files, "events": ev,
+                                 "scan_detail": t["scan_detail"]}))
 
 
 @app.delete("/api/admin/transfers/{tid}")
 def admin_delete(tid: str, req: Request):
-    require_admin(req)
+    who = require_admin(req)
+    t = q("SELECT owner, total FROM transfers WHERE id=?", (tid,), one=True)
     delete_transfer(tid)
+    q("UPDATE reports SET status='done' WHERE tid=? AND status='open'", (tid,))
+    audit(who, "전송 삭제", tid, f"owner={t['owner'] if t else '-'} size={t['total'] if t else '-'}")
     return {"ok": True}
 
 
@@ -1195,12 +1511,243 @@ def admin_users(req: Request):
     require_admin(req)
     now = int(time.time())
     rows = q("""SELECT u.*, (SELECT COUNT(*) FROM transfers t WHERE t.owner=u.kakao_id AND t.expires>?) n,
-                       (SELECT COALESCE(SUM(total),0) FROM transfers t WHERE t.owner=u.kakao_id AND t.expires>?) bytes
-                FROM users u ORDER BY u.last_login DESC LIMIT 500""", (now, now))
-    return nocache(JSONResponse({"items": [{"kakao_id": r["kakao_id"], "nickname": r["nickname"], "last_login": r["last_login"],
-                                            "transfers": r["n"], "bytes": r["bytes"],
+                       (SELECT COALESCE(SUM(total),0) FROM transfers t WHERE t.owner=u.kakao_id AND t.expires>?) bytes,
+                       (SELECT COUNT(*) FROM reports r WHERE r.owner=u.kakao_id) rep
+                FROM users u ORDER BY u.last_login DESC LIMIT 1000""", (now, now))
+    return nocache(JSONResponse({"items": [{"kakao_id": r["kakao_id"], "nickname": r["nickname"], "image": r["image"],
+                                            "created": r["created"], "last_login": r["last_login"],
+                                            "transfers": r["n"], "bytes": r["bytes"], "reports": r["rep"],
+                                            "blocked": bool(r["blocked"]), "ad_free": bool(r["ad_free"]),
+                                            "admin": r["kakao_id"] in ADMIN_IDS,
                                             "allowed": (not ALLOWED_IDS) or r["kakao_id"] in ALLOWED_IDS} for r in rows],
                                  "allowlist": bool(ALLOWED_IDS)}))
+
+
+@app.patch("/api/admin/users/{kid}")
+async def admin_user_update(kid: str, req: Request):
+    who = require_admin(req)
+    if not q("SELECT kakao_id FROM users WHERE kakao_id=?", (kid,), one=True):
+        raise HTTPException(404)
+    body = await req.json()
+    me = user_from_cookies(req.cookies)
+    if body.get("blocked") and who.startswith("kakao:") and me and me["kakao_id"] == kid:
+        raise HTTPException(400, "자기 자신은 차단할 수 없어요.")
+    for col in ("blocked", "ad_free"):
+        if col in body:
+            q(f"UPDATE users SET {col}=? WHERE kakao_id=?", (1 if body[col] else 0, kid))
+            audit(who, {"blocked": "사용자 차단" if body[col] else "차단 해제",
+                        "ad_free": "광고 없음 켬" if body[col] else "광고 없음 끔"}[col], kid)
+    if body.get("purge"):   # 차단과 함께 그 사람의 전송 모두 삭제
+        for t in q("SELECT id FROM transfers WHERE owner=?", (kid,)):
+            delete_transfer(t["id"])
+        audit(who, "사용자 전송 모두 삭제", kid)
+    return {"ok": True}
+
+
+@app.get("/api/admin/reports")
+def admin_reports(req: Request, status: str = "open"):
+    require_admin(req)
+    rows = q("""SELECT r.*, u.nickname, (SELECT 1 FROM transfers t WHERE t.id=r.tid) alive FROM reports r
+                LEFT JOIN users u ON u.kakao_id=r.owner WHERE (?='all' OR r.status=?) ORDER BY r.at DESC LIMIT 500""",
+             (status, status))
+    return nocache(JSONResponse({"items": [{"id": r["id"], "tid": r["tid"], "reason": REPORT_REASONS.get(r["reason"], r["reason"]),
+                                            "detail": r["detail"], "at": r["at"], "status": r["status"], "owner": r["nickname"] or r["owner"],
+                                            "owner_id": r["owner"], "summary": r["summary"], "alive": bool(r["alive"])} for r in rows]}))
+
+
+@app.post("/api/admin/reports/{rid}")
+async def admin_report_action(rid: int, req: Request):
+    who = require_admin(req)
+    r = q("SELECT * FROM reports WHERE id=?", (rid,), one=True)
+    if not r:
+        raise HTTPException(404)
+    act = (await req.json()).get("action")
+    if act == "delete":
+        delete_transfer(r["tid"])
+        q("UPDATE reports SET status='done' WHERE tid=?", (r["tid"],))
+    elif act == "block":
+        delete_transfer(r["tid"])
+        q("UPDATE users SET blocked=1 WHERE kakao_id=?", (r["owner"],))
+        q("UPDATE reports SET status='done' WHERE tid=?", (r["tid"],))
+    elif act == "dismiss":
+        q("UPDATE reports SET status='dismissed' WHERE id=?", (rid,))
+    else:
+        raise HTTPException(400)
+    audit(who, {"delete": "신고 처리: 전송 삭제", "block": "신고 처리: 삭제+보낸 사람 차단", "dismiss": "신고 기각"}[act],
+          r["tid"], REPORT_REASONS.get(r["reason"], ""))
+    return {"ok": True}
+
+
+@app.get("/api/admin/settings")
+def admin_settings(req: Request):
+    require_admin(req)
+    stored = {r["key"] for r in q("SELECT key FROM settings")}
+    return nocache(JSONResponse({"items": [{"key": k, "type": v[0], "value": cfg(k), "default": v[1], "label": v[2],
+                                            "group": v[3], "help": v[4], "custom": k in stored} for k, v in SETTINGS.items()]}))
+
+
+@app.put("/api/admin/settings")
+async def admin_settings_save(req: Request):
+    who = require_admin(req)
+    body = await req.json()
+    changed = []
+    for k, v in (body.get("values") or {}).items():
+        if k not in SETTINGS:
+            continue
+        try:
+            val = _coerce(k, v)
+        except Exception:
+            raise HTTPException(400, f"'{SETTINGS[k][2]}' 값이 올바르지 않아요.")
+        if k == "adsense_client" and val and not re.match(r"^ca-pub-\d{6,20}$", val):
+            raise HTTPException(400, "애드센스 게시자 ID는 ca-pub-숫자 형식이에요.")
+        if k in ("ttl_days", "quota_gb", "max_gb") and val <= 0:
+            raise HTTPException(400, f"'{SETTINGS[k][2]}'는 0보다 커야 해요.")
+        if val != cfg(k):
+            changed.append(f"{k}={val}")
+        with _lock:
+            _db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (k, json.dumps(val)))
+    for k in body.get("reset") or []:
+        if k in SETTINGS:
+            with _lock:
+                _db.execute("DELETE FROM settings WHERE key=?", (k,))
+            changed.append(f"{k}=기본값")
+    apply_settings()
+    if changed:
+        audit(who, "설정 변경", "", ", ".join(changed))
+    return {"ok": True, "changed": len(changed)}
+
+
+@app.get("/api/admin/ads")
+def admin_ads(req: Request):
+    require_admin(req)
+    since = time.strftime("%Y-%m-%d", time.localtime(time.time() - 6 * 86400))
+    week = {}
+    for r in q("SELECT key, SUM(n) n FROM daily WHERE day>=? AND (key LIKE 'ad_imp:%' OR key LIKE 'ad_clk:%') GROUP BY key", (since,)):
+        kind, aid = r["key"].split(":")
+        week.setdefault(int(aid), {"imp": 0, "clk": 0})["imp" if kind == "ad_imp" else "clk"] = r["n"]
+    rows = q("SELECT * FROM ads ORDER BY active DESC, id DESC")
+    now = int(time.time())
+    return nocache(JSONResponse({"items": [dict(dict(r), week=week.get(r["id"], {"imp": 0, "clk": 0}),
+                                                live=bool(r["active"] and r["img"] and (not r["starts"] or r["starts"] <= now)
+                                                          and (not r["ends"] or r["ends"] >= now))) for r in rows],
+                                 "adsense": {"client": cfg("adsense_client"), "slots": {s_: cfg(f"adsense_slot_{s_}") for s_ in SLOTS}},
+                                 "enabled": cfg("ads_enabled")}))
+
+
+def _ad_fields(body):
+    title = str(body.get("title") or "").strip()[:80]
+    link = str(body.get("link") or "").strip()
+    place = body.get("placement") or "all"
+    if not title:
+        raise HTTPException(400, "광고 이름을 넣으세요.")
+    if not re.match(r"^https?://[^\s]+$", link):
+        raise HTTPException(400, "이동할 주소는 http:// 또는 https:// 로 시작해야 해요.")
+    if place not in SLOTS + ("all",):
+        raise HTTPException(400, "광고 자리를 고르세요.")
+    starts = int(body["starts"]) if body.get("starts") else None
+    ends = int(body["ends"]) if body.get("ends") else None
+    return title, link, place, max(1, min(int(body.get("weight") or 1), 100)), starts, ends, 1 if body.get("active", True) else 0
+
+
+@app.post("/api/admin/ads")
+async def admin_ad_create(req: Request):
+    who = require_admin(req)
+    f = _ad_fields(await req.json())
+    aid = insert("INSERT INTO ads(title,link,placement,weight,starts,ends,active,created) VALUES(?,?,?,?,?,?,?,?)",
+                 f + (int(time.time()),))
+    audit(who, "광고 등록", aid, f[0])
+    return {"id": aid}
+
+
+@app.put("/api/admin/ads/{aid}")
+async def admin_ad_update(aid: int, req: Request):
+    who = require_admin(req)
+    if not q("SELECT id FROM ads WHERE id=?", (aid,), one=True):
+        raise HTTPException(404)
+    f = _ad_fields(await req.json())
+    q("UPDATE ads SET title=?,link=?,placement=?,weight=?,starts=?,ends=?,active=? WHERE id=?", f + (aid,))
+    audit(who, "광고 수정", aid, f[0])
+    return {"ok": True}
+
+
+@app.put("/api/admin/ads/{aid}/image")
+async def admin_ad_image(aid: int, req: Request):
+    """광고 이미지 (본문에 이미지 그대로, 2MB 이하). 형식은 서버에서 다시 확인"""
+    who = require_admin(req)
+    if not q("SELECT id FROM ads WHERE id=?", (aid,), one=True):
+        raise HTTPException(404)
+    data = b""
+    async for part in req.stream():
+        data += part
+        if len(data) > 2 * 1024 * 1024:
+            raise HTTPException(413, "광고 이미지는 2MB 이하로 올려 주세요.")
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            fmt = (im.format or "").lower()
+            w, h = im.size
+    except Exception:
+        raise HTTPException(400, "이미지 파일이 아니에요.")
+    ext = {"jpeg": "jpg", "png": "png", "webp": "webp", "gif": "gif"}.get(fmt)
+    if not ext:
+        raise HTTPException(400, "JPG·PNG·WebP·GIF만 올릴 수 있어요.")
+    for old in ADS_DIR.glob(f"{aid}.*"):
+        old.unlink()
+    name = f"{aid}.{int(time.time())}.{ext}"
+    (ADS_DIR / name).write_bytes(data)
+    q("UPDATE ads SET img=? WHERE id=?", (name, aid))
+    audit(who, "광고 이미지 변경", aid, f"{w}x{h}")
+    return {"ok": True, "img": f"/ad-img/{aid}?v={name}", "width": w, "height": h}
+
+
+@app.delete("/api/admin/ads/{aid}")
+def admin_ad_delete(aid: int, req: Request):
+    who = require_admin(req)
+    a = q("SELECT * FROM ads WHERE id=?", (aid,), one=True)
+    if not a:
+        raise HTTPException(404)
+    for old in ADS_DIR.glob(f"{aid}.*"):
+        old.unlink()
+    q("DELETE FROM ads WHERE id=?", (aid,))
+    audit(who, "광고 삭제", aid, a["title"])
+    return {"ok": True}
+
+
+@app.get("/api/admin/audit")
+def admin_audit(req: Request):
+    require_admin(req)
+    return nocache(JSONResponse({"items": [dict(r) for r in q("SELECT * FROM audit ORDER BY id DESC LIMIT 300")]}))
+
+
+@app.get("/api/admin/system")
+def admin_system(req: Request):
+    require_admin(req)
+    import platform
+    import sys
+    dbp = DATA_DIR / "sendpic.db"
+    return nocache(JSONResponse({
+        "version": APP_VERSION, "started": STARTED, "python": sys.version.split()[0], "os": platform.platform(),
+        "db_bytes": dbp.stat().st_size if dbp.exists() else 0, "base_url": BASE_URL,
+        "kakao_login": bool(KAKAO_KEY), "clamd": CLAMD or None, "dev_mode": DEV_INSECURE,
+        "password_login": bool(ADMIN_PASSWORD), "env_admins": len(ENV_ADMIN_IDS), "metrics_token": bool(METRICS_TOKEN)}))
+
+
+@app.get("/api/admin/backup")
+async def admin_backup(req: Request):
+    """DB 백업 파일 받기 (실행 중에도 안전한 sqlite 온라인 백업)"""
+    who = require_admin(req)
+    dst = DATA_DIR / f"backup-{time.strftime('%Y%m%d-%H%M%S')}.db"
+
+    def run():
+        with _lock:
+            b = sqlite3.connect(dst)
+            _db.backup(b)
+            b.close()
+    await asyncio.to_thread(run)
+    audit(who, "DB 백업 받기")
+    return FileResponse(dst, filename=dst.name, media_type="application/octet-stream",
+                        background=BackgroundTask(lambda: dst.unlink(missing_ok=True)))
 
 
 # ---------------------------------------------------------------- 같은 망 직접 전송 (LocalSend 방식)

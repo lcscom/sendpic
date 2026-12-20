@@ -1,0 +1,568 @@
+/* SendPic 관리 콘솔 — 왼쪽 메뉴 + 오른쪽 내용. ES2017 (구형 iOS Safari 호환) */
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var area = $("area");
+  var ME = null, CUR = "", timer = null;
+
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function show(el, on) { el.classList.toggle("hide", !on); }
+  function api(method, url, body, raw) {
+    var o = { method: method, credentials: "same-origin", headers: {} };
+    if (raw) { o.body = raw; o.headers["Content-Type"] = raw.type || "application/octet-stream"; }
+    else if (body !== undefined) { o.body = JSON.stringify(body); o.headers["Content-Type"] = "application/json"; }
+    return fetch(url, o).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 401 || (r.status === 403 && url.indexOf("/api/admin/") === 0 && url !== "/api/admin/login")) { boot(); }
+        if (!r.ok) throw new Error(j.detail || ("요청 실패 (" + r.status + ")"));
+        return j;
+      });
+    });
+  }
+  var toastT;
+  function toast(m) { var t = $("toast"); t.textContent = m; show(t, true); clearTimeout(toastT); toastT = setTimeout(function () { show(t, false); }, 2600); }
+  function openSheet(html) { $("sheet").innerHTML = html; show($("sheet"), true); show($("sheetBg"), true); }
+  function closeSheet() { show($("sheet"), false); show($("sheetBg"), false); }
+  $("sheetBg").onclick = closeSheet;
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeSheet(); });
+
+  // 확인 시트 — 되돌릴 수 없는 작업 전에 무엇이 일어나는지 보여 주고 묻기
+  function confirmSheet(title, sub, okLabel) {
+    return new Promise(function (resolve) {
+      openSheet("<h3>" + esc(title) + '</h3><p class="sub">' + esc(sub) + '</p><div class="row"><button class="btn ghost" id="cfNo">취소</button>' +
+        '<button class="btn primary" id="cfOk">' + esc(okLabel) + "</button></div>");
+      $("cfNo").onclick = function () { closeSheet(); resolve(false); };
+      $("cfOk").onclick = function () { closeSheet(); resolve(true); };
+    });
+  }
+
+  // ---------------------------------------------------------- 숫자·시간 표기
+  function size(n) {
+    n = +n || 0; if (n < 1024) return n + " B";
+    var u = ["KB", "MB", "GB", "TB"], i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + " " + u[i];
+  }
+  function num(n) { return (+n || 0).toLocaleString("ko-KR"); }
+  function ago(t) {
+    if (!t) return "-";
+    var s = Math.floor(Date.now() / 1000 - t);
+    if (s < 0) { s = -s; return s < 3600 ? Math.ceil(s / 60) + "분 뒤" : s < 86400 ? Math.round(s / 3600) + "시간 뒤" : Math.round(s / 86400) + "일 뒤"; }
+    return s < 60 ? "방금" : s < 3600 ? Math.floor(s / 60) + "분 전" : s < 86400 ? Math.floor(s / 3600) + "시간 전" : Math.floor(s / 86400) + "일 전";
+  }
+  function dt(t) {
+    if (!t) return "-";
+    var d = new Date(t * 1000), p = function (x) { return (x < 10 ? "0" : "") + x; };
+    return d.getFullYear() + "." + p(d.getMonth() + 1) + "." + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function pct(a, b) { return b ? (a / b * 100).toFixed(a / b < 0.1 ? 2 : 1) + "%" : "-"; }
+  function stamp() { var d = new Date(); $("upd").textContent = d.toLocaleTimeString("ko-KR") + " 업데이트"; }
+
+  // ---------------------------------------------------------- 로그인
+  function boot() {
+    api("GET", "/api/admin/whoami").then(function (w) {
+      if (w.admin) {
+        ME = w; show($("login"), false); show($("shell"), true);
+        $("who").textContent = w.who === "password" ? "비밀번호 로그인" : w.who.replace(/^kakao:/, "");
+        route();
+        return;
+      }
+      show($("shell"), false); show($("login"), true);
+      show($("pwForm"), w.password_login);
+      show($("kakaoLogin"), w.kakao);
+      $("kakaoLogin").href = "/auth/kakao/login?next=/admin";
+      if (!w.password_login && !w.kakao) $("loginMsg").textContent = "관리자 로그인 방법이 없어요. 서버에 SENDPIC_ADMIN_PASSWORD 또는 카카오 키를 설정하세요.";
+      setTimeout(function () { if (w.password_login) $("pw").focus(); }, 50);
+    }).catch(function () { $("loginMsg").textContent = "서버에 연결할 수 없어요. 잠시 뒤 새로고침하세요."; show($("login"), true); });
+  }
+  $("pwForm").onsubmit = function (e) {
+    e.preventDefault();
+    api("POST", "/api/admin/login", { password: $("pw").value }).then(function () { $("pw").value = ""; boot(); })
+      .catch(function (er) { $("loginMsg").textContent = er.message; $("pw").select(); });
+  };
+  $("logout").onclick = function () {
+    var kakao = ME && ME.who && ME.who.indexOf("kakao:") === 0;
+    api("POST", "/api/admin/logout").then(function () { return kakao ? api("POST", "/auth/logout") : null; })
+      .then(function () { ME = null; location.hash = ""; boot(); });
+  };
+  $("refresh").onclick = function () { route(true); };
+
+  function loadBadges() {
+    api("GET", "/api/admin/stats").then(function (s) {
+      var c = $("repCnt"); c.textContent = s.reports_open > 99 ? "99+" : s.reports_open; show(c, s.reports_open > 0);
+    }).catch(function () { });
+  }
+
+  // ---------------------------------------------------------- 라우팅 (#dash, #transfers ...)
+  var VIEWS = {
+    dash: ["대시보드", "오늘 서비스 상태와 최근 14일 흐름", viewDash],
+    transfers: ["전송", "보관 중인 전송 — 눌러서 파일과 받은 기록 보기", viewTransfers],
+    reports: ["신고", "받는 사람이 보낸 신고 — 확인 후 삭제하거나 보낸 사람을 차단", viewReports],
+    users: ["사용자", "카카오로 로그인한 보내는 사람", viewUsers],
+    ads: ["광고", "직접 광고를 우선 보여 주고, 없을 때 애드센스로 채워요", viewAds],
+    settings: ["설정", "저장하면 서버를 다시 켜지 않아도 바로 적용돼요", viewSettings],
+    notice: ["공지", "모든 화면 위쪽에 띠로 보여요", viewNotice],
+    audit: ["감사 로그", "관리자가 한 작업 기록 (최근 300건)", viewAudit],
+    system: ["시스템", "서버 정보와 데이터 백업", viewSystem]
+  };
+  function route(force) {
+    var v = (location.hash || "#dash").slice(1);
+    if (!VIEWS[v]) v = "dash";
+    if (v === CUR && !force) return;
+    CUR = v;
+    var links = document.querySelectorAll("#nav a");
+    for (var i = 0; i < links.length; i++) {
+      var on = links[i].getAttribute("data-v") === v;
+      links[i].classList.toggle("on", on);
+      if (on) { links[i].setAttribute("aria-current", "page"); if (links[i].scrollIntoView && window.innerWidth <= 820) links[i].scrollIntoView({ block: "nearest", inline: "center" }); }
+      else links[i].removeAttribute("aria-current");
+    }
+    $("vTitle").textContent = VIEWS[v][0]; $("vSub").textContent = VIEWS[v][1];
+    document.title = VIEWS[v][0] + " · SendPic 관리";
+    clearInterval(timer); timer = null;
+    VIEWS[v][2]();
+    loadBadges();
+  }
+  window.addEventListener("hashchange", function () { if (ME) route(); });
+
+  function loading() { area.innerHTML = '<div class="card glass"><p class="empty">불러오는 중…</p></div>'; }
+  function failed(e) { area.innerHTML = '<div class="card glass"><p class="empty">' + esc(e.message) + "</p></div>"; }
+
+  // ---------------------------------------------------------- 대시보드
+  function viewDash() {
+    loading();
+    function load() {
+      Promise.all([api("GET", "/api/admin/stats"), api("GET", "/api/admin/daily?days=14")]).then(function (r) {
+        if (CUR !== "dash") return;
+        LAST = r; renderDash(r[0], r[1].days); stamp();
+      }).catch(failed);
+    }
+    load();
+    timer = setInterval(function () { if (!document.hidden) load(); }, 30000);
+  }
+  function renderDash(s, days) {
+    var used = s.disk.used / s.disk.total, ad = s.ads;
+    var tot = function (k) { return days.reduce(function (a, d) { return a + (d[k] || 0); }, 0); };
+    area.innerHTML =
+      '<div class="kpis">' +
+      kpi("보관 중인 전송", num(s.transfers) + "건", size(s.transfer_bytes) + (s.uploading ? " · 올리는 중 " + s.uploading : "")) +
+      '<div class="kpi glass' + (used > 0.85 ? " alert" : "") + '"><span>디스크</span><b>' + (used * 100).toFixed(0) + '%</b>' +
+      '<div class="meterline' + (used > 0.85 ? " warn" : "") + '" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (used * 100).toFixed(0) + '"><i style="width:' + (used * 100).toFixed(1) + '%"></i></div>' +
+      "<small>남은 공간 " + size(s.disk.free) + "</small></div>" +
+      kpi("최근 24시간 받기", num(s.received_24h) + "회", "지금 접속 " + num(s.online) + "명 · 사용자 " + num(s.users) + "명") +
+      '<a class="kpi glass' + (s.reports_open ? " alert" : "") + '" href="#reports" style="text-decoration:none;color:inherit"><span>처리할 신고</span><b>' + num(s.reports_open) + "건</b><small>" +
+      (s.reports_open ? "눌러서 확인하기" : "밀린 신고 없음") + "</small></a>" +
+      "</div>" +
+      '<div class="grid2">' +
+      chartCard("새 전송", "건", days, "transfers", num(tot("transfers")) + "건", function (v) { return num(v) + "건"; }) +
+      chartCard("올린 용량", "", days, "bytes", size(tot("bytes")), size) +
+      chartCard("받기", "회", days, "downloads", num(tot("downloads")) + "회", function (v) { return num(v) + "회"; }) +
+      chartCard("광고 클릭", "회", days, "ad_clk", num(tot("ad_clk")) + "회 · 클릭률 " + pct(tot("ad_clk"), tot("ad_imp")), function (v, d) {
+        return num(v) + "회 클릭 / 노출 " + num(d.ad_imp) + "회";
+      }) +
+      "</div>" +
+      '<div class="grid2">' +
+      '<div class="card glass"><h2>광고</h2><p class="sub">전체 누적</p><dl class="kv" style="margin-top:6px"><dt>노출</dt><dd>' + num(ad.impressions) +
+      "회</dd><dt>클릭</dt><dd>" + num(ad.clicks) + "회 (" + pct(ad.clicks, ad.impressions) + ")</dd><dt>게재 중인 직접 광고</dt><dd>" + num(ad.active) +
+      '개</dd></dl></div>' +
+      '<div class="card glass"><h2>일별 숫자</h2><p class="sub">차트와 같은 값을 표로 보기</p><details><summary class="chip" style="display:inline-flex">표 펼치기</summary>' +
+      dayTable(days) + "</details></div></div>";
+    bindCharts();
+  }
+  function kpi(label, value, sub) { return '<div class="kpi glass"><span>' + esc(label) + "</span><b>" + esc(value) + "</b><small>" + esc(sub) + "</small></div>"; }
+
+  // 막대 차트: 한 계열이라 범례 없이 제목이 곧 이름. 막대마다 넓은 투명 영역에 툴팁.
+  var CHARTS = {}, LAST = null, rsT;
+  window.addEventListener("resize", function () {
+    clearTimeout(rsT);
+    rsT = setTimeout(function () { if (CUR === "dash" && LAST) renderDash(LAST[0], LAST[1].days); }, 150);
+  });
+  function chartCard(title, unit, days, key, total, fmt) {
+    var id = "c_" + key, H = 150, padB = 20, padT = 16;
+    // 화면 폭에 맞춘 실제 픽셀 크기로 그림 (늘려 그리면 글자가 찌그러짐)
+    var aw = area.clientWidth || 600, W = Math.max(240, Math.round((window.innerWidth > 900 ? (aw - 14) / 2 : aw) - 42));
+    var vals = days.map(function (d) { return d[key] || 0; });
+    var max = Math.max.apply(null, vals.concat([1]));
+    var bw = W / vals.length, gap = Math.max(2, bw * 0.28), barW = bw - gap, base = H - padB;
+    var bars = "", hits = "", labels = "";
+    vals.forEach(function (v, i) {
+      var h = v ? Math.max(3, (base - padT) * v / max) : 0, x = i * bw + gap / 2, y = base - h, r = Math.min(4, barW / 2, h);
+      if (h) bars += '<path class="bar-r" data-b="' + i + '" d="M' + x + "," + base + "V" + (y + r) + "q0,-" + r + " " + r + ",-" + r + "H" + (x + barW - r) + "q" + r + ",0 " + r + "," + r + "V" + base + 'Z"/>';
+      hits += '<rect x="' + (i * bw) + '" y="0" width="' + bw + '" height="' + H + '" fill="transparent" data-i="' + i + '"/>';
+      if (i === 0 || i === vals.length - 1 || i === Math.floor(vals.length / 2))
+        labels += '<text class="ax" x="' + (x + barW / 2) + '" y="' + (H - 4) + '" text-anchor="middle">' + days[i].day.slice(5).replace("-", "/") + "</text>";
+    });
+    CHARTS[id] = { days: days, key: key, fmt: fmt };
+    var axisMax = key === "bytes" ? size(max) : num(max) + unit;
+    return '<div class="card glass chart"><div class="card-h"><h2>' + esc(title) + '</h2><span class="total">' + esc(total) + '</span></div><p class="sub">최근 14일</p>' +
+      '<svg id="' + id + '" viewBox="0 0 ' + W + " " + H + '" style="height:' + H + 'px" role="img" aria-label="' + esc(title) + " 최근 14일, 합계 " + esc(total) + '">' +
+      '<defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4F6BFF"/><stop offset="1" stop-color="#7B63FF"/></linearGradient></defs>' +
+      '<line class="gl" x1="0" x2="' + W + '" y1="' + base + '" y2="' + base + '"/>' +
+      '<line class="gl" x1="0" x2="' + W + '" y1="' + padT + '" y2="' + padT + '" stroke-dasharray="3 4"/>' +
+      '<text class="ax" x="2" y="' + (padT - 4) + '">최대 ' + esc(axisMax) + "</text>" +
+      bars + labels + '<g class="hit">' + hits + "</g></svg></div>";
+  }
+  function bindCharts() {
+    var tip = $("tip");
+    Object.keys(CHARTS).forEach(function (id) {
+      var svg = $(id); if (!svg) return;
+      var c = CHARTS[id];
+      var move = function (e) {
+        var t = e.target; if (!t.getAttribute || t.getAttribute("data-i") == null) { show(tip, false); return; }
+        var idx = t.getAttribute("data-i"), d = c.days[+idx];
+        [].forEach.call(svg.querySelectorAll(".bar-r"), function (b) { b.classList.toggle("dim", b.getAttribute("data-b") !== idx); });
+        tip.textContent = d.day.slice(5).replace("-", "월 ") + "일 · " + c.fmt(d[c.key] || 0, d);
+        var p = e.touches ? e.touches[0] : e;
+        show(tip, true);
+        var x = Math.min(window.innerWidth - tip.offsetWidth - 8, p.clientX + 12);
+        tip.style.left = Math.max(8, x) + "px"; tip.style.top = (p.clientY - 40) + "px";
+      };
+      svg.addEventListener("mousemove", move);
+      svg.addEventListener("touchstart", move, { passive: true });
+      svg.addEventListener("mouseleave", function () {
+        show(tip, false);
+        [].forEach.call(svg.querySelectorAll(".bar-r"), function (b) { b.classList.remove("dim"); });
+      });
+    });
+  }
+  function dayTable(days) {
+    return '<div style="overflow:auto;margin-top:10px"><table class="tbl"><thead><tr><th>날짜</th><th>새 전송</th><th>올린 용량</th><th>받기</th><th>새 사용자</th><th>광고 노출</th><th>광고 클릭</th><th>신고</th></tr></thead><tbody>' +
+      days.slice().reverse().map(function (d) {
+        return "<tr><td>" + d.day.slice(5) + "</td><td>" + num(d.transfers) + "</td><td>" + size(d.bytes) + "</td><td>" + num(d.downloads) + "</td><td>" + num(d.users_new) +
+          "</td><td>" + num(d.ad_imp) + "</td><td>" + num(d.ad_clk) + "</td><td>" + num(d.reports) + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+
+  // ---------------------------------------------------------- 공통: 검색 + 필터 목록
+  function listView(opts) {
+    loading();
+    var state = { q: "", f: opts.filters ? opts.filters[0][0] : "", items: [] };
+    function draw() {
+      var qq = state.q.toLowerCase();
+      var items = state.items.filter(function (it) { return (!opts.filters || opts.match(it, state.f)) && (!qq || opts.text(it).toLowerCase().indexOf(qq) >= 0); });
+      $("lst").innerHTML = items.length ? items.slice(0, 300).map(opts.row).join("") : '<li class="empty">' + esc(opts.empty) + "</li>";
+      $("lstN").textContent = num(items.length) + "개";
+    }
+    function load() {
+      opts.load().then(function (items) {
+        state.items = items;
+        if (!$("lst")) {
+          area.innerHTML = '<div class="card glass"><div class="toolbar"><input class="search" id="lstQ" type="search" placeholder="' + esc(opts.placeholder) + '" aria-label="검색">' +
+            (opts.filters ? '<div class="seg" id="lstF">' + opts.filters.map(function (f, i) { return '<button data-f="' + f[0] + '"' + (i ? "" : ' class="on"') + ">" + esc(f[1]) + "</button>"; }).join("") + "</div>" : "") +
+            '<span class="upd" id="lstN" style="margin-left:auto"></span></div><ul class="rows" id="lst"></ul></div>';
+          $("lstQ").oninput = function () { state.q = this.value; draw(); };
+          if (opts.filters) $("lstF").onclick = function (e) {
+            var b = e.target.closest("button"); if (!b) return;
+            state.f = b.getAttribute("data-f");
+            [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); });
+            draw();
+          };
+          $("lst").onclick = function (e) { opts.click(e, load); };
+        }
+        draw(); stamp();
+      }).catch(failed);
+    }
+    load();
+  }
+
+  // ---------------------------------------------------------- 전송
+  var SCAN = { clean: ["검사 통과", "green"], infected: ["악성 발견", "red"], error: ["검사 실패", "red"], scanning: ["검사 중", "blue"] };
+  function viewTransfers() {
+    listView({
+      placeholder: "번호(ID)나 보낸 사람으로 찾기", empty: "조건에 맞는 전송이 없어요.",
+      filters: [["all", "전체"], ["up", "올리는 중"], ["rep", "신고됨"], ["lock", "비밀번호"]],
+      match: function (t, f) { return f === "all" || (f === "up" && t.status === "uploading") || (f === "rep" && t.reports) || (f === "lock" && t.locked); },
+      text: function (t) { return t.id + " " + (t.owner || ""); },
+      load: function () { return api("GET", "/api/admin/transfers").then(function (r) { return r.items; }); },
+      row: function (t) {
+        var sc = SCAN[t.scan];
+        return '<li><div class="m click" data-open="' + esc(t.id) + '"><div class="t">' + esc(t.owner || "알 수 없음") +
+          (t.kind === "text" ? '<span class="badge">텍스트</span>' : "") + (t.status === "uploading" ? '<span class="badge blue">올리는 중</span>' : "") +
+          (t.locked ? '<span class="badge">비밀번호</span>' : "") + (sc ? '<span class="badge ' + sc[1] + '">' + sc[0] + "</span>" : "") +
+          (t.reports ? '<span class="badge red">신고 ' + t.reports + "</span>" : "") + '</div><div class="s">' + esc(t.id) + " · " +
+          (t.kind === "text" ? "텍스트" : "파일 " + t.files + "개 · " + size(t.total)) + " · 받기 " + t.received + (t.max_dl ? "/" + t.max_dl : "") +
+          " · " + ago(t.created) + " 올림 · " + ago(t.expires) + ' 만료</div></div><div class="acts"><button class="chip" data-open="' + esc(t.id) +
+          '">자세히</button><button class="chip red" data-del="' + esc(t.id) + '">삭제</button></div></li>';
+      },
+      click: function (e, reload) {
+        var b = e.target.closest("[data-open],[data-del]"); if (!b) return;
+        var id = b.getAttribute("data-open") || b.getAttribute("data-del");
+        if (b.hasAttribute("data-del")) delTransfer(id, reload); else openTransfer(id, reload);
+      }
+    });
+  }
+  function delTransfer(id, reload) {
+    confirmSheet("전송 " + id + " 삭제", "서버에서 파일까지 바로 지워요. 받는 사람은 더 이상 받을 수 없고, 되돌릴 수 없어요.", "삭제하기").then(function (ok) {
+      if (!ok) return;
+      api("DELETE", "/api/admin/transfers/" + id).then(function () { toast("삭제했어요"); reload(); loadBadges(); }).catch(function (e) { toast(e.message); });
+    });
+  }
+  function openTransfer(id, reload) {
+    api("GET", "/api/admin/transfers/" + id).then(function (d) {
+      var files = d.kind === "text" ? '<pre class="code">' + esc(d.text) + "</pre>" :
+        '<ul class="rows">' + d.files.map(function (f) { return '<li><div class="m"><div class="t">' + esc(f.name) + '</div><div class="s">' + size(f.size) + " · 받기 " + f.downloads + "회</div></div></li>"; }).join("") + "</ul>";
+      var ev = d.events.length ? '<ul class="rows">' + d.events.map(function (e) {
+        return '<li><div class="m"><div class="t">' + esc(e.name || (e.kind === "zip" ? "전체 ZIP" : e.kind)) + '</div><div class="s">' + esc(e.device || "") + " · " +
+          (e.state === "done" ? "받기 완료" : e.state === "start" ? "받는 중" : esc(e.state)) + " · " + dt(e.at) + "</div></div></li>";
+      }).join("") + "</ul>" : '<p class="empty">아직 받은 기록이 없어요.</p>';
+      openSheet("<h3>전송 " + esc(id) + "</h3>" + (d.scan_detail ? '<p class="sub">검사 결과: ' + esc(d.scan_detail) + "</p>" : "") +
+        '<p class="sub" style="margin-top:10px">' + (d.kind === "text" ? "보낸 텍스트" : "파일") + '</p><div style="max-height:34vh;overflow:auto">' + files + "</div>" +
+        '<p class="sub" style="margin-top:14px">받은 기록</p><div style="max-height:24vh;overflow:auto">' + ev + "</div>" +
+        '<div class="row"><a class="btn ghost" href="/r/' + esc(id) + '" target="_blank" rel="noopener">받기 화면 열기</a><button class="btn primary" id="tdDel">삭제</button></div>');
+      $("tdDel").onclick = function () { closeSheet(); delTransfer(id, reload); };
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  // ---------------------------------------------------------- 신고
+  function viewReports() {
+    listView({
+      placeholder: "번호(ID)·사유·보낸 사람으로 찾기", empty: "처리할 신고가 없어요.",
+      filters: [["open", "처리 전"], ["all", "전체"]],
+      match: function (r, f) { return f === "all" || r.status === "open"; },
+      text: function (r) { return r.tid + " " + r.reason + " " + (r.owner || "") + " " + (r.detail || ""); },
+      load: function () { return api("GET", "/api/admin/reports?status=all").then(function (r) { return r.items; }); },
+      row: function (r) {
+        var st = r.status === "open" ? '<span class="badge red">처리 전</span>' : r.status === "dismissed" ? '<span class="badge">기각</span>' : '<span class="badge green">처리됨</span>';
+        return '<li><div class="m"><div class="t">' + esc(r.reason) + st + (r.alive ? "" : '<span class="badge">전송 없음</span>') + '</div><div class="s">' +
+          esc(r.tid) + " · 보낸 사람 " + esc(r.owner || "-") + " · " + ago(r.at) + (r.summary ? " · " + esc(r.summary) : "") + "</div>" +
+          (r.detail ? '<div class="s" style="white-space:normal">“' + esc(r.detail) + "”</div>" : "") + "</div>" +
+          (r.status === "open" ? '<div class="acts">' + (r.alive ? '<a class="chip" href="/r/' + esc(r.tid) + '" target="_blank" rel="noopener">열어 보기</a>' : "") +
+            '<button class="chip" data-act="dismiss" data-id="' + r.id + '">기각</button><button class="chip red" data-act="delete" data-id="' + r.id + '">전송 삭제</button>' +
+            (r.owner_id ? '<button class="chip red" data-act="block" data-id="' + r.id + '">삭제 + 차단</button>' : "") + "</div>" : "") + "</li>";
+      },
+      click: function (e, reload) {
+        var b = e.target.closest("[data-act]"); if (!b) return;
+        var act = b.getAttribute("data-act"), id = b.getAttribute("data-id");
+        var msg = {
+          dismiss: ["신고 기각", "문제가 없다고 보고 신고를 닫아요. 전송은 그대로 남아요.", "기각하기"],
+          delete: ["전송 삭제", "신고된 전송의 파일을 지우고 같은 전송의 신고를 모두 닫아요. 되돌릴 수 없어요.", "삭제하기"],
+          block: ["삭제하고 보낸 사람 차단", "전송을 지우고 보낸 사람은 더 이상 로그인·업로드를 못 해요. 차단은 사용자 메뉴에서 풀 수 있어요.", "삭제하고 차단"]
+        }[act];
+        confirmSheet(msg[0], msg[1], msg[2]).then(function (ok) {
+          if (!ok) return;
+          api("POST", "/api/admin/reports/" + id, { action: act }).then(function () { toast("처리했어요"); reload(); loadBadges(); }).catch(function (er) { toast(er.message); });
+        });
+      }
+    });
+  }
+
+  // ---------------------------------------------------------- 사용자
+  function viewUsers() {
+    listView({
+      placeholder: "닉네임이나 카카오 회원번호로 찾기", empty: "조건에 맞는 사용자가 없어요.",
+      filters: [["all", "전체"], ["blocked", "차단"], ["adfree", "광고 없음"], ["admin", "관리자"]],
+      match: function (u, f) { return f === "all" || (f === "blocked" && u.blocked) || (f === "adfree" && u.ad_free) || (f === "admin" && u.admin); },
+      text: function (u) { return u.nickname + " " + u.kakao_id; },
+      load: function () { return api("GET", "/api/admin/users").then(function (r) { return r.items; }); },
+      row: function (u) {
+        return '<li>' + (u.image ? '<img class="av" src="' + esc(u.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="av"></span>') +
+          '<div class="m"><div class="t">' + esc(u.nickname) + (u.admin ? '<span class="badge blue">관리자</span>' : "") + (u.blocked ? '<span class="badge red">차단</span>' : "") +
+          (u.ad_free ? '<span class="badge green">광고 없음</span>' : "") + (u.allowed ? "" : '<span class="badge">허용 목록 밖</span>') + (u.reports ? '<span class="badge red">신고 ' + u.reports + "</span>" : "") +
+          '</div><div class="s">' + esc(u.kakao_id) + " · 보관 " + u.transfers + "건 " + size(u.bytes) + " · 최근 로그인 " + ago(u.last_login) + " · 가입 " + dt(u.created).slice(0, 10) +
+          '</div></div><div class="acts"><button class="chip" data-k="' + esc(u.kakao_id) + '" data-a="ad_free" data-v="' + (u.ad_free ? 0 : 1) + '">' + (u.ad_free ? "광고 다시 보이기" : "광고 없음") +
+          '</button><button class="chip' + (u.blocked ? "" : " red") + '" data-k="' + esc(u.kakao_id) + '" data-a="blocked" data-v="' + (u.blocked ? 0 : 1) + '">' + (u.blocked ? "차단 풀기" : "차단") +
+          '</button>' + (u.transfers ? '<button class="chip red" data-k="' + esc(u.kakao_id) + '" data-a="purge" data-n="' + esc(u.nickname) + '" data-c="' + u.transfers + '">전송 모두 삭제</button>' : "") + "</div></li>";
+      },
+      click: function (e, reload) {
+        var b = e.target.closest("[data-a]"); if (!b) return;
+        var kid = b.getAttribute("data-k"), a = b.getAttribute("data-a"), body = {};
+        var go = function () { api("PATCH", "/api/admin/users/" + kid, body).then(function () { toast("바꿨어요"); reload(); }).catch(function (er) { toast(er.message); }); };
+        if (a === "purge") {
+          body.purge = true;
+          confirmSheet(b.getAttribute("data-n") + "님의 전송 모두 삭제", "보관 중인 전송 " + b.getAttribute("data-c") + "건과 파일을 지워요. 되돌릴 수 없어요.", "모두 삭제").then(function (ok) { if (ok) go(); });
+        } else {
+          body[a] = b.getAttribute("data-v") === "1";
+          if (a === "blocked" && body.blocked) confirmSheet("이 사용자 차단", "차단하면 로그인과 업로드를 할 수 없어요. 이미 보낸 전송은 남아 있어요.", "차단하기").then(function (ok) { if (ok) go(); });
+          else go();
+        }
+      }
+    });
+  }
+
+  // ---------------------------------------------------------- 설정 폼 (설정·광고·공지에서 함께 씀)
+  var SETS = null;
+  function loadSettings() { return api("GET", "/api/admin/settings").then(function (r) { SETS = r.items; return r.items; }); }
+  function field(it) {
+    var id = "set_" + it.key, v = it.value, ctl;
+    if (it.type === "bool") ctl = '<button type="button" class="switch" role="switch" id="' + id + '" aria-checked="' + (!!v) + '" aria-label="' + esc(it.label) + '"><i></i></button>';
+    else if (it.type === "list") ctl = '<textarea class="inp" id="' + id + '" rows="2" placeholder="쉼표나 줄바꿈으로 구분">' + esc((v || []).join("\n")) + "</textarea>";
+    else if (it.type.indexOf("choice:") === 0) ctl = '<select class="inp" id="' + id + '">' + it.type.slice(7).split(",").map(function (o) {
+      return '<option value="' + o + '"' + (o === v ? " selected" : "") + ">" + ({ info: "안내", warn: "주의" }[o] || o) + "</option>";
+    }).join("") + "</select>";
+    else ctl = '<input class="inp" id="' + id + '" ' + (it.type === "int" || it.type === "float" ? 'type="number" step="' + (it.type === "int" ? "1" : "any") + '" min="0" inputmode="decimal"' : 'type="text"') +
+      ' value="' + esc(v) + '">';
+    return '<div class="field"><label for="' + id + '">' + esc(it.label) + '</label><div class="inp-row">' + ctl +
+      (it.custom ? '<button type="button" class="lnk" data-reset="' + it.key + '">기본값으로</button>' : "") + '</div><p class="help">' + esc(it.help) + "</p></div>";
+  }
+  function readField(it) {
+    var el = $("set_" + it.key); if (!el) return undefined;
+    if (it.type === "bool") return el.getAttribute("aria-checked") === "true";
+    if (it.type === "list") return el.value.split(/[\n,]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    return el.value;
+  }
+  function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+  // 폼 묶음을 그리고 저장 막대를 붙인다
+  function settingsForm(container, items, after) {
+    container.innerHTML = '<div class="form">' + items.map(field).join("") + "</div>";
+    var bar = document.createElement("div");
+    bar.className = "save-bar glass"; bar.innerHTML = '<span id="dirty">바뀐 항목 없음</span><button class="btn primary" id="saveSet">저장</button>';
+    container.appendChild(bar);
+    function dirty() {
+      var n = items.filter(function (it) { var v = readField(it); return v !== undefined && !same(normalize(it, v), it.value); }).length;
+      $("dirty").textContent = n ? "바뀐 항목 " + n + "개" : "바뀐 항목 없음";
+      if (after) after();
+      return n;
+    }
+    container.addEventListener("input", dirty);
+    container.addEventListener("change", dirty);
+    container.addEventListener("click", function (e) {
+      var sw = e.target.closest(".switch");
+      if (sw) { sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") !== "true"); dirty(); }
+      var rs = e.target.closest("[data-reset]");
+      if (rs) api("PUT", "/api/admin/settings", { reset: [rs.getAttribute("data-reset")] }).then(function () { toast("기본값으로 돌렸어요"); route(true); }).catch(function (er) { toast(er.message); });
+    });
+    $("saveSet").onclick = function () {
+      var values = {};
+      items.forEach(function (it) { var v = readField(it); if (v !== undefined && !same(normalize(it, v), it.value)) values[it.key] = v; });
+      if (!Object.keys(values).length) { toast("바뀐 항목이 없어요"); return; }
+      api("PUT", "/api/admin/settings", { values: values }).then(function () { toast("저장했어요. 바로 적용돼요."); route(true); }).catch(function (er) { toast(er.message); });
+    };
+    dirty();
+  }
+  function normalize(it, v) { return it.type === "int" ? parseInt(v, 10) : it.type === "float" ? parseFloat(v) : v; }
+
+  function viewSettings() {
+    loading();
+    loadSettings().then(function (items) {
+      var groups = {}, order = [];
+      items.forEach(function (it) { if (it.group === "광고" || it.group === "공지") return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
+      area.innerHTML = '<div id="setWrap"></div>';
+      var wrap = $("setWrap"), flat = [];
+      var html = order.map(function (g) { flat = flat.concat(groups[g]); return '<div class="card glass" style="margin-bottom:14px"><h2>' + esc(g) + '</h2><div class="form">' + groups[g].map(field).join("") + "</div></div>"; }).join("");
+      settingsForm(wrap, flat);
+      // settingsForm 이 만든 한 묶음 대신 그룹별 카드로 다시 배치 (저장 막대는 그대로 사용)
+      var bar = wrap.querySelector(".save-bar");
+      wrap.querySelector(".form").outerHTML = html;
+      wrap.appendChild(bar);
+      stamp();
+    }).catch(failed);
+  }
+
+  // ---------------------------------------------------------- 공지
+  function viewNotice() {
+    loading();
+    loadSettings().then(function (items) {
+      var its = items.filter(function (it) { return it.group === "공지" || it.key === "contact"; });
+      area.innerHTML = '<div class="grid2"><div class="card glass" id="ntForm"></div><div class="card glass"><h2>미리 보기</h2><p class="sub">사용자 화면 위쪽에 이렇게 보여요. 사용자가 닫으면 문구가 바뀔 때까지 다시 보이지 않아요.</p>' +
+        '<div class="notice notice-prev" id="ntPrev"><a id="ntPrevT"></a><button type="button" tabindex="-1">닫기</button></div></div></div>';
+      var prev = function () {
+        var t = $("set_notice_text").value.trim(), lv = $("set_notice_level").value;
+        $("ntPrev").className = "notice notice-prev" + (lv === "warn" ? " warn" : "") + (t ? "" : " hide");
+        $("ntPrevT").textContent = t;
+      };
+      settingsForm($("ntForm"), its, prev);
+      stamp();
+    }).catch(failed);
+  }
+
+  // ---------------------------------------------------------- 광고
+  var PLACE = { all: "모든 자리", home: "홈", recv: "받기 화면", send: "업로드 대기" };
+  function viewAds() {
+    loading();
+    Promise.all([api("GET", "/api/admin/ads"), loadSettings()]).then(function (r) {
+      var d = r[0], items = r[1].filter(function (it) { return it.group === "광고"; });
+      var list = d.items.length ? d.items.map(adRow).join("") : '<p class="empty">아직 직접 광고가 없어요. 새 광고를 등록하면 애드센스보다 먼저 보여요.</p>';
+      area.innerHTML = '<div class="card glass" style="margin-bottom:14px"><div class="card-h"><div><h2>직접 광고</h2><p class="sub" style="margin:0">가중치가 클수록 자주 보여요. 누르면 광고주 주소로 바로 이동해요.</p></div>' +
+        '<button class="chip solid" id="adNew">새 광고</button></div><div id="adList">' + list + "</div></div>" +
+        '<div class="card glass"><h2>애드센스와 광고 표시</h2><p class="sub">게시자 ID를 넣으면 /ads.txt 가 자동으로 만들어져요. 광고 단위는 애드센스에서 디스플레이 광고 단위를 만든 뒤 숫자를 넣으세요.</p><div id="adSet"></div></div>';
+      settingsForm($("adSet"), items);
+      $("adNew").onclick = function () { adForm(null); };
+      $("adList").onclick = function (e) {
+        var b = e.target.closest("[data-ad]"); if (!b) return;
+        var ad = d.items.filter(function (x) { return x.id === +b.getAttribute("data-ad"); })[0], act = b.getAttribute("data-do");
+        if (act === "edit") adForm(ad);
+        else if (act === "toggle") api("PUT", "/api/admin/ads/" + ad.id, adBody(ad, { active: !ad.active })).then(function () { toast(ad.active ? "광고를 껐어요" : "광고를 켰어요"); route(true); }).catch(function (er) { toast(er.message); });
+        else if (act === "del") confirmSheet("광고 '" + ad.title + "' 삭제", "광고와 이미지, 누적 노출·클릭 수가 지워져요. 되돌릴 수 없어요.", "삭제하기").then(function (ok) {
+          if (ok) api("DELETE", "/api/admin/ads/" + ad.id).then(function () { toast("삭제했어요"); route(true); }).catch(function (er) { toast(er.message); });
+        });
+      };
+      stamp();
+    }).catch(failed);
+  }
+  function adBody(ad, over) {
+    var b = { title: ad.title, link: ad.link, placement: ad.placement, weight: ad.weight, starts: ad.starts, ends: ad.ends, active: !!ad.active };
+    for (var k in over) b[k] = over[k];
+    return b;
+  }
+  function adRow(a) {
+    var now = Date.now() / 1000, state = !a.active ? ["꺼짐", ""] : !a.img ? ["이미지 필요", "red"] : a.ends && a.ends < now ? ["기간 끝남", ""] :
+      a.starts && a.starts > now ? ["시작 전", "blue"] : ["게재 중", "green"];
+    return '<div class="ad-row">' + (a.img ? '<img class="ad-thumb" src="/ad-img/' + a.id + "?v=" + esc(a.img) + '" alt="">' : '<div class="ad-thumb">이미지 없음</div>') +
+      '<div style="min-width:0"><div class="t" style="font-weight:680">' + esc(a.title) + '<span class="badge ' + state[1] + '">' + state[0] + '</span><span class="badge">' + PLACE[a.placement] +
+      '</span><span class="badge">가중치 ' + a.weight + '</span></div><div class="s" style="font-size:13px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(a.link) + "</div>" +
+      '<div class="ad-stats"><span>누적 노출 <b>' + num(a.impressions) + "</b></span><span>클릭 <b>" + num(a.clicks) + "</b></span><span>클릭률 <b>" + pct(a.clicks, a.impressions) +
+      "</b></span><span>7일 " + num(a.week.imp) + " / " + num(a.week.clk) + "</span>" + (a.starts || a.ends ? "<span>" + (a.starts ? dt(a.starts).slice(0, 10) : "") + " ~ " + (a.ends ? dt(a.ends).slice(0, 10) : "") + "</span>" : "") +
+      '</div></div><div class="acts" style="display:flex;flex-wrap:wrap"><button class="chip" data-ad="' + a.id + '" data-do="edit">수정</button><button class="chip" data-ad="' + a.id + '" data-do="toggle">' +
+      (a.active ? "끄기" : "켜기") + '</button><button class="chip red" data-ad="' + a.id + '" data-do="del">삭제</button></div></div>';
+  }
+  function dateIn(t) { if (!t) return ""; var d = new Date(t * 1000), p = function (x) { return (x < 10 ? "0" : "") + x; }; return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()); }
+  function dateOut(s, end) { if (!s) return null; var d = new Date(s + (end ? "T23:59:59" : "T00:00:00")); return isNaN(d) ? null : Math.floor(d / 1000); }
+  function adForm(ad) {
+    var a = ad || { title: "", link: "https://", placement: "all", weight: 1, active: 1 };
+    openSheet("<h3>" + (ad ? "광고 수정" : "새 광고") + '</h3><p class="sub">권장 이미지 1200×500 (가로형), 2MB 이하 JPG·PNG·WebP·GIF</p><div class="form">' +
+      '<div class="field"><label for="afT">광고 이름</label><input class="inp" id="afT" maxlength="80" value="' + esc(a.title) + '"><p class="help">사용자에게 이미지 아래 한 줄로 보여요.</p></div>' +
+      '<div class="field"><label for="afL">이동할 주소</label><input class="inp" id="afL" type="url" inputmode="url" value="' + esc(a.link) + '"></div>' +
+      '<div class="field"><label for="afP">광고 자리</label><select class="inp" id="afP">' + Object.keys(PLACE).map(function (k) { return '<option value="' + k + '"' + (k === a.placement ? " selected" : "") + ">" + PLACE[k] + "</option>"; }).join("") + "</select></div>" +
+      '<div class="field"><label for="afW">가중치 (1~100)</label><input class="inp" id="afW" type="number" min="1" max="100" value="' + a.weight + '"></div>' +
+      '<div class="field"><label for="afS">게재 기간</label><div class="inp-row"><input class="inp" id="afS" type="date" value="' + dateIn(a.starts) + '"><span style="margin:0 8px">~</span><input class="inp" id="afE" type="date" value="' + dateIn(a.ends) + '"></div><p class="help">비우면 기간 제한 없음</p></div>' +
+      '<div class="field"><label for="afI">이미지</label><input class="inp" id="afI" type="file" accept="image/jpeg,image/png,image/webp,image/gif" style="padding-top:9px"><p class="help">' + (a.img ? "새로 고르면 바뀌어요" : "이미지가 있어야 게재돼요") + "</p></div>" +
+      '</div><div class="row"><button class="btn ghost" id="afNo">취소</button><button class="btn primary" id="afGo">' + (ad ? "저장" : "등록") + "</button></div>");
+    $("afNo").onclick = closeSheet;
+    $("afGo").onclick = function () {
+      var btn = this, file = $("afI").files[0];
+      if (file && file.size > 2 * 1024 * 1024) { toast("이미지는 2MB 이하로 올려 주세요"); return; }
+      var body = { title: $("afT").value.trim(), link: $("afL").value.trim(), placement: $("afP").value, weight: +$("afW").value || 1,
+        starts: dateOut($("afS").value), ends: dateOut($("afE").value, true), active: ad ? !!ad.active : true };
+      btn.disabled = true;
+      (ad ? api("PUT", "/api/admin/ads/" + ad.id, body).then(function () { return ad.id; }) : api("POST", "/api/admin/ads", body).then(function (r) { return r.id; }))
+        .then(function (id) { return file ? api("PUT", "/api/admin/ads/" + id + "/image", undefined, file) : null; })
+        .then(function () { closeSheet(); toast(ad ? "저장했어요" : "광고를 등록했어요"); route(true); })
+        .catch(function (er) { btn.disabled = false; toast(er.message); });
+    };
+  }
+
+  // ---------------------------------------------------------- 감사 로그
+  function viewAudit() {
+    listView({
+      placeholder: "작업·대상·관리자로 찾기", empty: "기록이 없어요.",
+      text: function (a) { return [a.actor, a.action, a.target, a.detail].join(" "); },
+      load: function () { return api("GET", "/api/admin/audit").then(function (r) { return r.items; }); },
+      row: function (a) {
+        return '<li><div class="m"><div class="t">' + esc(a.action) + (a.target ? ' <span class="badge">' + esc(a.target) + "</span>" : "") + '</div><div class="s" style="white-space:normal">' +
+          dt(a.at) + " · " + esc((a.actor || "").replace(/^kakao:/, "")) + (a.detail ? " · " + esc(a.detail) : "") + "</div></div></li>";
+      },
+      click: function () { }
+    });
+  }
+
+  // ---------------------------------------------------------- 시스템
+  function viewSystem() {
+    loading();
+    Promise.all([api("GET", "/api/admin/system"), api("GET", "/api/admin/stats")]).then(function (r) {
+      var s = r[0], st = r[1], yn = function (b) { return b ? "켜짐" : "꺼짐"; };
+      area.innerHTML = '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
+        "<dt>버전</dt><dd>" + esc(s.version) + "</dd><dt>실행 시작</dt><dd>" + dt(s.started) + " (" + ago(s.started) + ")</dd><dt>주소</dt><dd>" + esc(s.base_url) +
+        "</dd><dt>Python</dt><dd>" + esc(s.python) + "</dd><dt>OS</dt><dd>" + esc(s.os) + "</dd><dt>DB 크기</dt><dd>" + size(s.db_bytes) +
+        "</dd><dt>저장된 파일</dt><dd>" + size(st.stored) + "</dd><dt>디스크</dt><dd>" + size(st.disk.used) + " / " + size(st.disk.total) + "</dd></dl></div>" +
+        '<div class="card glass"><h2>연동과 보안</h2><dl class="kv" style="margin-top:10px">' +
+        "<dt>카카오 로그인</dt><dd>" + yn(s.kakao_login) + "</dd><dt>관리자 비밀번호 로그인</dt><dd>" + yn(s.password_login) + "</dd><dt>환경변수 관리자</dt><dd>" + s.env_admins + "명</dd>" +
+        "<dt>바이러스 검사 (clamd)</dt><dd>" + esc(s.clamd || "꺼짐") + "</dd><dt>/metrics 토큰</dt><dd>" + (s.metrics_token ? "설정됨" : "없음 (내부망에서만 열림)") + "</dd>" +
+        "<dt>개발 모드</dt><dd>" + (s.dev_mode ? '<span class="badge red">켜짐 — 운영에서는 끄세요</span>' : "꺼짐") + "</dd></dl></div></div>" +
+        '<div class="card glass"><h2>DB 백업</h2><p class="sub">사용자·전송 목록·설정·광고·신고·감사 로그가 담긴 SQLite 파일이에요. 올라온 파일 자체는 들어 있지 않아요.</p>' +
+        '<a class="btn primary" style="width:auto;display:inline-flex;padding:0 22px" href="/api/admin/backup" download>백업 파일 받기</a></div>';
+      stamp();
+    }).catch(failed);
+  }
+
+  boot();
+})();

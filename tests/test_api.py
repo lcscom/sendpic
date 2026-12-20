@@ -266,3 +266,104 @@ def test_metrics(anon):
     assert anon.get("/metrics").status_code == 404                     # 외부·토큰 없음
     r = anon.get("/metrics", headers={"Authorization": "Bearer metrics-token"})
     assert r.status_code == 200 and "sendpic_transfers" in r.text and "sendpic_disk_free_bytes" in r.text
+
+
+# ---------------------------------------------------------------- 광고 · 설정 · 신고 · 관리자
+def _png(w=600, h=250):
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGB", (w, h), (80, 100, 255)).save(b, "PNG")
+    return b.getvalue()
+
+
+def test_admin_password_login(anon):
+    assert anon.get("/api/admin/whoami").json()["admin"] is False
+    assert anon.post("/api/admin/login", json={"password": "wrong"}).status_code == 403
+    r = anon.post("/api/admin/login", json={"password": "admin-pw"})
+    assert r.status_code == 200
+    anon.cookies.set("sp_admin", r.cookies["sp_admin"])
+    assert anon.get("/api/admin/whoami").json()["who"] == "password"
+    assert anon.get("/api/admin/system").json()["password_login"]
+    assert "admin.js" in anon.get("/admin").text
+
+
+def test_settings_apply_live(user, anon, mod):
+    items = {i["key"]: i for i in user.get("/api/admin/settings").json()["items"]}
+    assert "ttl_days" in items and items["notice_level"]["type"].startswith("choice:")
+    assert user.put("/api/admin/settings", json={"values": {"adsense_client": "pub-123"}}).status_code == 400
+    assert user.put("/api/admin/settings", json={"values": {"ttl_days": 0}}).status_code == 400
+    r = user.put("/api/admin/settings", json={"values": {"max_files": 3, "notice_text": "점검 안내", "notice_level": "warn"}})
+    assert r.json()["changed"] == 3 and mod.MAX_FILES == 3
+    assert anon.get("/api/notice").json() == {"text": "점검 안내", "level": "warn", "link": ""}
+    assert user.post("/api/transfers", json={"files": [{"name": f"{i}", "size": 1} for i in range(4)]}).status_code == 400
+    user.put("/api/admin/settings", json={"reset": ["max_files", "notice_text", "notice_level"]})
+    assert mod.MAX_FILES != 3 and anon.get("/api/notice").json() == {"text": ""}
+    audit = user.get("/api/admin/audit").json()["items"]
+    assert any(a["action"] == "설정 변경" for a in audit)
+
+
+def test_direct_ad_and_adsense_fallback(user, anon):
+    assert anon.get("/api/ads?slot=home").json()["type"] == "none"
+    assert anon.get("/ads.txt").status_code == 404
+    user.put("/api/admin/settings", json={"values": {"adsense_client": "ca-pub-1234567890", "adsense_slot_home": "998877"}})
+    assert anon.get("/api/ads?slot=home").json() == {"type": "adsense", "client": "ca-pub-1234567890", "slot": "998877"}
+    assert anon.get("/ads.txt").text.strip() == "google.com, pub-1234567890, DIRECT, f08c47fec0942fa0"
+
+    assert user.post("/api/admin/ads", json={"title": "x", "link": "javascript:alert(1)"}).status_code == 400
+    aid = user.post("/api/admin/ads", json={"title": "봄 할인", "link": "https://example.com/sale", "placement": "home"}).json()["id"]
+    assert anon.get("/api/ads?slot=home").json()["type"] == "adsense"          # 이미지 없으면 게재 안 됨
+    assert user.put(f"/api/admin/ads/{aid}/image", content=b"not an image").status_code == 400
+    assert user.put(f"/api/admin/ads/{aid}/image", content=_png()).json()["width"] == 600
+    a = anon.get("/api/ads?slot=home").json()
+    assert a["type"] == "direct" and a["id"] == aid and anon.get(a["img"]).status_code == 200
+    assert anon.get("/api/ads?slot=recv").json()["type"] == "none"            # 다른 자리에는 안 나옴
+    r = anon.get(a["href"], follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "https://example.com/sale"
+    anon.get(a["href"], follow_redirects=False)                                 # 1분 안 연타는 한 번만 집계
+    ad = [x for x in user.get("/api/admin/ads").json()["items"] if x["id"] == aid][0]
+    assert ad["impressions"] == 1 and ad["clicks"] == 1 and ad["live"] and ad["week"]["clk"] == 1
+    days = user.get("/api/admin/daily?days=3").json()["days"]
+    assert len(days) == 3 and days[-1]["ad_clk"] >= 1
+
+    # 광고 없는 사용자에게는 아무것도 안 보임
+    user.patch("/api/admin/users/dev-user", json={"ad_free": True})
+    assert user.get("/api/ads?slot=home").json()["type"] == "none"
+    assert user.get("/api/me").json()["user"]["ad_free"] is True
+    user.patch("/api/admin/users/dev-user", json={"ad_free": False})
+    user.put("/api/admin/settings", json={"values": {"ads_enabled": False}})
+    assert anon.get("/api/ads?slot=home").json()["type"] == "none"
+    assert user.delete(f"/api/admin/ads/{aid}").json()["ok"]
+    user.put("/api/admin/settings", json={"reset": ["ads_enabled", "adsense_client", "adsense_slot_home"]})
+
+
+def test_report_and_block(user, anon, mod):
+    t = user.post("/api/transfers", json={"text": "신고될 글"}).json()
+    assert anon.post(f"/api/r/{t['id']}/report", json={"reason": "nope"}).status_code == 400
+    assert anon.post(f"/api/r/{t['id']}/report", json={"reason": "malware", "detail": "사기 링크"}).json() == {"ok": True}
+    assert anon.post(f"/api/r/{t['id']}/report", json={"reason": "malware"}).json()["dup"]
+    assert user.get("/api/admin/stats").json()["reports_open"] >= 1
+    rep = [r for r in user.get("/api/admin/reports").json()["items"] if r["tid"] == t["id"]][0]
+    assert rep["reason"] == "악성 파일·사기" and rep["summary"] == "신고될 글" and rep["alive"]
+    assert user.post(f"/api/admin/reports/{rep['id']}", json={"action": "delete"}).json()["ok"]
+    assert anon.get(f"/api/r/{t['id']}").status_code == 404
+    assert not [r for r in user.get("/api/admin/reports").json()["items"] if r["tid"] == t["id"]]
+
+    # 자기 자신은 차단 못 함. 다른 사용자를 차단하면 업로드 불가, 풀면 다시 가능
+    assert user.patch("/api/admin/users/dev-user", json={"blocked": True}).status_code == 400
+    mod.q("INSERT OR IGNORE INTO users(kakao_id,nickname,image,created,last_login) VALUES('u2','둘째','',0,0)")
+    anon.cookies.set("sp_sess", mod.make_cookie("u2", 3600))
+    assert anon.post("/api/transfers", json={"text": "x"}).status_code == 200
+    assert user.patch("/api/admin/users/u2", json={"blocked": True}).json()["ok"]
+    assert anon.post("/api/transfers", json={"text": "x"}).status_code == 403
+    user.patch("/api/admin/users/u2", json={"blocked": False})
+    assert anon.post("/api/transfers", json={"text": "x"}).status_code == 200
+
+
+def test_privacy_and_backup(user, anon):
+    user.put("/api/admin/settings", json={"values": {"contact": "help@withpic.app"}})
+    html = anon.get("/privacy").text
+    assert "help@withpic.app" in html and "__CONTACT__" not in html
+    user.put("/api/admin/settings", json={"reset": ["contact"]})
+    assert anon.get("/api/admin/backup").status_code == 401
+    r = user.get("/api/admin/backup")
+    assert r.status_code == 200 and r.content[:16] == b"SQLite format 3\x00"

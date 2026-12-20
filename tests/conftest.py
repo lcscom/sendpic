@@ -10,7 +10,7 @@ _DATA = tempfile.mkdtemp(prefix="sendpic-test-")
 os.environ.update({
     "SENDPIC_DATA": _DATA, "SENDPIC_DEV": "1", "SENDPIC_BASE_URL": "http://testserver",
     "SENDPIC_MIN_FREE_GB": "0", "SENDPIC_USER_QUOTA_GB": "0.05", "SENDPIC_SECRET": "test-secret",
-    "SENDPIC_METRICS_TOKEN": "metrics-token",
+    "SENDPIC_METRICS_TOKEN": "metrics-token", "SENDPIC_ADMIN_PASSWORD": "admin-pw",
 })
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

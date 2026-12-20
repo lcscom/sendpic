@@ -277,6 +277,30 @@ img,video{max-width:100%}
 #sAdd{margin-top:14px}
 #rPhotos{margin:0 0 6px}
 
+/* 공지 띠 */
+.notice{display:flex;align-items:center;margin:-4px 0 14px;padding:11px 14px;border-radius:var(--r-m);font-size:14px;
+  background:rgba(79,107,255,.12);color:var(--accent);border:1px solid rgba(79,107,255,.22)}
+.notice.warn{background:var(--bad-bg);color:var(--bad);border-color:transparent}
+.notice a{flex:1;min-width:0;color:inherit;text-decoration:none;font-weight:600}
+.notice a[href]{text-decoration:underline;text-underline-offset:3px}
+.notice button{flex:0 0 auto;margin-left:10px;font-size:13px;color:inherit;opacity:.75}
+
+/* 광고 자리 — 콘텐츠와 구분되게 '광고' 표시, 누르면 새 탭에서 광고주 주소로 */
+.ad-slot{margin:14px 0 12px;border-radius:var(--r-l);overflow:hidden;position:relative}
+.ad-card{display:block;position:relative;border-radius:var(--r-l);overflow:hidden;background:var(--tile);border:1px solid var(--tile-edge);text-decoration:none}
+.ad-card img{display:block;width:100%;height:auto;max-height:260px;object-fit:cover}
+.ad-tag{position:absolute;left:10px;top:10px;font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;background:rgba(10,12,30,.55);color:#fff;
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.ad-title{display:block;padding:10px 14px;font-size:14px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ad-slot .adsbygoogle{display:block;min-height:90px}
+.foot-links{display:flex;justify-content:center;flex-wrap:wrap;margin:16px 0 0;font-size:12.5px;color:var(--ink-3)}
+.foot-links a,.foot-links .lnk{color:var(--ink-3);text-decoration:none;margin:0 10px;font-size:12.5px}
+.foot-links .lnk{text-decoration:underline;text-underline-offset:3px}
+.reasons{list-style:none;margin:8px 0 10px;padding:0}
+.reasons label{display:flex;align-items:center;padding:11px 0;border-top:1px solid var(--edge-2);font-size:15px;cursor:pointer}
+.reasons li:first-child label{border-top:0}
+.reasons input{width:20px;height:20px;margin:0 12px 0 0;accent-color:#5B6CFF}
+
 /* 썸네일 */
 .ext.thumb{padding:0;background:var(--tile)}
 .ext.thumb img{width:100%;height:100%;object-fit:cover;display:block}

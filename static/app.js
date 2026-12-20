@@ -183,6 +183,7 @@
     limit: "번호를 너무 많이 틀렸어요. 10분 뒤에 다시 넣으세요.",
     login: "카카오 로그인을 마치지 못했어요. 다시 로그인하세요.",
     denied: "이 카카오 계정은 보내기 권한이 없어요.",
+    blocked: "이용이 제한된 계정이에요. 문의처로 연락해 주세요.",
     share: "공유한 항목을 받지 못했어요. SendPic을 한 번 연 뒤 다시 공유하세요."
   };
   $("pinTtlTxt").textContent = PIN_TTL;
@@ -226,7 +227,7 @@
   var recvData = null, recvTimer = null, p2pGot = {}, p2pActive = false;
   function loadReceive() {
     api("GET", "/api/r/" + RECV_TID).then(function (d) {
-      recvData = d; renderReceive();
+      recvData = d; renderReceive(); loadAd($("adRecv"), RECV_TID);
       clearTimeout(recvTimer);
       // 올리는 중·검사 중이면 2초, 준비된 뒤에도 8초마다 확인 (보낸 사람이 파일을 더 보낼 수 있음). 숨겨진 탭에서는 쉼
       if (!d.locked && d.kind === "files") recvTimer = setTimeout(function again() {
@@ -495,7 +496,7 @@
     S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
     setPin(r); renderSendFiles(); keepAwake(true);
     $("sLog").innerHTML = ""; show($("sLogPanel"), false);
-    show($("sLock"), !!r.locked); show($("sAdd"), false);
+    show($("sLock"), !!r.locked); show($("sAdd"), false); loadAd($("adSend"));
     if (r.added) toast("같은 번호로 " + items.length + "개를 더 보내요");
     wsSend({ type: "watch", tid: r.id });
     uploadAll();
@@ -1102,6 +1103,65 @@
       });
     });
   }
+
+  // ---------------------------------------------------------- 공지 띠
+  function loadNotice() {
+    api("GET", "/api/notice").then(function (n) {
+      if (!n.text) return;
+      var key = "sp_notice_" + n.text.length + "_" + n.text.slice(0, 20);
+      try { if (localStorage.getItem(key)) return; } catch (e) { }
+      var a = $("noticeText"); a.textContent = n.text;
+      if (n.link && /^https?:\/\//.test(n.link)) { a.href = n.link; a.target = "_blank"; a.rel = "noopener"; }
+      $("notice").className = "notice" + (n.level === "warn" ? " warn" : "");
+      $("noticeX").onclick = function () { show($("notice"), false); try { localStorage.setItem(key, "1"); } catch (e) { } };
+    }).catch(function () { });
+  }
+  loadNotice();
+
+  // ---------------------------------------------------------- 광고 자리 (직접 광고 → 없으면 애드센스 → 없으면 비움)
+  var adsenseLoaded = false;
+  function loadAd(el, tid) {
+    if (!el || el.getAttribute("data-loaded")) return;
+    el.setAttribute("data-loaded", "1");
+    api("GET", "/api/ads?slot=" + el.getAttribute("data-slot") + (tid ? "&tid=" + tid : "")).then(function (a) {
+      if (a.type === "direct") {
+        el.innerHTML = '<a class="ad-card" href="' + esc(a.href) + '" target="_blank" rel="noopener sponsored">' +
+          '<img src="' + esc(a.img) + '" alt="' + esc(a.title) + '" loading="lazy"><span class="ad-tag">광고</span>' +
+          '<span class="ad-title">' + esc(a.title) + "</span></a>";
+        show(el, true);
+      } else if (a.type === "adsense") {
+        el.innerHTML = '<ins class="adsbygoogle" data-ad-client="' + esc(a.client) + '" data-ad-slot="' + esc(a.slot) +
+          '" data-ad-format="auto" data-full-width-responsive="true"></ins>';
+        show(el, true);
+        if (!adsenseLoaded) {
+          adsenseLoaded = true;
+          var sc = document.createElement("script");
+          sc.async = true; sc.crossOrigin = "anonymous";
+          sc.src = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=" + encodeURIComponent(a.client);
+          document.head.appendChild(sc);
+        }
+        try { (window.adsbygoogle = window.adsbygoogle || []).push({}); } catch (e) { }
+      }
+    }).catch(function () { });
+  }
+  if (!RECV_TID) loadAd($("adHome"));
+
+  // ---------------------------------------------------------- 신고하기 (받는 사람)
+  $("rReport").onclick = function () {
+    var reasons = C.reasons || {}, items = "";
+    for (var k in reasons) items += '<li><label><input type="radio" name="rr" value="' + k + '">' + esc(reasons[k]) + "</label></li>";
+    openSheet('<h3>이 전송 신고하기</h3><p class="sub">불법·유해한 파일이면 알려 주세요. 확인 후 삭제하고 보낸 사람의 이용을 제한해요.</p>' +
+      '<ul class="reasons">' + items + '</ul><textarea class="ta" id="rrDetail" rows="3" maxlength="500" placeholder="자세한 내용 (선택)"></textarea>' +
+      '<div class="row"><button class="btn ghost" id="rrNo">취소</button><button class="btn primary" id="rrGo">신고하기</button></div>');
+    $("rrNo").onclick = closeSheet;
+    $("rrGo").onclick = function () {
+      var picked = document.querySelector("input[name=rr]:checked");
+      if (!picked) { toast("신고 사유를 고르세요"); return; }
+      api("POST", "/api/r/" + RECV_TID + "/report", { reason: picked.value, detail: $("rrDetail").value })
+        .then(function () { closeSheet(); toast("신고했어요. 확인 후 처리할게요."); })
+        .catch(function (e) { toast(e.message); });
+    };
+  };
 
   wsConnect();
 })();

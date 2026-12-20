@@ -27,6 +27,7 @@
     </a>
     <div class="account" id="account"></div>
   </header>
+  <div class="notice hide" id="notice" role="status"><a id="noticeText"></a><button id="noticeX" aria-label="공지 닫기">닫기</button></div>
 
   <!-- 홈 -->
   <main id="home" class="view home">
@@ -113,6 +114,8 @@
         <p class="near-me" id="myAlias"></p>
         <input type="file" id="peerFileInput" multiple class="hide">
       </div>
+      <div class="ad-slot hide" id="adHome" data-slot="home"></div>
+      <p class="foot-links"><a href="/privacy">개인정보처리방침</a></p>
     </aside>
   </main>
 
@@ -156,6 +159,7 @@
         <h2 class="sh">받은 기록</h2>
         <ul class="log" id="sLog"></ul>
       </div>
+      <div class="ad-slot hide" id="adSend" data-slot="send"></div>
       <button class="btn ghost hide" id="sAdd">이 번호로 파일 더 보내기</button>
       <input type="file" id="addInput" multiple class="hide">
       <div class="foot-act">
@@ -189,7 +193,9 @@
       </div>
       <ul class="flist" id="rFiles"></ul>
     </div>
+    <div class="ad-slot hide" id="adRecv" data-slot="recv"></div>
     <a class="btn ghost" href="/">처음으로</a>
+    <p class="foot-links"><button class="lnk" id="rReport">신고하기</button><a href="/privacy">개인정보처리방침</a></p>
   </main>
 </div>
 

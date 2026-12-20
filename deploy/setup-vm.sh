@@ -13,7 +13,7 @@
 #   5. /etc/sendpic.env 키 입력 (카카오·관리자) + 정책: 모든 전송 하루 보관(7일은 픽), 사용자별 100GB, 1GB 이상은 24시간·연장 불가
 #   6. 네트워크 튜닝 (QUIC 버퍼, BBR)
 #   7. ClamAV 바이러스 검사 (선택)
-#   8. Cloudflare Tunnel (cloudflared) 연결
+#   8. Cloudflare Tunnel 자동 구성 (deploy/tunnel.sh: 생성·DNS·서비스)
 #   9. 업데이트 명령 sendpic-update 설치
 #  10. 점검 (로컬·외부 주소)
 #  11. 고정 IP (선택, 맨 마지막에 적용) 후 결과 요약
@@ -26,7 +26,7 @@
 #   ADMIN_PASSWORD      관리자 비밀번호 (비우면 자동 생성해 끝에 한 번 보여줌)
 #   RESTORE_TGZ         예전 VM에서 export-data.sh 로 만든 파일 경로
 #   ENABLE_CLAMAV       1이면 ClamAV 설치·연결
-#   CF_TUNNEL_TOKEN     Cloudflare Zero Trust > Networks > Tunnels 의 설치 토큰
+#   CF_TUNNEL_TOKEN     (선택) 대시보드 터널 토큰. 비우면 터널 생성·DNS·서비스를 스크립트가 자동으로 (처음 한 번 브라우저 승인)
 #   STATIC_IP           예: 192.168.111.180/24  (비우면 DHCP 그대로)
 #   STATIC_GW           예: 192.168.111.1
 #   STATIC_DNS          예: 192.168.111.1,1.1.1.1
@@ -349,20 +349,14 @@ if ! command -v cloudflared >/dev/null; then
   apt-get update -qq && apt-get install -y -qq cloudflared >/dev/null
 fi
 ok "cloudflared $(cloudflared --version 2>/dev/null | awk '{print $3}')"
-if systemctl is-enabled cloudflared >/dev/null 2>&1; then
-  ok "터널 서비스가 이미 있어요 — 그대로 둠 (바꾸려면: sudo cloudflared service uninstall 후 다시 실행)"
+if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
+  # 대시보드에서 만든 터널 토큰을 직접 넘긴 경우만 토큰 방식
+  cloudflared service install "$CF_TUNNEL_TOKEN" >/dev/null 2>&1 || true
+  systemctl enable --now cloudflared >/dev/null 2>&1; systemctl restart cloudflared
+  ok "토큰 방식으로 터널 연결"
 else
-  echo "  Cloudflare 대시보드 > Zero Trust > Networks > Tunnels > (터널) > 설치 명령의 eyJ... 토큰"
-  echo "  공개 호스트 이름: $DOMAIN → 서비스 HTTP  localhost:$PORT"
-  ask CF_TUNNEL_TOKEN "터널 토큰 (나중에 하려면 Enter)" "" secret
-  if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
-    cloudflared service install "$CF_TUNNEL_TOKEN" >/dev/null 2>&1
-    systemctl enable --now cloudflared >/dev/null 2>&1
-    systemctl restart cloudflared
-    ok "터널 연결 서비스 설치"
-  else
-    warn "터널 건너뜀 — 나중에: sudo cloudflared service install <토큰>"
-  fi
+  # 기본: 터널 생성·DNS 연결·서비스 등록을 스크립트가 전부 (처음 한 번만 브라우저 승인)
+  DOMAIN="$DOMAIN" PORT="$PORT" bash "$SRC_DIR/deploy/tunnel.sh" </dev/null || warn "터널 구성 실패 — 다시: sudo bash $SRC_DIR/deploy/tunnel.sh"
 fi
 
 # ---------------------------------------------------------------- 9. 업데이트 명령

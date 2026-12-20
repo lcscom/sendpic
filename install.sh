@@ -95,6 +95,18 @@ CUR=\$(git -C "\$SRC" rev-parse HEAD)
 if ! git -C "\$SRC" fetch -q --depth 1 origin main 2>>"\$LOG"; then status failed "GitHub 에 접속하지 못했어요"; exit 1; fi
 NEW=\$(git -C "\$SRC" rev-parse origin/main)
 if [ "\$CUR" = "\$NEW" ] && [ "\$MODE" != manual ]; then status up_to_date "최신 버전이에요"; exit 0; fi
+# 커밋 서명 확인 (공급망 보호): /etc/sendpic/allowed_signers 가 있으면 그 키로 서명된 커밋만 설치
+SIGNERS=/etc/sendpic/allowed_signers
+if [ -s "\$SIGNERS" ]; then
+  if ! git -C "\$SRC" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="\$SIGNERS" verify-commit "\$NEW" >>"\$LOG" 2>&1; then
+    echo "[\$(date '+%F %T')] ✗ 서명 확인 실패: \${NEW:0:7} — 설치하지 않음" >> "\$LOG"; echo "\$NEW" > "\$DATA/update.failed"
+    status blocked "새 버전(\${NEW:0:7})의 커밋 서명을 확인하지 못해 설치하지 않았어요"; exit 1
+  fi
+fi
+# 승인 모드: 타이머는 새 버전을 알리기만 하고, 설치는 관리자 화면의 '지금 업데이트'(button) 나 sudo sendpic-update 로
+if [ "\$MODE" = auto ] && [ -f "\$DATA/autoupdate.approve" ]; then
+  status available "새 버전이 있어요. 관리자 화면에서 '지금 업데이트'를 누르면 설치해요"; exit 0
+fi
 # 실패해서 되돌린 커밋은 더 새 커밋이 올라올 때까지 자동으로는 다시 설치하지 않음 (버튼·명령은 다시 시도)
 if [ "\$MODE" = auto ] && [ "\$NEW" = "\$(cat "\$DATA/update.failed" 2>/dev/null)" ]; then exit 0; fi
 echo "[\$(date '+%F %T')] \$MODE: \${CUR:0:7} → \${NEW:0:7}" >> "\$LOG"

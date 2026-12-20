@@ -257,3 +257,24 @@ SENDPIC_DEV=1 SENDPIC_DATA=./data SENDPIC_BASE_URL=http://localhost:8095 SENDPIC
 - [AirBridge](https://github.com/ursishant/airbridge) (MIT): 파일 크기별 조각 크기, 파일 지문으로 서버의 받은 조각을 조회해 이어 올리기, 폴더 트리 유지, 클립보드(텍스트) 공유, Quick Look 미리보기(sandbox CSP·nosniff), PWA 공유 대상, WebSocket 출처 검사(CSWSH), 점진적 잠금, Retry-After 처리
 
 코드는 새로 작성했으며 위 프로젝트의 소스를 포함하지 않습니다.
+
+## 보안 진단 조치 (2026-12-20 보고서)
+
+| ID | 항목 | 조치 |
+|---|---|---|
+| F1 | CSP script-src 부재 | HTML 응답마다 새 nonce 로 `script-src 'nonce-…' 'strict-dynamic' 'self' https:`, `script-src-attr 'none'`, `worker-src`·`manifest-src`·`form-action 'self'`. 모든 `<script>` 에 nonce, JS 의 인라인 `onerror` 는 위임 리스너로 교체. 카카오 SDK·애드센스는 strict-dynamic 으로 허용 |
+| F2 | CSV 수식 주입 | `= + - @ 탭 CR`(전각 포함)으로 시작하는 셀 앞에 `'` — 모든 내보내기에 공통 적용 |
+| F3 | 6자리 PIN 분산 대입 | 모든 IP 합산 10분 실패가 기준(기본 120) 넘으면 급증: IP당 3번 허용, 감사 로그·대시보드 경고. 설정 > 보안 '번호 실패 급증 기준' |
+| F4 | 공인 IP 주변 기기 그룹핑 | 같은 공인 IP 기기가 기준(기본 6대) 넘으면 공유 IP 로 보고 목록 숨김·시그널 차단 (번호·QR 전송은 그대로). 0이면 기능 끔 |
+| F5 | `__CONFIG__` `<` 미이스케이프 | 인라인 JSON 의 `< > &` U+2028/2029 를 `\uXXXX` 로 봉인 |
+| F6 | 자동 업데이트 공급망 | '설치 전 승인' 모드(확인만, 설치는 관리자 버튼). `/etc/sendpic/allowed_signers` 가 있으면 SSH 서명이 맞는 커밋만 설치 — 설치 스크립트 실행 전에 확인 |
+| F7 | 비밀값·DEV 기본값 | SENDPIC_SECRET 이 없으면 데이터 폴더 `.secret`(0600)에 한 번 만들어 유지. `SENDPIC_DEV=1` 은 사이트 주소가 로컬일 때만 동작. 관리자 > 시스템 '보안 점검' 카드에서 서명 키·DEV·HTTPS·관리자 비밀번호 세기·CSP·업데이트·대입 감시 상태 확인 |
+
+커밋 서명 확인 켜기 (선택):
+```bash
+# 커밋에 쓰는 SSH 공개키를 등록 (형식: 이메일 키타입 공개키)
+sudo mkdir -p /etc/sendpic
+echo "you@example.com ssh-ed25519 AAAA..." | sudo tee /etc/sendpic/allowed_signers
+# 로컬에서 서명 커밋: git config commit.gpgsign true; git config gpg.format ssh; git config user.signingkey ~/.ssh/id_ed25519.pub
+```
+

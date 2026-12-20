@@ -271,6 +271,14 @@
     });
   }
 
+  // 썸네일을 못 불러오면 확장자 글자로 바꿔 보여 줌 (인라인 onerror 대신 — CSP 가 인라인 핸들러를 막아요)
+  document.addEventListener("error", function (e) {
+    var im = e.target; if (!im || im.tagName !== "IMG" || !im.getAttribute("data-fb")) return;
+    var x = im.getAttribute("data-ext") || "", kind = im.getAttribute("data-fb"), p = im.parentNode; if (!p) return;
+    if (kind === "ph") { var sp = document.createElement("span"); sp.className = "ph"; sp.textContent = x; p.replaceChild(sp, im); }
+    else { p.className = "ext"; p.textContent = x; }
+  }, true);
+
   // ---------------------------------------------------------- 라우팅
   var rm = location.pathname.match(/^\/r\/([A-Za-z0-9_-]{16,40})\/?$/);
   var RECV_TID = rm ? rm[1] : null;
@@ -698,7 +706,7 @@
     g.innerHTML = media.map(function (f, i) {
       var ready = f.contig >= f.size, gone = f.left === 0, on = multi && sel && sel[f.id];
       var pic = ready && f.thumb && !scanning
-        ? '<img src="' + tileSrc(f, s) + '" alt="' + esc(f.name) + '" loading="lazy" decoding="async" onerror="this.outerHTML=\'<span class=ph>' + esc(ext(f.name)) + '</span>\'">'
+        ? '<img src="' + tileSrc(f, s) + '" alt="' + esc(f.name) + '" loading="lazy" decoding="async" data-fb="ph" data-ext="' + esc(ext(f.name)) + '">'
         : '<span class="ph">' + esc(ext(f.name)) + "</span>";
       return '<div class="tile' + (on ? " on" : "") + (gone ? " gone" : "") + '" role="listitem" tabindex="0" data-i="' + i + '" data-id="' + f.id + '" aria-label="' + esc(f.name) + ", " + size(f.size) + '">' + pic +
         (f.media === "video" ? '<span class="badge-v">' + T("동영상") + "</span>" : "") +
@@ -915,7 +923,7 @@
       var ck = multi ? '<button class="ck' + (on ? " on" : "") + '" role="checkbox" aria-checked="' + (on ? "true" : "false") +
         '" aria-label="' + esc(T("{name} 고르기", { name: f.name })) + '" data-ck="' + f.id + '"' + (gone ? " disabled" : "") + "></button>" : "";
       var icon = f.thumb && f.contig >= f.size
-        ? '<span class="ext thumb"><img src="/t/' + RECV_TID + "/" + f.id + '" alt="" loading="lazy" onerror="this.parentNode.className=\'ext\';this.parentNode.textContent=\'' + esc(ext(f.name)) + '\'"></span>'
+        ? '<span class="ext thumb"><img src="/t/' + RECV_TID + "/" + f.id + '" alt="" loading="lazy" data-fb="ext" data-ext="' + esc(ext(f.name)) + '"></span>'
         : extTag(f.name);
       return '<li class="' + (multi ? "pick" : "") + (on ? " on" : "") + '" data-row="' + f.id + '">' + ck + icon + '<div class="fmeta"><div class="fname">' + nm + '</div><div class="fsub">' + sub + "</div></div>" + act + "</li>";
     }).join("");
@@ -1784,7 +1792,13 @@
         '</span><span class="nm">' + esc(p.alias) + '</span><span class="dv">' + esc(p.device) + "</span></button>";
     }).join("");
     show($("peersEmpty"), !peers.length);
+    // 공유 IP(회사망·통신사)라 목록을 숨긴 경우 이유를 알려 줌
+    var hint = $("peersEmpty").querySelector(".hint");
+    if (!hint.__orig) hint.__orig = hint.textContent;
+    hint.textContent = peerState === "crowded" ? T("이 인터넷은 여러 사람이 함께 쓰는 주소라 주변 기기를 보여 주지 않아요. 번호나 QR로 보내세요.")
+      : peerState === "off" ? T("주변 기기 찾기가 꺼져 있어요. 번호나 QR로 보내세요.") : hint.__orig;
   }
+  var peerState = "on";
   var targetPeer = null;
   $("peers").addEventListener("click", function (e) {
     var b = closest(e.target, ".peer"); if (!b) return;
@@ -1893,7 +1907,7 @@
       return;
     }
     if (m.type === "hello") { $("myAlias").textContent = T("이 기기: {name}", { name: m.alias }); return; }
-    if (m.type === "peers") { peers = m.peers; renderPeers(); return; }
+    if (m.type === "peers") { peers = m.peers; peerState = m.state || "on"; renderPeers(); return; }
     if (m.type === "error") { toast(m.message); return; }
     if (m.type === "waiting") {  // 번호로 들어온 받는 사람 → 같은 Wi-Fi·핫스팟이면 바로, 아니어도 직접 연결을 시도하고 안 되면 서버로
       // 서버 업로드가 끝나기 전에만 (끝난 뒤엔 서버에서 바로 받으면 됨)

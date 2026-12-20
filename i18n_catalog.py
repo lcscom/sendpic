@@ -66,6 +66,8 @@ BLOCK_PARTS = [
 ]
 
 CATALOG = {
+    '이 인터넷은 여러 사람이 함께 쓰는 주소라 주변 기기를 보여 주지 않아요. 번호나 QR로 보내세요.': ("This network address is shared by many people, so nearby devices aren't shown. Send with a code or QR instead.", '此网络地址由许多人共用，因此不显示附近设备。请用取件码或二维码发送。', 'このネットワークは多くの人が共有するアドレスのため、近くの端末を表示しません。番号かQRで送ってください。', 'Esta dirección de red la comparten muchas personas, así que no mostramos dispositivos cercanos. Envía con un código o QR.'),
+    '주변 기기 찾기가 꺼져 있어요. 번호나 QR로 보내세요.': ('Nearby devices are turned off. Send with a code or QR instead.', '附近设备功能已关闭。请用取件码或二维码发送。', '近くの端末の検出はオフです。番号かQRで送ってください。', 'La búsqueda de dispositivos cercanos está desactivada. Envía con un código o QR.'),
     '랜덤 테마': ('Random theme', '随机主题', 'ランダムテーマ', 'Tema aleatorio'),
     '들어올 때마다 바뀌어요': ('Changes every visit', '每次访问都不同', '訪れるたびに変わります', 'Cambia en cada visita'),
     '기기 설정을 따라요': ('Follows your device', '跟随设备设置', '端末の設定に合わせます', 'Sigue a tu dispositivo'),

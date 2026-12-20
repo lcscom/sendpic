@@ -354,6 +354,7 @@ def test_random_and_all_themes(base, browser):
     """처음 온 사람은 랜덤 장식 테마(방문 동안 고정), 모든 테마가 접근성(대비) 검사를 통과"""
     c = _ctx(browser, "ko-KR", "phone", theme=None); pg = c.new_page()
     errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+    csp = []; pg.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text or "Refused to" in m.text else None)
     pg.goto(base + "/")
     t1 = pg.evaluate("document.documentElement.getAttribute('data-theme')")
     assert t1 in THEME_NAMES, t1
@@ -371,5 +372,15 @@ def test_random_and_all_themes(base, browser):
     assert pg.evaluate("localStorage.getItem('sp_theme')") == "sakura"
     pg.click('.th-card[data-t="random"]')
     assert pg.evaluate("localStorage.getItem('sp_theme')") is None
+    # 관리자 화면도 CSP 아래에서 정상 동작 (스크립트가 막히면 로그인 폼이 안 그려짐)
     c.close()
+    c2 = _ctx(browser, "ko-KR", "desktop"); ap = c2.new_page()
+    ap.on("pageerror", lambda e: errs.append(str(e)))
+    ap.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text or "Refused to" in m.text else None)
+    ap.goto(base + "/admin"); ap.wait_for_selector("#pwForm:not(.hide)", timeout=8000)
+    ap.fill("#pwForm input[type=password]", "e2e-admin"); ap.keyboard.press("Enter")
+    ap.wait_for_selector("nav a, .side a", timeout=8000)
+    ap.goto(base + "/admin#system"); ap.wait_for_selector("text=보안 점검", timeout=8000)
+    c2.close()
     assert not errs, errs
+    assert not csp, csp       # CSP 위반 0건

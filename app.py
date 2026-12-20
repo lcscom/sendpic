@@ -46,7 +46,34 @@ E = os.environ.get
 DATA_DIR = Path(E("SENDPIC_DATA", "/var/lib/sendpic"))
 BASE_URL = E("SENDPIC_BASE_URL", "https://s.withpic.app").rstrip("/")
 ENV_BASE_URL = BASE_URL     # 관리자 설정 '사이트 주소'가 비어 있으면 이 값
-SECRET = (E("SENDPIC_SECRET") or secrets.token_hex(32)).encode()
+
+
+def _load_secret() -> bytes:
+    """서명·암호화 키. 환경변수가 없으면 데이터 폴더의 .secret(0600)에 한 번 만들어 계속 씀 (F7)
+    — 재시작마다 바뀌면 모든 로그인이 풀리고 저장소 설정을 풀 수 없게 됨"""
+    v = E("SENDPIC_SECRET", "").strip()
+    if v:
+        return v.encode()
+    f = DATA_DIR / ".secret"
+    try:
+        old = f.read_text().strip()
+        if len(old) >= 32:
+            return old.encode()
+    except OSError:
+        pass
+    v = secrets.token_hex(32)
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(v)
+    except OSError:
+        print("[sendpic] 경고: SENDPIC_SECRET 이 없고 .secret 도 저장하지 못했어요 — 재시작하면 로그인이 풀려요", flush=True)
+    return v.encode()
+
+
+SECRET = _load_secret()
+SECRET_FROM = "env" if E("SENDPIC_SECRET", "").strip() else "file"
 KAKAO_KEY = E("KAKAO_REST_API_KEY", "")
 KAKAO_SECRET = E("KAKAO_CLIENT_SECRET", "")
 KAKAO_JS_KEY = E("KAKAO_JS_KEY", "")                       # 카카오톡 공유 버튼용 (선택)
@@ -65,7 +92,13 @@ PIN_TTL = int(E("SENDPIC_PIN_SECONDS", "30"))
 MAX_TRANSFER = int(float(E("SENDPIC_MAX_GB", "10")) * 1024**3)
 MAX_FILES = int(E("SENDPIC_MAX_FILES", "200"))
 MIN_FREE = int(float(E("SENDPIC_MIN_FREE_GB", "5")) * 1024**3)
-DEV_INSECURE = E("SENDPIC_DEV", "") == "1"   # 로컬 테스트용(카카오 없이 로그인)
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "testserver")
+_base_host = (urllib.parse.urlsplit(BASE_URL).hostname or "").lower()
+DEV_REQUESTED = E("SENDPIC_DEV", "") == "1"
+# 로컬 테스트용(카카오 없이 로그인). 실수로 운영 서버에 켜도 동작하지 않도록 사이트 주소가 로컬일 때만 (F7)
+DEV_INSECURE = DEV_REQUESTED and (_base_host in _LOCAL_HOSTS or _base_host.endswith((".localhost", ".test")))
+if DEV_REQUESTED and not DEV_INSECURE:
+    print(f"[sendpic] 경고: SENDPIC_DEV=1 이지만 사이트 주소({_base_host})가 로컬이 아니라 개발용 로그인을 끕니다", flush=True)
 SESSION_SEC = 30 * 86400
 CHUNK_SIZE = int(float(E("SENDPIC_CHUNK_MB", "8")) * 1024 * 1024)  # 병렬 업로드 조각 기본값
 CHUNK_MIN, CHUNK_LIMIT = 1024 * 1024, 64 * 1024 * 1024            # 파일별 조각 크기 허용 범위 (Cloudflare 100MB 제한 이하)
@@ -167,6 +200,9 @@ SETTINGS = {
     "min_free_gb": ("float", MIN_FREE / 1024**3, "디스크 여유 하한(GB)", "전송", "남은 공간이 이보다 적으면 새 업로드를 막음"),
     "rate_per_hour": ("int", 60, "사용자별 시간당 전송 수", "전송", "한 사람이 1시간에 만들 수 있는 전송(파일·텍스트) 수. 스팸 방지"),
     "auto_update": ("bool", True, "자동 업데이트 (3분마다)", "운영", "GitHub 에 새 버전이 올라오면 3분 안에 받아 설치. 새 버전이 실행되지 않으면 이전 버전으로 자동으로 되돌림"),
+    "update_approval": ("bool", False, "업데이트 설치 전 승인", "운영", "켜면 3분마다 새 버전을 확인만 하고, 설치는 관리자가 '지금 업데이트'를 눌러야 해요 (운영 서버 권장: 저장소가 탈취돼도 바로 설치되지 않음)"),
+    "pin_surge": ("int", 120, "번호 실패 급증 기준(10분)", "보안", "모든 접속을 합쳐 10분 동안 번호를 이만큼 이상 틀리면 급증으로 보고, IP마다 3번만 허용하고 관리자 화면에 경고. 0이면 끔"),
+    "nearby_max": ("int", 6, "같은 망 자동 묶기 최대 기기 수", "보안", "같은 공인 IP에 동시에 이보다 많은 기기가 있으면 회사망·통신사 공유 IP로 보고 '주변 기기' 목록을 보여 주지 않아요 (번호·QR 로는 계속 보냄). 0이면 주변 기기 기능 끔"),
     "backup_keep": ("int", 7, "자동 백업 보관 개수", "운영", "하루 한 번 DB를 자동 백업해 최근 N개를 남김. 0이면 끔"),
     "log_days": ("int", 90, "받기 기록 보관(일)", "운영", "받은 기록·처리 끝난 신고를 이 기간이 지나면 정리 (감사 로그는 1년)"),
     "allowed_ids": ("list", sorted(ALLOWED_IDS), "업로드 허용 카카오 회원번호", "사용자", "비우면 카카오 로그인한 누구나 보낼 수 있음"),
@@ -252,14 +288,15 @@ def apply_settings():
     CLAMD = cfg("clamd")
     METRICS_TOKEN = cfg("metrics_token")
     # 자동 업데이트 끄기: root 의 업데이트 스크립트가 이 파일을 보고 건너뜀
-    try:
-        off = DATA_DIR / "autoupdate.off"
-        if cfg("auto_update"):
-            off.unlink(missing_ok=True)
-        else:
-            off.touch()
-    except OSError:
-        pass
+    for name, on in (("autoupdate.off", not cfg("auto_update")), ("autoupdate.approve", cfg("update_approval"))):
+        try:
+            f = DATA_DIR / name
+            if on:
+                f.touch()
+            else:
+                f.unlink(missing_ok=True)
+        except OSError:
+            pass
     SCAN_STRICT = bool(cfg("scan_strict"))
 
 
@@ -422,7 +459,7 @@ def check_blocked(ip):
                             headers={"Retry-After": str(int(until - now))})
     lst = [t for t in _fails.get(ip, []) if now - t < FAIL_WINDOW]
     _fails[ip] = lst
-    if len(lst) >= FAIL_LIMIT:
+    if len(lst) >= (3 if surge_active() else FAIL_LIMIT):
         level += 1
         lock = min(86400, FAIL_WINDOW * 2 ** (level - 1))
         _locks[ip] = (now + lock, level)
@@ -431,8 +468,36 @@ def check_blocked(ip):
                             headers={"Retry-After": str(lock)})
 
 
-def record_fail(ip):
+_gfails: list = []          # 모든 IP 의 번호 실패 시각 (분산 대입 감지, F3)
+_surge = {"on": False, "since": 0, "peak": 0}
+
+
+def surge_active() -> bool:
+    lim = cfg("pin_surge")
+    if lim <= 0:
+        return False
+    now = time.time()
+    while _gfails and now - _gfails[0] > FAIL_WINDOW:
+        _gfails.pop(0)
+    on = len(_gfails) >= lim
+    if on and not _surge["on"]:
+        _surge.update(on=True, since=int(now), peak=len(_gfails))
+        audit("시스템", "번호 실패 급증", "", f"10분 동안 {len(_gfails)}번 실패 — IP당 3번으로 제한")
+        print(f"[sendpic] 보안 경고: 번호 실패 급증 10분 {len(_gfails)}번 (여러 IP 분산 대입 의심)", flush=True)
+    elif on:
+        _surge["peak"] = max(_surge["peak"], len(_gfails))
+    elif _surge["on"] and len(_gfails) < lim // 2:
+        _surge["on"] = False
+        audit("시스템", "번호 실패 급증 끝", "", f"최고 {_surge['peak']}번/10분")
+    return _surge["on"]
+
+
+def record_fail(ip, pin=False):
     _fails.setdefault(ip, []).append(time.time())
+    if pin:
+        _gfails.append(time.time())
+        if len(_gfails) > 100000:
+            del _gfails[:50000]
 
 
 # ---------------------------------------------------------------- 공통
@@ -604,7 +669,7 @@ def redeem_pin(pin, ip):
     row = q("SELECT * FROM pins WHERE pin=? AND expires>=?", (pin, int(time.time())), one=True) \
         if PIN_RE.match(pin) else None
     if not row:
-        record_fail(ip)
+        record_fail(ip, pin=True)
         raise HTTPException(404, "인증번호가 틀렸거나 만료되었습니다.")
     live_transfer(row["tid"])
     return row["tid"]
@@ -744,9 +809,24 @@ def i18n_js(lang: str):
                     headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
+def script_json(obj) -> str:
+    """인라인 <script> 안에 넣는 JSON: </script>·<!--·U+2028 등으로 스크립트 블록을 벗어나지 못하게 봉인 (F5)"""
+    return (json.dumps(obj).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
+_SCRIPT_TAG = re.compile(r"<script\b(?![^>]*\bnonce=)")
+
+
+def with_nonce(html: str, req) -> str:
+    """페이지의 모든 <script> 에 요청마다 새로 만든 nonce 를 붙임 (CSP script-src 'nonce-…' 와 짝, F1)"""
+    n = getattr(getattr(req, "state", None), "csp_nonce", "") if req is not None else ""
+    return _SCRIPT_TAG.sub(f'<script nonce="{n}"', html) if n else html
+
+
 def page(tid=None, req=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "ttlHours": TTL_SEC // 3600,
+    conf = script_json({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "ttlHours": TTL_SEC // 3600,
                        "premiumDays": round(PREMIUM_SEC / 86400), "extendCost": cfg("extend_cost"), "kakaoJs": KAKAO_JS_KEY,
                        "reasons": REPORT_REASONS, "vapid": vapid()["public"] if cfg("push_enabled") else "",
                        "google": google_ready(), "kakao": bool(KAKAO_KEY) or DEV_INSECURE})
@@ -770,7 +850,7 @@ def page(tid=None, req=None):
     html = tr_html(lang, html)
     html = html.replace("__CONFIG__", conf).replace("__V__", _ver()).replace("<!--OG-->", og)
     html = html.replace('<script>window.SP = ', lang_script(lang) + '<script>window.SP = ')
-    resp = nocache(HTMLResponse(html))
+    resp = nocache(HTMLResponse(with_nonce(html, req)))
     resp.headers["Content-Language"] = lang
     resp.headers["Vary"] = "Cookie, Accept-Language"
     return resp
@@ -2405,7 +2485,7 @@ def privacy(req: Request):
     html = tr_html(lang, (STATIC_DIR / "privacy.html").read_text(encoding="utf-8"))
     html = (html.replace("__CONTACT__", _esc(cfg("contact") or tr(lang, "관리자에게 문의")))
                 .replace("__PREMIUM_DAYS__", str(round(PREMIUM_SEC / 86400))).replace("__V__", _ver()))
-    resp = nocache(HTMLResponse(html))
+    resp = nocache(HTMLResponse(with_nonce(html, req)))
     resp.headers["Content-Language"] = lang
     return resp
 
@@ -2486,6 +2566,45 @@ def require_admin(req: Request):
     return who
 
 
+def pw_strength(pw: str) -> dict:
+    """비밀번호 세기만 기록 (비밀번호 자체는 저장하지 않음): 길이와 글자 종류(소문자·대문자·숫자·기호) 수"""
+    kinds = sum(1 for f in (str.islower, str.isupper, str.isdigit) if any(f(c) for c in pw)) + (1 if any(not c.isalnum() for c in pw) else 0)
+    return {"len": len(pw), "kinds": kinds, "strong": len(pw) >= 12 and kinds >= 3}
+
+
+def _note_pw_strength(pw):
+    with _lock:
+        _db.execute("INSERT INTO settings(key,value) VALUES('_admin_pw_strength',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (json.dumps(pw_strength(pw)),))
+        _db.commit()
+
+
+@app.get("/api/admin/security")
+def admin_security(req: Request):
+    """보안 점검: 배포 설정과 방어 장치가 제대로 켜져 있는지 한 화면에 (진단 보고서 F1~F7 대응)"""
+    require_admin(req)
+    st = _read_setting_json("_admin_pw_strength") or (pw_strength(ADMIN_PASSWORD) if ADMIN_PASSWORD and not _admin_pw_row() else None)
+    upd = "off" if not cfg("auto_update") else ("approve" if cfg("update_approval") else "auto")
+    items = [
+        ("secret", "ok" if SECRET_FROM == "env" else "warn", "서명 키",
+         "SENDPIC_SECRET 고정값 사용" if SECRET_FROM == "env" else "환경변수가 없어 데이터 폴더 .secret 파일을 씀 — /etc/sendpic.env 에 SENDPIC_SECRET 을 넣는 것을 권장"),
+        ("dev", "warn" if DEV_REQUESTED else "ok", "개발용 로그인",
+         "꺼짐" if not DEV_REQUESTED else ("SENDPIC_DEV=1 이지만 운영 주소라 막혀 있어요 — 설정에서 지우세요" if not DEV_INSECURE else "켜짐 (로컬 테스트 전용)")),
+        ("https", "ok" if BASE_URL.startswith("https://") else "warn", "HTTPS", BASE_URL),
+        ("admin_pw", "ok" if st and st.get("strong") else ("warn" if st else "info"), "관리자 비밀번호",
+         ("강함" if st.get("strong") else f"{st.get('len')}자 · 글자 종류 {st.get('kinds')}가지 — 12자 이상, 3종류 이상 권장") if st else "다음 로그인 때 세기를 확인해요"),
+        ("csp", "ok", "스크립트 보호(CSP)", "요청마다 nonce · strict-dynamic · 인라인 핸들러 차단"),
+        ("update", "ok" if upd != "auto" or _signers_ok() else "warn", "자동 업데이트",
+         {"off": "꺼짐 (수동)", "approve": "새 버전 확인만, 설치는 관리자 승인", "auto": "3분마다 자동 설치"}[upd] +
+         (" · 커밋 서명 확인 켜짐" if _signers_ok() else " · 커밋 서명 확인 꺼짐 (/etc/sendpic/allowed_signers 없음)")),
+        ("pin", "bad" if _surge["on"] else ("ok" if cfg("pin_surge") > 0 else "warn"), "번호 대입 감시",
+         ("지금 급증 중 — IP당 3번으로 제한" if _surge["on"] else f"10분 {cfg('pin_surge')}번 넘으면 경보") if cfg("pin_surge") > 0 else "꺼짐"),
+        ("nearby", "ok" if cfg("nearby_max") > 0 else "info", "주변 기기 자동 묶기",
+         f"같은 IP 기기 {cfg('nearby_max')}대 이하일 때만" if cfg("nearby_max") > 0 else "꺼짐"),
+    ]
+    return nocache(JSONResponse({"items": [dict(id=a, level=b, name=c, detail=d) for a, b, c, d in items]}))
+
+
 @app.post("/api/admin/login")
 async def admin_login(req: Request):
     if not admin_pw_enabled():
@@ -2496,6 +2615,7 @@ async def admin_login(req: Request):
     if not admin_pw_ok(pw):
         record_fail(ip)
         raise HTTPException(403, "비밀번호가 맞지 않아요.")
+    _note_pw_strength(pw)
     resp = JSONResponse({"ok": True})
     set_cookie(resp, "sp_admin", make_cookie("admin:" + _admin_pw_version(), 12 * 3600), 12 * 3600)
     audit("password", "관리자 로그인", ip_of(req.headers, req.client))
@@ -2515,6 +2635,7 @@ async def admin_change_password(req: Request):
     if len(new) < 8 or len(new) > 128 or new.strip() != new:
         raise HTTPException(400, "새 비밀번호는 앞뒤 공백 없이 8~128자로 정하세요.")
     h, salt = hash_pw(new)
+    _note_pw_strength(new)
     with _lock:
         _db.execute("INSERT INTO settings(key,value) VALUES('_admin_pw',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (json.dumps({"hash": h, "salt": salt}),))
@@ -2540,9 +2661,9 @@ def admin_whoami(req: Request):
 
 
 @app.get("/admin")
-def admin_page():
+def admin_page(req: Request):
     html = (STATIC_DIR / "admin.html").read_text(encoding="utf-8").replace("__V__", _ver())
-    return nocache(HTMLResponse(html))
+    return nocache(HTMLResponse(with_nonce(html, req)))
 
 
 def _dir_size(d):
@@ -2618,12 +2739,19 @@ async def admin_bulk_delete(req: Request):
     return {"ok": True, "deleted": len(ids)}
 
 
+def csv_cell(v):
+    """엑셀·구글 시트가 수식으로 실행하지 못하게 = + - @ 탭 CR 로 시작하는 글자 앞에 ' 를 붙임 (CSV 수식 주입, F2)"""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r", "\uff1d", "\uff0b", "\uff0d", "\uff20"):
+        return "'" + v
+    return v
+
+
 def _csv(name, header, rows):
     import csv
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(header)
-    w.writerows(rows)
+    w.writerow([csv_cell(h) for h in header])
+    w.writerows([csv_cell(v) for v in r] for r in rows)
     data = "\ufeff" + buf.getvalue()          # BOM: 엑셀에서 한글이 깨지지 않게
     return Response(data.encode("utf-8"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="sendpic-{name}-{time.strftime("%Y%m%d")}.csv"',
@@ -3018,9 +3146,17 @@ def admin_live(req: Request):
     today = {r["key"]: r["n"] for r in q("SELECT key, n FROM daily WHERE day=?", (day,))}
     return nocache(JSONResponse({
         "at": now, "uploading": up["c"], "uploading_bytes": up["b"],
+        "pin_surge": {"on": _surge["on"], "since": _surge["since"], "peak": _surge["peak"], "now": len(_gfails), "limit": cfg("pin_surge")},
         "online": len(_peers), "live_transfers": q("SELECT COUNT(*) c FROM transfers WHERE expires>?", (now,), one=True)["c"],
         "today": {"transfers": today.get("transfers", 0), "bytes": today.get("bytes", 0), "downloads": today.get("downloads", 0),
                   "users_new": today.get("users_new", 0)}}))
+
+
+def _signers_ok() -> bool:
+    try:
+        return Path("/etc/sendpic/allowed_signers").stat().st_size > 0
+    except OSError:
+        return False
 
 
 @app.get("/api/admin/update")
@@ -3030,7 +3166,8 @@ def admin_update_status(req: Request):
     return nocache(JSONResponse({
         "installed": _read_json(Path(__file__).resolve().parent / "version.json"),
         "status": st, "agent": st is not None, "pending": (DATA_DIR / "update.request").exists(),
-        "auto": bool(cfg("auto_update")), "app_version": APP_VERSION, "started": STARTED}))
+        "auto": bool(cfg("auto_update")), "approval": bool(cfg("update_approval")),
+        "signed": _signers_ok(), "app_version": APP_VERSION, "started": STARTED}))
 
 
 @app.post("/api/admin/update")
@@ -3107,13 +3244,22 @@ def room_of(ip: str) -> str:
         return ip
 
 
+def room_open(room) -> bool:
+    """주변 기기 자동 목록을 보여 줄 '방'인지 (F4): 기능이 켜져 있고, 같은 공인 IP 기기가 기준 이하일 때만.
+    회사망·통신사 공유 IP(CGNAT)·VPN 출구처럼 낯선 사람이 많이 섞이는 IP 에서는 서로 보이지 않게 함"""
+    lim = cfg("nearby_max")
+    return lim > 0 and len(_rooms.get(room, {})) <= lim
+
+
 async def _broadcast_peers(room):
     peers = _rooms.get(room, {})
+    ok = room_open(room)
+    state = "on" if ok else ("off" if cfg("nearby_max") <= 0 else "crowded")
     for p in list(peers.values()):
         lst = [dict(id=o["id"], alias=o["alias"], device=o["device"], canSend=o["canSend"])
-               for o in peers.values() if o["id"] != p["id"]]
+               for o in peers.values() if o["id"] != p["id"]] if ok else []
         try:
-            await p["ws"].send_text(json.dumps({"type": "peers", "peers": lst}))
+            await p["ws"].send_text(json.dumps({"type": "peers", "peers": lst, "state": state}))
         except Exception:
             pass
 
@@ -3183,8 +3329,8 @@ async def ws_signal(ws: WebSocket):
             if not to:
                 continue
             linked = bool((peer.get("sending") and peer["sending"] == to["tid"]) or (peer["tid"] and peer["tid"] == to.get("sending")))
-            if to["room"] != room and not linked:
-                continue        # 다른 망의 기기에는 같은 전송으로 이어진 경우에만 신호 전달
+            if not linked and (to["room"] != room or not room_open(room)):
+                continue        # 같은 전송으로 이어지지 않았으면 '열린' 같은 망 안에서만 신호 전달
             # 파일 전송 요청은 로그인한 사용자만 (업로드 정책과 동일)
             if typ == "request" and not peer["canSend"]:
                 await ws.send_text(json.dumps({"type": "error", "message": "보내려면 카카오 로그인이 필요합니다."}))
@@ -3227,13 +3373,20 @@ def _cross_site(request: Request) -> bool:
 async def security_headers(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and _cross_site(request):
         return JSONResponse({"detail": tr_detail(req_lang(request), "다른 사이트에서 온 요청은 처리하지 않아요.")}, status_code=403)
+    request.state.csp_nonce = nonce = secrets.token_urlsafe(18)
     resp = await call_next(request)
     h = resp.headers
     h.setdefault("X-Content-Type-Options", "nosniff")
     h.setdefault("Referrer-Policy", "same-origin")
     h.setdefault("X-Frame-Options", "SAMEORIGIN")                     # 다른 사이트가 화면을 몰래 끼워 넣지 못하게 (클릭재킹)
     csp = h.get("content-security-policy")
-    h["Content-Security-Policy"] = (csp + "; " if csp else "") + "frame-ancestors 'self'; base-uri 'self'; object-src 'none'"
+    pol = "frame-ancestors 'self'; base-uri 'self'; object-src 'none'"
+    if not csp and h.get("content-type", "").startswith("text/html"):
+        # 스크립트는 nonce 가 붙은 것만 (인라인 주입·외부 주입 차단). 'strict-dynamic' 으로 그 스크립트가 불러오는
+        # 카카오 SDK·애드센스는 허용. 'self' https: 는 strict-dynamic 을 모르는 옛 브라우저(iOS 15.0~15.3)용 대체 규칙
+        pol = (f"script-src 'nonce-{nonce}' 'strict-dynamic' 'self' https:; script-src-attr 'none'; "
+               "worker-src 'self'; manifest-src 'self'; form-action 'self'; " + pol)
+    h["Content-Security-Policy"] = (csp + "; " if csp else "") + pol
     h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
     h.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")   # 카카오 공유·광고 새 창은 허용
     if BASE_URL.startswith("https://"):

@@ -155,7 +155,8 @@
         "<span>열려 있는 화면 <em>" + num(l.online) + "</em></span>" +
         "<span>오늘 전송 <em>" + num(l.today.transfers) + "</em> · " + size(l.today.bytes) + "</span>" +
         "<span>오늘 받기 <em>" + num(l.today.downloads) + "</em></span>" +
-        "<span>오늘 가입 <em>" + num(l.today.users_new) + "</em></span>";
+        "<span>오늘 가입 <em>" + num(l.today.users_new) + "</em></span>" +
+        (l.pin_surge && l.pin_surge.on ? '<a class="status-no" href="#system" style="text-decoration:none">번호 대입 의심: 10분 ' + num(l.pin_surge.now) + "번 실패 · IP당 3번으로 제한 중</a>" : "");
     }).catch(function () { });
   }
   function renderDash(s, days) {
@@ -815,13 +816,14 @@
   function updCard(u) {
     var st = u.status, ins = u.installed || {};
     var RES = { up_to_date: ["최신", "status-ok"], updated: ["업데이트함", "status-ok"], updating: ["업데이트 중", "status-wait"],
-      failed: ["확인 실패", "status-no"], rolled_back: ["되돌림", "status-no"] };
+      failed: ["확인 실패", "status-no"], rolled_back: ["되돌림", "status-no"], available: ["승인 대기", "status-wait"], blocked: ["서명 불일치", "status-no"] };
     var r = st ? (RES[st.result] || [st.result, ""]) : null;
     var newer = st && st.latest && st.current && st.latest !== st.current;
     return '<div class="card glass upd" style="margin-bottom:14px"><div class="card-h"><h2>업데이트</h2>' +
       (r ? '<span class="' + r[1] + '">' + esc(r[0]) + "</span>" : "") + "</div>" +
-      '<p class="sub">GitHub lcscom/sendpic 의 main 을 ' + (u.auto ? "3분마다 확인해서 새 버전이 있으면 자동으로 설치해요." : "자동으로 확인하지 않아요 (꺼짐).") +
-      " 새 버전이 실행되지 않으면 이전 버전으로 되돌려요.</p>" +
+      '<p class="sub">GitHub lcscom/sendpic 의 main 을 ' + (!u.auto ? "자동으로 확인하지 않아요 (꺼짐)." : u.approval ? "3분마다 확인만 하고, 설치는 아래 '지금 업데이트'를 눌러야 해요 (승인 모드)." : "3분마다 확인해서 새 버전이 있으면 자동으로 설치해요.") +
+      " 새 버전이 실행되지 않으면 이전 버전으로 되돌려요. " + (u.signed ? "커밋 서명이 /etc/sendpic/allowed_signers 의 키와 맞을 때만 설치해요." :
+        "커밋 서명 확인은 꺼져 있어요 — 서버에 <code>/etc/sendpic/allowed_signers</code> 를 두면 서명된 커밋만 설치해요.") + "</p>" +
       '<dl class="kv" style="margin-top:10px"><dt>실행 중인 버전</dt><dd><code>' + esc(ins.short || "-") + "</code> " + esc(ins.subject || "") +
       (ins.at ? ' <span class="sub">(' + dt(ins.at) + ")</span>" : "") + "</dd>" +
       (st ? "<dt>GitHub 최신</dt><dd><code>" + esc(st.latest || "-") + "</code> " + esc(st.latest_subject || "") + (newer ? ' <span class="status-wait">새 버전 있음</span>' : "") + "</dd>" +
@@ -830,7 +832,8 @@
         : "<dt>업데이트 도구</dt><dd>아직 실행 기록이 없어요. 서버에서 <code>sudo sendpic-update</code> 를 한 번 실행하면 3분 자동 확인과 이 버튼이 켜져요.</dd>") +
       "</dl>" +
       '<div class="kk-check"><button class="chip solid" id="updNow"' + (u.pending ? " disabled" : "") + ">" + (u.pending ? "업데이트 요청됨…" : "지금 업데이트") + "</button>" +
-      '<button class="chip" id="updAuto">' + (u.auto ? "자동 업데이트 끄기" : "자동 업데이트 켜기") + '</button><span id="updRes"></span></div></div>';
+      '<button class="chip" id="updAuto">' + (u.auto ? "자동 업데이트 끄기" : "자동 업데이트 켜기") + "</button>" +
+      (u.auto ? '<button class="chip" id="updAppr">' + (u.approval ? "승인 없이 자동 설치" : "설치 전 승인 받기") + "</button>" : "") + '<span id="updRes"></span></div></div>';
   }
   function updBind(u) {
     $("updNow").onclick = function () {
@@ -841,6 +844,10 @@
     $("updAuto").onclick = function () {
       api("PUT", "/api/admin/settings", { values: { auto_update: !u.auto } }).then(function () { toast(u.auto ? "자동 업데이트를 껐어요" : "자동 업데이트를 켰어요"); route(true); })
         .catch(function (e) { toast(e.message); });
+    };
+    if ($("updAppr")) $("updAppr").onclick = function () {
+      api("PUT", "/api/admin/settings", { values: { update_approval: !u.approval } }).then(function () {
+        toast(u.approval ? "새 버전을 자동으로 설치해요" : "이제 새 버전은 승인한 뒤에 설치해요"); route(true); }).catch(function (e) { toast(e.message); });
     };
     if (u.pending || (u.status && u.status.result === "updating")) updWatch(u);
   }
@@ -862,15 +869,29 @@
     }, 3000);
   }
 
+  // 보안 점검: 배포 설정·방어 장치 상태 (진단 보고서 대응)
+  function secCard(sec) {
+    var L = { ok: ["정상", "status-ok"], warn: ["확인 필요", "status-wait"], bad: ["위험", "status-no"], info: ["안내", ""] };
+    var bad = sec.items.filter(function (x) { return x.level === "bad" || x.level === "warn"; }).length;
+    return '<div class="card glass" style="margin-bottom:14px"><div class="card-h"><h2>보안 점검</h2>' +
+      (bad ? '<span class="status-wait">' + bad + "개 확인 필요</span>" : '<span class="status-ok">모두 정상</span>') + "</div>" +
+      '<ul class="rows">' + sec.items.map(function (x) {
+        var l = L[x.level] || L.info;
+        return '<li><div class="m"><div class="t">' + esc(x.name) + '</div><div class="s" style="white-space:normal">' + esc(x.detail) + "</div></div>" +
+          '<div class="acts"><span class="' + l[1] + '">' + l[0] + "</span></div></li>";
+      }).join("") + "</ul></div>";
+  }
+
   function viewSystem() {
     loading();
-    Promise.all([api("GET", "/api/admin/system"), api("GET", "/api/admin/stats"), api("GET", "/api/admin/backups"), api("GET", "/api/admin/update")]).then(function (r) {
-      var s = r[0], st = r[1], bk = r[2], upd = r[3], yn = function (b) { return b ? "켜짐" : "꺼짐"; };
+    Promise.all([api("GET", "/api/admin/system"), api("GET", "/api/admin/stats"), api("GET", "/api/admin/backups"), api("GET", "/api/admin/update"),
+      api("GET", "/api/admin/security")]).then(function (r) {
+      var s = r[0], st = r[1], bk = r[2], upd = r[3], sec = r[4], yn = function (b) { return b ? "켜짐" : "꺼짐"; };
       var bkList = bk.items.length ? '<ul class="rows">' + bk.items.map(function (b) {
         return '<li><div class="m"><div class="t">' + esc(b.name) + '</div><div class="s">' + size(b.bytes) + " · " + dt(b.at) + '</div></div><div class="acts"><a class="chip" href="/api/admin/backups/' +
           encodeURIComponent(b.name) + '" download>받기</a></div></li>';
       }).join("") + "</ul>" : '<p class="empty">아직 자동 백업이 없어요. 서버가 켜진 뒤 1시간 안에 첫 백업이 만들어져요.</p>';
-      area.innerHTML = updCard(upd) + '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
+      area.innerHTML = secCard(sec) + updCard(upd) + '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
         "<dt>버전</dt><dd>" + esc(s.version) + "</dd><dt>실행 시작</dt><dd>" + dt(s.started) + " (" + ago(s.started) + ")</dd><dt>주소</dt><dd>" + esc(s.base_url) +
         "</dd><dt>Python</dt><dd>" + esc(s.python) + "</dd><dt>OS</dt><dd>" + esc(s.os) + "</dd><dt>DB 크기</dt><dd>" + size(s.db_bytes) +
         "</dd><dt>저장된 파일</dt><dd>" + size(st.stored) + "</dd><dt>디스크</dt><dd>" + size(st.disk.used) + " / " + size(st.disk.total) + "</dd></dl></div>" +

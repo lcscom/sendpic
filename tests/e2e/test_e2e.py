@@ -423,7 +423,10 @@ def test_bot_human_check_flow(base, browser):
         pg.locator("#pinInput").click(force=True); pg.keyboard.type("000000")    # 6자리면 바로 확인
         pg.wait_for_selector(".hc-bg", timeout=5000)                       # 확인 창
         assert pg.locator("#hcTitle").inner_text() == "사람인지 확인할게요"
-        pg.wait_for_selector(".hc-bg", state="detached", timeout=8000)    # 통과하면 닫히고
+        try:
+            pg.wait_for_selector(".hc-bg", state="detached", timeout=8000)    # 통과하면 닫히고
+        except Exception:
+            raise AssertionError("확인 창이 닫히지 않음: " + pg.locator(".hc-err").inner_text() + " / " + pg.locator(".hc-w").inner_text())
         pg.wait_for_selector("#toast:not(.hide)", timeout=5000)            # 원래 요청이 이어져 '번호가 맞지 않아요'
         assert "sp_human" in {k["name"] for k in c.cookies()}
         # 같은 방문에서는 다시 묻지 않음

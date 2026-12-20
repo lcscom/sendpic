@@ -202,6 +202,10 @@ SETTINGS = {
     "auto_update": ("bool", True, "자동 업데이트 (3분마다)", "운영", "GitHub 에 새 버전이 올라오면 3분 안에 받아 설치. 새 버전이 실행되지 않으면 이전 버전으로 자동으로 되돌림"),
     "update_approval": ("bool", False, "업데이트 설치 전 승인", "운영", "켜면 3분마다 새 버전을 확인만 하고, 설치는 관리자가 '지금 업데이트'를 눌러야 해요 (운영 서버 권장: 저장소가 탈취돼도 바로 설치되지 않음)"),
     "pin_surge": ("int", 120, "번호 실패 급증 기준(10분)", "보안", "모든 접속을 합쳐 10분 동안 번호를 이만큼 이상 틀리면 급증으로 보고, IP마다 3번만 허용하고 관리자 화면에 경고. 0이면 끔"),
+    "bot_mode": ("choice:adaptive,always,off", "adaptive", "봇 확인 방식", "봇 방지", "adaptive=자동화 도구 표식·연속 실패·대입 급증 때만 확인, always=번호 받기·비밀번호·신고·관리자 로그인마다 확인, off=끔"),
+    "turnstile_site_key": ("str", "", "Turnstile 사이트 키", "봇 방지", "Cloudflare 대시보드 > Turnstile > 사이트 추가(위젯 모드: 관리형). 넣으면 의심스러운 요청에 '사람 확인' 창을 띄워요"),
+    "turnstile_secret": ("secret", "", "Turnstile 비밀 키", "봇 방지", "같은 화면의 Secret key. 서버가 Cloudflare 에 토큰을 확인할 때만 써요"),
+    "block_automation": ("bool", True, "자동화 도구 차단", "봇 방지", "curl·python-requests·헤드리스 브라우저처럼 보이는 요청: Turnstile 이 있으면 확인을 요구하고, 없으면 거절"),
     "nearby_max": ("int", 6, "같은 망 자동 묶기 최대 기기 수", "보안", "같은 공인 IP에 동시에 이보다 많은 기기가 있으면 회사망·통신사 공유 IP로 보고 '주변 기기' 목록을 보여 주지 않아요 (번호·QR 로는 계속 보냄). 0이면 주변 기기 기능 끔"),
     "backup_keep": ("int", 7, "자동 백업 보관 개수", "운영", "하루 한 번 DB를 자동 백업해 최근 N개를 남김. 0이면 끔"),
     "log_days": ("int", 90, "받기 기록 보관(일)", "운영", "받은 기록·처리 끝난 신고를 이 기간이 지나면 정리 (감사 로그는 1년)"),
@@ -498,6 +502,70 @@ def record_fail(ip, pin=False):
         _gfails.append(time.time())
         if len(_gfails) > 100000:
             del _gfails[:50000]
+
+
+# ---------------------------------------------------------------- 봇 감지 (Cloudflare Turnstile + 자동화 도구 표식)
+# 평소에는 아무것도 묻지 않고, 의심스러울 때만 '사람 확인'을 요구 (adaptive):
+#   ① User-Agent 가 자동화 도구(curl·python-requests·헤드리스 브라우저 등)이거나 비어 있음
+#   ② 브라우저가 navigator.webdriver 를 알림 (X-SP-Auto: 1)
+#   ③ 이 IP 가 최근 10분에 3번 이상 틀림   ④ 번호 대입 급증 중
+# 확인을 통과하면 IP 에 묶인 서명 쿠키(sp_human, 30분)를 줘서 다시 묻지 않음
+AUTOMATION_RE = re.compile(r"curl|wget|python-requests|python-urllib|aiohttp|httpx|go-http-client|java/|okhttp|libwww|"
+                           r"scrapy|headlesschrome|phantomjs|selenium|puppeteer|playwright|node-fetch|axios/|bot\b|spider|crawler", re.I)
+BOT_UA_CHECK = not DEV_INSECURE           # 로컬 개발·테스트(헤드리스 브라우저)에서는 UA 검사만 끔
+HUMAN_SEC = 1800
+TURNSTILE_VERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+if DEV_INSECURE and E("SENDPIC_TURNSTILE_VERIFY"):          # 브라우저 테스트용 가짜 확인 서버 (로컬 개발에서만)
+    TURNSTILE_VERIFY = E("SENDPIC_TURNSTILE_VERIFY")
+
+
+def turnstile_ready() -> bool:
+    return bool(cfg("turnstile_site_key") and cfg("turnstile_secret"))
+
+
+def looks_automated(headers) -> bool:
+    if not BOT_UA_CHECK:
+        return False
+    if headers.get("x-sp-auto") == "1":
+        return True
+    ua = headers.get("user-agent", "")
+    return not ua.strip() or bool(AUTOMATION_RE.search(ua))
+
+
+def _human_tag(ip):
+    return "human:" + hashlib.sha256((ip + "|sp-human").encode()).hexdigest()[:16]
+
+
+def human_ok(cookies, ip) -> bool:
+    return read_cookie(cookies.get("sp_human", "")) == _human_tag(ip)
+
+
+def bot_gate(req, action: str):
+    """민감한 요청 앞에서 호출. 확인이 필요하면 428(+사이트 키) 또는 403"""
+    mode = cfg("bot_mode")
+    if mode == "off":
+        return
+    ip = ip_of(req.headers, req.client)
+    auto = looks_automated(req.headers)
+    recent = [t for t in _fails.get(ip, []) if time.time() - t < FAIL_WINDOW]
+    if not (mode == "always" or auto or len(recent) >= 3 or surge_active()):
+        return
+    if human_ok(req.cookies, ip):
+        return
+    if turnstile_ready():
+        bump("bot_challenge")
+        raise HTTPException(428, "사람인지 확인이 필요해요. 확인을 마치면 이어서 진행해요.",
+                            headers={"X-SP-Challenge": cfg("turnstile_site_key")})
+    if auto and cfg("block_automation"):
+        bump("bot_block")
+        raise HTTPException(403, "자동화 도구로 보이는 요청은 받지 않아요.")
+
+
+def verify_turnstile(token: str, ip: str) -> dict:
+    data = urllib.parse.urlencode({"secret": cfg("turnstile_secret"), "response": token, "remoteip": ip}).encode()
+    r = urllib.request.Request(TURNSTILE_VERIFY, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(r, timeout=8) as f:
+        return json.loads(f.read().decode())
 
 
 # ---------------------------------------------------------------- 공통
@@ -848,6 +916,8 @@ def page(tid=None, req=None):
           f'<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
           f'<meta name="twitter:card" content="summary_large_image">')
     html = tr_html(lang, html)
+    if not tid:   # 첫 화면: 흰 바탕 타일 런처로 시작 (스크립트가 돌기 전에도 깜빡임 없이)
+        html = html.replace(f'<html lang="{lang}">', f'<html lang="{lang}" class="launch-on">', 1)
     html = html.replace("__CONFIG__", conf).replace("__V__", _ver()).replace("<!--OG-->", og)
     html = html.replace('<script>window.SP = ', lang_script(lang) + '<script>window.SP = ')
     resp = nocache(HTMLResponse(with_nonce(html, req)))
@@ -1034,7 +1104,7 @@ def _login_done(kid, nickname, image, nxt=""):
          ON CONFLICT(kakao_id) DO UPDATE SET nickname=excluded.nickname, image=excluded.image,
          last_login=excluded.last_login""", (kid, nickname, image, now, now))
     _welcome(kid)
-    resp = RedirectResponse(nxt or "/", status_code=302)
+    resp = RedirectResponse(nxt or "/#send", status_code=302)   # 로그인은 보내려고 하는 것 → 보내기 화면으로
     set_cookie(resp, "sp_sess", make_cookie(kid, SESSION_SEC), SESSION_SEC)
     resp.delete_cookie("sp_state", path="/")
     return resp
@@ -1551,8 +1621,33 @@ def my(req: Request):
 
 
 # ---------------------------------------------------------------- 받기 (로그인 불필요)
+@app.post("/api/human")
+async def human_check(req: Request):
+    """Turnstile 토큰을 Cloudflare 에 확인하고, 통과하면 30분짜리 '사람 확인' 쿠키를 줌"""
+    _diag_limit(req, "human", 20, 600)
+    if not turnstile_ready():
+        raise HTTPException(400, "사람 확인이 설정되지 않았어요.")
+    token = str((await req.json()).get("token") or "")
+    if not token or len(token) > 4096:
+        raise HTTPException(400, "사람 확인을 다시 해 주세요.")
+    ip = ip_of(req.headers, req.client)
+    try:
+        r = await asyncio.to_thread(verify_turnstile, token, ip)
+    except Exception:
+        raise HTTPException(503, "사람 확인 서버에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.")
+    host = urllib.parse.urlsplit(BASE_URL).hostname or ""
+    if not r.get("success") or (r.get("hostname") and host and r["hostname"] != host and not DEV_INSECURE):
+        bump("bot_fail")
+        raise HTTPException(403, "사람 확인을 통과하지 못했어요. 다시 해 주세요.")
+    bump("bot_pass")
+    resp = JSONResponse({"ok": True})
+    set_cookie(resp, "sp_human", make_cookie(_human_tag(ip), HUMAN_SEC), HUMAN_SEC)
+    return resp
+
+
 @app.post("/api/redeem")
 async def redeem(req: Request):
+    bot_gate(req, "redeem")
     body = await req.json()
     return {"id": redeem_pin(str(body.get("pin", "")).strip(), ip_of(req.headers, req.client))}
 
@@ -1588,6 +1683,7 @@ async def unlock(tid: str, req: Request):
         return {"ok": True}
     ip = ip_of(req.headers, req.client)
     check_blocked(ip)                                       # 번호와 같은 점진적 잠금 적용
+    bot_gate(req, "unlock")
     pw = str((await req.json()).get("password") or "")
     h, _ = await asyncio.to_thread(hash_pw, pw, t["pw_salt"])
     if not hmac.compare_digest(h, t["pw_hash"]):
@@ -2504,6 +2600,7 @@ _report_ips: dict = {}
 
 @app.post("/api/r/{tid}/report")
 async def report(tid: str, req: Request):
+    bot_gate(req, "report")
     t = live_transfer(tid)
     body = await req.json()
     reason = body.get("reason")
@@ -2599,6 +2696,9 @@ def admin_security(req: Request):
          (" · 커밋 서명 확인 켜짐" if _signers_ok() else " · 커밋 서명 확인 꺼짐 (/etc/sendpic/allowed_signers 없음)")),
         ("pin", "bad" if _surge["on"] else ("ok" if cfg("pin_surge") > 0 else "warn"), "번호 대입 감시",
          ("지금 급증 중 — IP당 3번으로 제한" if _surge["on"] else f"10분 {cfg('pin_surge')}번 넘으면 경보") if cfg("pin_surge") > 0 else "꺼짐"),
+        ("bot", ("ok" if turnstile_ready() else "warn") if cfg("bot_mode") != "off" else "warn", "봇 감지",
+         ("꺼짐" if cfg("bot_mode") == "off" else ({"adaptive": "의심스러울 때만 사람 확인", "always": "민감한 요청마다 사람 확인"}[cfg("bot_mode")] +
+          (" · Cloudflare Turnstile 연결됨" if turnstile_ready() else " · Turnstile 키 없음 — 자동화 도구 표식만 막아요 (연동에서 키 입력)")))),
         ("nearby", "ok" if cfg("nearby_max") > 0 else "info", "주변 기기 자동 묶기",
          f"같은 IP 기기 {cfg('nearby_max')}대 이하일 때만" if cfg("nearby_max") > 0 else "꺼짐"),
     ]
@@ -2611,6 +2711,7 @@ async def admin_login(req: Request):
         raise HTTPException(400, "관리자 비밀번호가 설정되지 않았어요. SENDPIC_ADMIN_PASSWORD 를 넣거나 카카오 관리자 계정으로 로그인하세요.")
     ip = ip_of(req.headers, req.client)
     check_blocked(ip)
+    bot_gate(req, "admin_login")
     pw = str((await req.json()).get("password") or "")
     if not admin_pw_ok(pw):
         record_fail(ip)
@@ -2763,7 +2864,7 @@ def admin_export(what: str, req: Request, days: int = 90):
     who = require_admin(req)
     iso = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""   # noqa: E731
     if what == "daily":
-        keys = ("transfers", "bytes", "texts", "downloads", "users_new", "ad_imp", "ad_clk", "reports", "p2p_try", "p2p_ok", "p2p_fail", "net_switch")
+        keys = ("transfers", "bytes", "texts", "downloads", "users_new", "ad_imp", "ad_clk", "reports", "p2p_try", "p2p_ok", "p2p_fail", "net_switch", "bot_challenge", "bot_pass", "bot_block")
         days = max(1, min(days, 400))
         out = []
         for i in range(days - 1, -1, -1):
@@ -2771,7 +2872,7 @@ def admin_export(what: str, req: Request, days: int = 90):
             vals = {r["key"]: r["n"] for r in q("SELECT key, n FROM daily WHERE day=?", (d,))}
             out.append([d] + [vals.get(k, 0) for k in keys])
         resp = _csv("daily", ["날짜", "새 전송", "올린 용량(바이트)", "텍스트", "받기", "새 사용자", "광고 노출", "광고 클릭", "신고",
-                              "직접 전송 시도", "직접 전송 성공", "직접 전송 실패", "망 전환"], out)
+                              "직접 전송 시도", "직접 전송 성공", "직접 전송 실패", "망 전환", "사람 확인 요청", "사람 확인 통과", "봇 차단"], out)
     elif what == "transfers":
         _, rows = _admin_transfer_rows(100000)
         resp = _csv("transfers", ["ID", "보낸 사람", "회원번호", "종류", "상태", "파일 수", "용량(바이트)", "받기", "올린 시각", "만료", "신고", "비밀번호"],
@@ -3399,6 +3500,10 @@ def pin_link(pin: str, req: Request):
     """QR 스캔용: s.withpic.app/123456 → 받기 화면으로 바로 이동"""
     if not PIN_RE.match(pin):
         raise HTTPException(404)
+    try:
+        bot_gate(req, "redeem")
+    except HTTPException as e:   # 사람 확인이 필요하면 받기 화면에서 확인 뒤 이 번호로 이어서
+        return RedirectResponse(f"/?p={pin}" if e.status_code == 428 else "/?e=bot", status_code=302)
     try:
         tid = redeem_pin(pin, ip_of(req.headers, req.client))
     except HTTPException as e:

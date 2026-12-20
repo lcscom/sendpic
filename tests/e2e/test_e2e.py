@@ -36,8 +36,23 @@ def _free_port():
 def base():
     port = _free_port()
     data = tempfile.mkdtemp(prefix="sendpic-e2e-")
+    # 가짜 Turnstile 확인 서버: token 'tok' 만 통과
+    import http.server, json as _j, threading
+
+    class _V(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("content-length", 0))).decode()
+            ok = "response=tok" in body
+            out = _j.dumps({"success": ok, "hostname": "127.0.0.1"}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+    vs = http.server.HTTPServer(("127.0.0.1", 0), _V)
+    threading.Thread(target=vs.serve_forever, daemon=True).start()
     env = dict(os.environ, SENDPIC_DATA=data, SENDPIC_DEV="1", SENDPIC_BASE_URL=f"http://127.0.0.1:{port}",
-               SENDPIC_MIN_FREE_GB="0", SENDPIC_SECRET="e2e", SENDPIC_ADMIN_PASSWORD="e2e-admin")
+               SENDPIC_MIN_FREE_GB="0", SENDPIC_SECRET="e2e", SENDPIC_ADMIN_PASSWORD="e2e-admin",
+               SENDPIC_TURNSTILE_VERIFY=f"http://127.0.0.1:{vs.server_port}/verify")
     proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--port", str(port)], cwd=ROOT, env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     url = f"http://127.0.0.1:{port}"
@@ -146,10 +161,10 @@ def test_send_and_receive(base, browser, lang, size):
     except Exception:
         pass
     sp = _page(snd, errs)
-    sp.goto(base + "/")
+    sp.goto(base + "/"); sp.click('.ltile[data-go="send"]')
     sp.wait_for_selector("#home")
     assert sp.get_attribute("html", "lang") == lang
-    assert sp.locator(".lang-sel").first.input_value() == lang
+    assert sp.locator(".lang-sel:visible").first.input_value() == lang
     _check(sp, lang, f"{tag} 홈", allow_korean=("한국어",))
     _axe(sp, f"{tag} 홈")
     sp.screenshot(path=str(SHOTS / f"{tag}_1_home.png"), full_page=True)
@@ -180,7 +195,7 @@ def test_send_and_receive(base, browser, lang, size):
 
     # 3) 다른 기기(같은 언어)에서 번호로 받기
     rcv = _ctx(browser, lang, size); rp = _page(rcv, errs)
-    rp.goto(base + "/")
+    rp.goto(base + "/"); rp.click('.ltile[data-go="send"]')
     rp.click('.tab[data-tab="recv"]')
     rp.wait_for_selector("#cells", state="visible")
     _check(rp, lang, f"{tag} 번호 넣기", allow_korean=("한국어",))
@@ -216,7 +231,7 @@ def test_send_and_receive(base, browser, lang, size):
     assert sorted(z.namelist()) == ["notes.bin", "photo0.png", "photo1.png", "photo2.png"]
 
     # 보낸 사람: 내 전송 카드 → 번호 받기 → 더 보기 메뉴
-    sp.goto(base + "/"); sp.click('.tab[data-tab="mine"]'); sp.wait_for_selector(".mcard")
+    sp.goto(base + "/"); sp.click('.ltile[data-go="send"]'); sp.click('.tab[data-tab="mine"]'); sp.wait_for_selector(".mcard")
     assert sp.locator(".mcard .mthumb img").count() >= 1
     sp.locator('.mcard [data-a="pin"]').first.click(); sp.wait_for_selector(".mcard.pinned .livepin b")
     assert re.fullmatch(r"\d{6}", sp.inner_text(".mcard.pinned .livepin b"))
@@ -229,7 +244,7 @@ def test_send_and_receive(base, browser, lang, size):
     sp.click("#shCloseM")
 
     # 받은 기기의 받기 탭에 '이 기기에서 받은 전송'으로 남음 → 누르면 번호 없이 다시 열림
-    rp.goto(base + "/")
+    rp.goto(base + "/"); rp.click('.ltile[data-go="send"]')
     rp.click('.tab[data-tab="recv"]')
     rp.wait_for_selector("#recent:not(.hide)")
     assert rp.locator("#recentList li").count() == 1
@@ -260,7 +275,7 @@ def test_paste_sends(base, browser):
     pg.wait_for_selector("#sending:not(.hide)")
     pg.wait_for_function("() => /paste-\\d{8}-\\d{6}\\.png/.test(document.querySelector('#sFiles').textContent)")
     # 입력 칸에 붙여 넣는 건 가로채지 않음
-    pg.goto(base + "/"); pg.click('.tab[data-tab="recv"]')
+    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]'); pg.click('.tab[data-tab="recv"]')
     pg.evaluate("""() => { const dt = new DataTransfer(); dt.setData('text/plain', '123');
                          document.querySelector('#pinInput').dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true})); }""")
     assert not pg.is_visible("#taText")
@@ -272,8 +287,8 @@ def test_paste_sends(base, browser):
 def test_language_switch_and_privacy(base, browser, lang):
     errs = []
     c = _ctx(browser, "ko", "desktop"); pg = _page(c, errs)
-    pg.goto(base + "/")
-    pg.locator(".lang-sel").first.select_option(lang)
+    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]')
+    pg.locator(".lang-sel:visible").first.select_option(lang)
     pg.wait_for_function(f"() => document.documentElement.lang === '{lang}'")
     assert any(k["name"] == "sp_lang" and k["value"] == lang for k in c.cookies())
     pg.goto(base + "/privacy")
@@ -287,7 +302,7 @@ def test_hero_text_ticket_picks(base, browser):
     """첫 화면 '받을 번호가 있어요' → 받기 탭, 텍스트 받기 링크 누르기, 티켓 '준비 완료', 픽 카드 '가장 저렴'"""
     errs = []
     c = _ctx(browser, "ko", "phone"); pg = _page(c, errs)
-    pg.goto(base + "/")
+    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]')
     pg.wait_for_selector("#sendLogin:not(.hide) .demo")
     _axe(pg, "첫 화면")
     pg.click("#haveCode")
@@ -309,7 +324,7 @@ def test_hero_text_ticket_picks(base, browser):
     # 받으면 보낸 쪽 티켓이 '받음'으로
     s.wait_for_selector("#sTk.got", timeout=10000)
 
-    s.goto(base + "/"); s.click("#pickChip"); s.wait_for_selector(".pick-pk .pkc")
+    s.goto(base + "/"); s.click('.ltile[data-go="send"]'); s.click("#pickChip"); s.wait_for_selector(".pick-pk .pkc")
     assert s.locator(".pkc.best .pk-badge").count() == 1
     c.close(); sc.close()
     assert not errs, errs
@@ -337,11 +352,12 @@ def test_shrink_memo_theme(base, browser):
     with Image.open(io.BytesIO(r.request.get(f"{base}/d/{tid}/{f['id']}").body())) as im:
         assert max(im.size) == 2560
     # 테마: 어둡게 고르면 기기 설정(밝게)과 상관없이 어두운 배경
-    r.goto(base + "/"); r.locator(".theme-sel").first.select_option("dark")
+    r.goto(base + "/"); r.click('.ltile[data-go="send"]'); r.locator(".theme-sel:visible").first.select_option("dark")
     bg = r.evaluate("getComputedStyle(document.body).backgroundColor")
     assert bg in ("rgb(10, 13, 26)",), bg
-    r.reload(); assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"
-    r.locator(".theme-sel").first.select_option("")
+    r.reload(); assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"   # 첫 화면은 항상 흰 바탕
+    r.click('.ltile[data-go="send"]'); assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"
+    r.locator(".theme-sel:visible").first.select_option("")
     assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(242, 244, 248)"
     c.close()
     assert not errs, errs
@@ -355,14 +371,14 @@ def test_random_and_all_themes(base, browser):
     c = _ctx(browser, "ko-KR", "phone", theme=None); pg = c.new_page()
     errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
     csp = []; pg.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text or "Refused to" in m.text else None)
-    pg.goto(base + "/")
+    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]')
     t1 = pg.evaluate("document.documentElement.getAttribute('data-theme')")
     assert t1 in THEME_NAMES, t1
-    assert pg.locator(".theme-sel").first.input_value() == "random"
-    pg.reload(); assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == t1
+    assert pg.locator(".theme-sel:visible").first.input_value() == "random"
+    pg.reload(); pg.click('.ltile[data-go="send"]'); assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == t1
     pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
     for t in THEME_NAMES + ["light", "dark"]:
-        pg.evaluate(f"localStorage.setItem('sp_theme', '{t}')"); pg.goto(base + "/"); pg.wait_for_selector("#sendReady:not(.hide)")
+        pg.evaluate(f"localStorage.setItem('sp_theme', '{t}')"); pg.goto(base + "/"); pg.click('.ltile[data-go="send"]'); pg.wait_for_selector("#sendReady:not(.hide)")
         dt = pg.evaluate("document.documentElement.getAttribute('data-theme')")
         assert dt == (t if t in THEME_NAMES else None), (t, dt)
         _axe(pg, f"테마 {t}")
@@ -384,3 +400,60 @@ def test_random_and_all_themes(base, browser):
     c2.close()
     assert not errs, errs
     assert not csp, csp       # CSP 위반 0건
+
+
+TS_STUB = ("window.turnstile={render:function(el,o){el.textContent='stub';setTimeout(function(){o.callback('tok')},300);return 1},"
+           "remove:function(){},reset:function(){}};")
+
+
+def test_bot_human_check_flow(base, browser):
+    """봇 감지: 서버가 사람 확인을 요구하면 확인 창 → /api/human → 같은 요청을 이어서 (CSP 아래에서)"""
+    c = _ctx(browser, "ko-KR", "phone")
+    c.route("https://challenges.cloudflare.com/**", lambda r: r.fulfill(status=200, content_type="application/javascript", body=TS_STUB))
+    adm = c.request
+    assert adm.post(base + "/api/admin/login", data={"password": "e2e-admin"}).ok
+    assert adm.put(base + "/api/admin/settings", data={"values": {"bot_mode": "always", "turnstile_site_key": "0x4AAAAAAAsite",
+                                                                   "turnstile_secret": "0x4AAAAAAAsecret"}}).ok
+    try:
+        pg = c.new_page()
+        errs, csp = [], []
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text else None)
+        pg.goto(base + "/"); pg.click('.ltile[data-go="send"]'); pg.click('.tab[data-tab="recv"]'); pg.wait_for_selector("#cells", state="visible")
+        pg.locator("#pinInput").click(force=True); pg.keyboard.type("000000")    # 6자리면 바로 확인
+        pg.wait_for_selector(".hc-bg", timeout=5000)                       # 확인 창
+        assert pg.locator("#hcTitle").inner_text() == "사람인지 확인할게요"
+        pg.wait_for_selector(".hc-bg", state="detached", timeout=8000)    # 통과하면 닫히고
+        pg.wait_for_selector("#toast:not(.hide)", timeout=5000)            # 원래 요청이 이어져 '번호가 맞지 않아요'
+        assert "sp_human" in {k["name"] for k in c.cookies()}
+        # 같은 방문에서는 다시 묻지 않음
+        pg.wait_for_timeout(600); pg.locator("#pinInput").click(force=True); pg.keyboard.type("111111")
+        pg.wait_for_timeout(800); assert pg.locator(".hc-bg").count() == 0
+        assert not errs, errs
+        assert not csp, csp
+    finally:
+        adm.put(base + "/api/admin/settings", data={"values": {"bot_mode": "adaptive", "turnstile_site_key": "", "turnstile_secret": ""}})
+        c.close()
+
+
+def test_launcher_first_screen(base, browser):
+    """첫 화면: 테마·다크 모드와 상관없이 흰 바탕 타일. 타일을 누르면 해당 화면 + 고른 테마"""
+    c = browser.new_context(viewport={"width": 390, "height": 844}, locale="ko-KR", color_scheme="dark")
+    pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(base + "/"); pg.evaluate("localStorage.setItem('sp_theme','ocean')"); pg.goto(base + "/")
+    assert pg.locator("#launch").is_visible() and not pg.locator("#home").is_visible()
+    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"
+    assert pg.evaluate("document.documentElement.getAttribute('data-theme')") is None
+    assert pg.locator(".ltile").count() == 6
+    _axe(pg, "첫 화면 런처")
+    pg.click('.ltile[data-go="recv"]')
+    pg.wait_for_selector("#cells", state="visible")
+    assert not pg.locator("#launch").is_visible()
+    assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == "ocean"
+    pg.goto(base + "/"); assert pg.locator("#launch").is_visible()           # 처음으로 오면 다시 런처
+    pg.click('.ltile[data-go="mine"]'); pg.wait_for_selector("#sendLogin:not(.hide)")   # 로그인 전 → 로그인 안내
+    for lang in ("en-US", "ja-JP"):
+        c2 = _ctx(browser, lang, "desktop"); p2 = c2.new_page(); p2.goto(base + "/")
+        _check(p2, lang, f"런처 {lang}", allow_korean=("한국어",)); c2.close()
+    c.close()
+    assert not errs, errs

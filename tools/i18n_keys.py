@@ -1,4 +1,4 @@
-"""번역 키 추출: 앱(app.js T()), 화면(index.html·privacy.html), 서버 사용자 메시지(i18n_catalog.SERVER_KEYS 와 신고 사유 등)
+"""번역 키 추출: 앱(app.js·human.js T()), 화면(index.html·privacy.html), 서버 사용자 메시지(i18n_catalog.SERVER_KEYS 와 신고 사유 등)
    python3 tools/i18n_keys.py          → 키 목록
    python3 tools/i18n_keys.py --check  → 사전에 빠졌거나 자리표시자({n} 등)가 다른 번역이 있으면 실패 (CI)"""
 import re, sys, json
@@ -10,7 +10,7 @@ HAN = re.compile(r"[가-힣]")
 
 
 def js_keys():
-    src = (ROOT / "static/app.js").read_text(encoding="utf-8")
+    src = "\n".join((ROOT / "static" / f).read_text(encoding="utf-8") for f in ("app.js", "human.js"))
     return {m.encode().decode("unicode_escape") if "\\u" in m else m.replace('\\"', '"')
             for m in re.findall(r'T\("((?:[^"\\]|\\.)*)"', src)
             # T(조건 ? "가" : "나") 처럼 첫 인자가 삼항식인 경우도

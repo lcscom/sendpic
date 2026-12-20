@@ -29,6 +29,20 @@
   </header>
   <div class="notice hide" id="notice" role="status"><a id="noticeText"></a><button id="noticeX" aria-label="공지 닫기">닫기</button></div>
 
+  <!-- 첫 화면: 흰 바탕 타일 (테마와 상관없이 항상 깔끔하게) -->
+  <section id="launch" class="launch" aria-labelledby="launchTitle">
+    <h1 class="launch-t" id="launchTitle">무엇을 할까요?</h1>
+    <div class="ltiles">
+      <button class="ltile lbig" type="button" data-go="send"><span class="li"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 16V4M7 9l5-5 5 5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg></span><span class="ln">파일 보내기</span><span class="ls">고르는 즉시 6자리 번호와 QR이 나와요</span></button>
+      <button class="ltile" type="button" data-go="recv"><span class="li c2"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg></span><span class="ln">번호로 받기</span><span class="ls">로그인 없이 6자리만</span></button>
+      <button class="ltile" type="button" data-go="scan"><span class="li c3"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"/></svg></span><span class="ln">QR로 받기</span><span class="ls">카메라로 찍어서</span></button>
+      <button class="ltile" type="button" data-go="text"><span class="li c4"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 6h14M5 11h14M5 16h9"/></svg></span><span class="ln">텍스트·링크</span><span class="ls">메모나 주소 보내기</span></button>
+      <button class="ltile" type="button" data-go="near"><span class="li c5"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 9.5a13 13 0 0 1 18 0M6.5 13a8 8 0 0 1 11 0M10 16.5a3 3 0 0 1 4 0"/><circle cx="12" cy="19.5" r="1.2" fill="currentColor"/></svg></span><span class="ln">같은 Wi-Fi</span><span class="ls" id="lNear">주변 기기에 바로</span></button>
+      <button class="ltile" type="button" data-go="mine" id="lMine"><span class="li c6"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg></span><span class="ln" id="lMineN">로그인</span><span class="ls" id="lMineS">카카오·구글로 시작</span></button>
+    </div>
+    <p class="foot-links launch-foot"><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
+  </section>
+
   <!-- 홈 -->
   <main id="home" class="view home">
     <div class="col-main">
@@ -317,6 +331,7 @@
 <div class="toast hide" id="toast" role="status" aria-live="polite"></div>
 
 <script>window.SP = __CONFIG__;</script>
+<script src="/static/human.js?v=__V__"></script>
 <script src="/static/app.js?v=__V__"></script>
 </body>
 </html>

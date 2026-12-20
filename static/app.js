@@ -3,6 +3,8 @@
 (function () {
   "use strict";
   var C = window.SP || {}, BASE = C.base, PIN_TTL = C.pinTtl || 30;
+  // 첫 화면 런처(흰 바탕 타일)가 떠 있는 동안은 테마를 적용하지 않음 — 타일을 누르면 그때부터
+  var LAUNCH = document.documentElement.className.indexOf("launch-on") >= 0;
   var P2P_MAX = 1024 * 1024 * 1024;  // 직접 전송은 받는 기기 메모리에 모으므로 1GB까지
   var CHUNK = 8 * 1024 * 1024;        // 서버가 정해 주는 조각 크기의 기본값 (Cloudflare 100MB 제한 이하)
   var IS_MOBILE = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -76,12 +78,16 @@
     var t = $("toast"); t.textContent = msg; t.className = "toast" + (kind ? " " + kind : ""); show(t, true);
     clearTimeout(toastT); toastT = setTimeout(function () { show(t, false); }, 2600);
   }
-  function api(method, url, body) {
+  function api(method, url, body, retried) {
+    var H = window.SPHuman;
     return fetch(url, {
       method: method, credentials: "same-origin",
-      headers: body ? { "Content-Type": "application/json" } : {},
+      headers: H ? H.headers(body ? { "Content-Type": "application/json" } : {}) : (body ? { "Content-Type": "application/json" } : {}),
       body: body ? JSON.stringify(body) : undefined
     }).then(function (r) {
+      // 봇 감지: 서버가 사람 확인을 요구하면 확인 창 → 통과 뒤 같은 요청을 한 번 더
+      var key = H && !retried ? H.challengeOf(r) : "";
+      if (key) return H.solve(key).then(function () { return api(method, url, body, true); });
       return r.text().then(function (t) {
         var j = {}; try { j = t ? JSON.parse(t) : {}; } catch (e) { }
         if (!r.ok) { var e = new Error(j.detail || T("요청을 처리하지 못했어요 ({code})", { code: r.status })); e.status = r.status; throw e; }
@@ -207,6 +213,7 @@
   function loadMe() {
     return api("GET", "/api/me").then(function (r) {
       me = r.user;
+      launchPaint();
       var acc = $("account");
       if (me) {
         var picksTxt = T("{n}픽", { n: me.picks || 0 }), nick = me.nickname || "";
@@ -234,7 +241,15 @@
   }
 
   // ---------------------------------------------------------- 탭
+  function leaveLaunch() {
+    if (!LAUNCH) return;
+    LAUNCH = false;
+    document.documentElement.className = document.documentElement.className.replace(/\s*launch-on/, "");
+    applyTheme(THEME);
+    try { window.scrollTo(0, 0); } catch (e) { }
+  }
   function setTab(name) {
+    leaveLaunch();
     var tabs = document.querySelectorAll(".tab"), panes = document.querySelectorAll(".pane"), i;
     for (i = 0; i < tabs.length; i++) tabs[i].setAttribute("aria-selected", tabs[i].getAttribute("data-tab") === name ? "true" : "false");
     for (i = 0; i < panes.length; i++) show(panes[i], panes[i].getAttribute("data-pane") === name);
@@ -244,6 +259,24 @@
   document.querySelector(".tabs").addEventListener("click", function (e) {
     var b = closest(e.target, ".tab"); if (b) setTab(b.getAttribute("data-tab"));
   });
+  // 런처 타일
+  $("launch").addEventListener("click", function (e) {
+    var b = closest(e.target, ".ltile"); if (!b) return;
+    var go = b.getAttribute("data-go");
+    if (go === "send") setTab("send");
+    else if (go === "recv") setTab("recv");
+    else if (go === "scan") { setTab("recv"); if ($("scanBtn").className.indexOf("hide") < 0) $("scanBtn").click(); }
+    else if (go === "text") { setTab("send"); if (me) $("textBtn").click(); }
+    else if (go === "near") {
+      setTab("send");
+      setTimeout(function () { var n = document.querySelector(".near"); if (n && n.scrollIntoView) n.scrollIntoView({ block: "start", behavior: "smooth" }); }, 60);
+    } else if (go === "mine") setTab(me ? "mine" : "send");
+  });
+  function launchPaint() {
+    if (!$("lMineN")) return;
+    $("lMineN").textContent = me ? T("내 전송") : T("로그인");
+    $("lMineS").textContent = me ? T("보낸 파일 관리") : T("카카오·구글로 시작");
+  }
 
   // 옵션 세그먼트
   var opts = { ttl: 604800, dl: 0 };
@@ -291,6 +324,7 @@
     blocked: T("이용이 제한된 계정이에요. 문의처로 연락해 주세요."),
     nokakao: T("카카오 로그인이 아직 준비되지 않았어요. 잠시 뒤 다시 해 주세요."),
     nogoogle: T("구글 로그인이 아직 준비되지 않았어요. 잠시 뒤 다시 해 주세요."),
+    bot: T("자동화 도구로 보이는 요청은 받지 않아요."),
     share: T("공유한 항목을 받지 못했어요. SendPic을 한 번 연 뒤 다시 공유하세요.")
   };
   $("pinLead").textContent = T("보내는 사람 화면의 번호예요. {s}초마다 바뀌니 지금 보이는 번호를 넣으세요.", { s: PIN_TTL });
@@ -323,7 +357,8 @@
     return r;
   }
   function applyTheme(t) {
-    if (t === "random") t = randomTheme();
+    if (LAUNCH) t = "light";
+    else if (t === "random") t = randomTheme();
     var th = themeOf(t), base = th[3];
     var mq = base === "dark" ? "all" : base === "light" ? "not all" : "(prefers-color-scheme: dark)";
     for (var i = 0; i < document.styleSheets.length; i++) {
@@ -455,6 +490,8 @@
     toast(msg, "warn"); history.replaceState(null, "", "/");
   }
   else if (location.hash === "#recv") setTab("recv");
+  else if (location.hash === "#send") setTab("send");
+  else if (location.hash === "#mine") loadMe().then(function () { setTab(me ? "mine" : "send"); });
 
   // ---------------------------------------------------------- 받기: 번호 입력
   var pinInput = $("pinInput"), cells = $("cells").children, redeeming = false;
@@ -532,6 +569,13 @@
       }).then(function () { redeeming = false; $("pinGo").textContent = T("파일 받기"); });
   }
   paintCells();
+  // QR 링크(/123456)에서 사람 확인이 필요해 넘어온 경우: 번호를 채우고 바로 받기 (확인 창은 api 가 띄움)
+  (function () {
+    var p = (location.search.match(/[?&]p=(\d{6})(?:&|$)/) || [])[1];
+    if (!p) return;
+    try { history.replaceState(null, "", "/"); } catch (e) { }
+    pinInput.value = p; paintCells(); redeem(p);
+  })();
 
   // ---------------------------------------------------------- 받기 화면
   var recvData = null, recvTimer = null, p2pGot = {}, p2pActive = false;
@@ -1099,6 +1143,7 @@
     });
   }
   function startSend(items) {
+    leaveLaunch();
     if (!items.length || !opts.photo) return startSend0(items);
     var imgs = items.filter(function (x) { return /^image\//.test(x.file.type); }).length;
     if (!imgs) return startSend0(items);
@@ -1792,6 +1837,7 @@
         '</span><span class="nm">' + esc(p.alias) + '</span><span class="dv">' + esc(p.device) + "</span></button>";
     }).join("");
     show($("peersEmpty"), !peers.length);
+    if ($("lNear")) $("lNear").textContent = peers.length ? T("주변 기기 {n}대", { n: peers.length }) : T("주변 기기에 바로");
     // 공유 IP(회사망·통신사)라 목록을 숨긴 경우 이유를 알려 줌
     var hint = $("peersEmpty").querySelector(".hint");
     if (!hint.__orig) hint.__orig = hint.textContent;

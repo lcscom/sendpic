@@ -5,6 +5,9 @@ LANGS = ["ko", "en", "zh", "ja", "es"]
 
 # 서버가 보내는 사용자용 오류 메시지 (한국어 템플릿과 맞춰 응답 직전에 번역)
 SERVER_KEYS = [
+    "사람인지 확인이 필요해요. 확인을 마치면 이어서 진행해요.", "사람 확인이 설정되지 않았어요.", "사람 확인을 다시 해 주세요.",
+    "사람 확인 서버에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.", "사람 확인을 통과하지 못했어요. 다시 해 주세요.",
+    "자동화 도구로 보이는 요청은 받지 않아요.",
     "카카오 로그인이 필요합니다.",
     "이용이 제한된 계정이에요. 문의처로 연락해 주세요.",
     "번호를 너무 많이 틀렸어요. {mins}분 뒤에 다시 넣으세요.",
@@ -66,6 +69,31 @@ BLOCK_PARTS = [
 ]
 
 CATALOG = {
+    'QR로 받기': ('Receive by QR', '扫码接收', 'QRで受け取る', 'Recibir con QR'),
+    '같은 Wi-Fi': ('Same Wi-Fi', '同一 Wi-Fi', '同じWi-Fi', 'Misma Wi-Fi'),
+    '고르는 즉시 6자리 번호와 QR이 나와요': ('Get a 6-digit code and QR the moment you pick', '选好文件立即生成 6 位取件码和二维码', '選んだ瞬間に6桁の番号とQRが出ます', 'Al elegir, obtienes al instante un código de 6 dígitos y un QR'),
+    '로그인': ('Log in', '登录', 'ログイン', 'Iniciar sesión'),
+    '로그인 없이 6자리만': ('Just 6 digits, no login', '无需登录，只要 6 位数字', 'ログイン不要、6桁だけ', 'Solo 6 dígitos, sin iniciar sesión'),
+    '메모나 주소 보내기': ('Send a note or link', '发送备注或链接', 'メモやURLを送る', 'Envía una nota o un enlace'),
+    '무엇을 할까요?': ('What would you like to do?', '要做什么？', '何をしますか？', '¿Qué quieres hacer?'),
+    '번호로 받기': ('Receive with code', '用取件码接收', '番号で受け取る', 'Recibir con código'),
+    '보낸 파일 관리': ('Manage what you sent', '管理已发送的文件', '送ったファイルを管理', 'Gestiona lo que enviaste'),
+    '주변 기기 {n}대': ('{n} {n|device|devices} nearby', '附近有 {n} 台设备', '近くの端末 {n}台', '{n} {n|dispositivo|dispositivos} cerca'),
+    '주변 기기에 바로': ('Straight to nearby devices', '直接发到附近设备', '近くの端末へ直接', 'Directo a dispositivos cercanos'),
+    '카메라로 찍어서': ('Scan with your camera', '用相机扫描', 'カメラで読み取る', 'Escanea con la cámara'),
+    '카카오·구글로 시작': ('Start with Kakao or Google', '用 Kakao 或 Google 开始', 'カカオ・Googleではじめる', 'Empieza con Kakao o Google'),
+    '텍스트·링크': ('Text & links', '文本·链接', 'テキスト・リンク', 'Texto y enlaces'),
+    '사람 확인 중 문제가 생겼어요. 다시 해 주세요.': ('Something went wrong with the human check. Please try again.', '人机验证出错，请重试。', '確認中に問題が起きました。もう一度お試しください。', 'Hubo un problema con la verificación. Inténtalo de nuevo.'),
+    '사람 확인을 불러오지 못했어요. 연결을 확인하고 다시 해 주세요.': ("Couldn't load the human check. Check your connection and try again.", '无法加载人机验证，请检查网络后重试。', '確認画面を読み込めませんでした。接続を確認してもう一度お試しください。', 'No se pudo cargar la verificación. Revisa tu conexión e inténtalo de nuevo.'),
+    '사람 확인을 취소했어요.': ('Human check cancelled.', '已取消人机验证。', '確認をキャンセルしました。', 'Verificación cancelada.'),
+    '사람 확인을 통과하지 못했어요. 다시 해 주세요.': ("The human check didn't pass. Please try again.", '未通过人机验证，请重试。', '確認に通りませんでした。もう一度お試しください。', 'No se superó la verificación. Inténtalo de nuevo.'),
+    '사람인지 확인할게요': ("Quick check that you're human", '确认一下你是真人', '人間かどうか確認します', 'Comprobemos que eres una persona'),
+    '자동 프로그램이 번호를 맞히지 못하게 잠깐 확인해요. 보통 저절로 끝나요.': ("A quick check so automated programs can't guess codes. It usually finishes on its own.", '为防止自动程序猜测取件码，需要简单确认，通常会自动完成。', '自動プログラムが番号を当てられないよう少し確認します。たいてい自動で終わります。', 'Una comprobación rápida para que los programas automáticos no adivinen códigos. Suele terminar sola.'),
+    '자동화 도구로 보이는 요청은 받지 않아요.': ("Requests that look automated aren't accepted.", '不接受看起来来自自动化工具的请求。', '自動化ツールと思われるリクエストは受け付けません。', 'No se aceptan solicitudes que parecen automatizadas.'),
+    '사람인지 확인이 필요해요. 확인을 마치면 이어서 진행해요.': ("We need to check that you're human. Once done, we'll continue.", '需要确认你是真人，完成后将继续。', '人間かどうかの確認が必要です。確認が済むと続行します。', 'Necesitamos comprobar que eres una persona. Después continuaremos.'),
+    '사람 확인이 설정되지 않았어요.': ("Human check isn't set up.", '尚未设置人机验证。', '確認機能が設定されていません。', 'La verificación no está configurada.'),
+    '사람 확인을 다시 해 주세요.': ('Please do the human check again.', '请重新进行人机验证。', 'もう一度確認してください。', 'Repite la verificación, por favor.'),
+    '사람 확인 서버에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.': ("Couldn't reach the verification server. Please try again shortly.", '无法连接验证服务器，请稍后再试。', '確認サーバーに接続できませんでした。しばらくしてからお試しください。', 'No se pudo contactar con el servidor de verificación. Inténtalo en un momento.'),
     '이 인터넷은 여러 사람이 함께 쓰는 주소라 주변 기기를 보여 주지 않아요. 번호나 QR로 보내세요.': ("This network address is shared by many people, so nearby devices aren't shown. Send with a code or QR instead.", '此网络地址由许多人共用，因此不显示附近设备。请用取件码或二维码发送。', 'このネットワークは多くの人が共有するアドレスのため、近くの端末を表示しません。番号かQRで送ってください。', 'Esta dirección de red la comparten muchas personas, así que no mostramos dispositivos cercanos. Envía con un código o QR.'),
     '주변 기기 찾기가 꺼져 있어요. 번호나 QR로 보내세요.': ('Nearby devices are turned off. Send with a code or QR instead.', '附近设备功能已关闭。请用取件码或二维码发送。', '近くの端末の検出はオフです。番号かQRで送ってください。', 'La búsqueda de dispositivos cercanos está desactivada. Envía con un código o QR.'),
     '랜덤 테마': ('Random theme', '随机主题', 'ランダムテーマ', 'Tema aleatorio'),

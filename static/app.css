@@ -1008,3 +1008,48 @@ html[data-theme="xmas"] .top{padding-top:10px}
 .th-sw b{position:absolute;right:10px;bottom:10px;width:22px;height:22px;border-radius:50%}
 .th-n{display:block;font-weight:700;font-size:14px;margin:8px 2px 0}
 .th-d{display:block;font-size:12px;color:var(--ink-3);margin:0 2px 2px}
+
+/* 사람 확인 (Turnstile) */
+.hc-bg{position:fixed;left:0;top:0;right:0;bottom:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(8,12,30,.45);
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.hc-box{width:100%;max-width:360px;background:var(--glass-strong);color:var(--ink);border:1px solid var(--edge);border-radius:var(--r-xl);padding:22px 20px 16px;box-shadow:var(--shadow);text-align:center}
+.hc-box h3{margin:0 0 6px;font-size:18px;letter-spacing:-.02em}
+.hc-sub{margin:0 0 14px;font-size:14px;color:var(--ink-2)}
+.hc-w{min-height:65px;display:flex;justify-content:center}
+.hc-err{min-height:18px;margin:8px 0 4px;font-size:13px;color:var(--bad)}
+.hc-x{margin-top:4px;padding:10px 18px;border-radius:999px;color:var(--ink-2);font-weight:650}
+.hc-x:hover{background:var(--accent-soft)}
+
+/* ================================================================ 첫 화면 런처: 흰 바탕 타일
+   테마·기기 다크 모드와 상관없이 항상 같은 깔끔한 화면. 타일을 누르면 그때부터 고른 테마로 */
+.launch{display:none}
+html.launch-on{--bg:#FFFFFF;--ink:#111827;--ink-2:#4B5563;--ink-3:#6B7280;--accent:#3346E8;--accent-soft:rgba(51,70,232,.08);
+  --glass:#FFFFFF;--glass-strong:#FFFFFF;--edge:#E8EAF0;--tile:#F7F8FA;--tile-edge:#E8EAF0;color-scheme:light}
+html.launch-on,html.launch-on body{background:#FFFFFF}
+html.launch-on .aurora,html.launch-on .fx,html.launch-on #home,html.launch-on body::before{display:none!important}
+html.launch-on .launch{display:block}
+html.launch-on .top{padding-top:0}
+.launch{max-width:680px;margin:6px auto 0;padding:0 2px}
+.launch-t{font-size:clamp(24px,6.4vw,32px);font-weight:780;letter-spacing:-.035em;margin:8px 2px 18px;color:#111827}
+.ltiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (min-width:640px){ .ltiles{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px} }
+.ltile{display:flex;flex-direction:column;align-items:flex-start;text-align:left;min-height:132px;padding:16px;border-radius:20px;
+  background:#FFFFFF;border:1px solid #E8EAF0;box-shadow:0 1px 2px rgba(17,24,39,.04);color:#111827;
+  -webkit-transition:border-color .15s,box-shadow .15s,-webkit-transform .15s;transition:border-color .15s,box-shadow .15s,transform .15s}
+.ltile:hover{border-color:#D5D9E3;box-shadow:0 6px 18px -10px rgba(17,24,39,.25)}
+.ltile:active{-webkit-transform:scale(.98);transform:scale(.98)}
+.ltile:focus-visible{outline:2px solid #3346E8;outline-offset:2px}
+.ltile .li{display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:14px;margin-bottom:auto;background:#EEF0FF;color:#3346E8}
+.ltile .li svg{width:24px;height:24px}
+.ltile .li.c2{background:#E8F7F0;color:#0B7A52}.ltile .li.c3{background:#FFF1E6;color:#B4530F}
+.ltile .li.c4{background:#F3EEFF;color:#6D3FD6}.ltile .li.c5{background:#E7F6FA;color:#0C7489}.ltile .li.c6{background:#F2F3F5;color:#374151}
+.ltile .ln{display:block;font-size:17px;font-weight:720;letter-spacing:-.02em;margin-top:14px}
+.ltile .ls{display:block;font-size:13px;color:#4B5563;margin-top:3px;line-height:1.4}
+.ltile.lbig{grid-column:1 / -1;min-height:150px;background:#3346E8;border-color:#3346E8;color:#FFFFFF;box-shadow:0 10px 24px -14px rgba(51,70,232,.7)}
+.ltile.lbig .li{background:rgba(255,255,255,.18);color:#FFFFFF}
+.ltile.lbig .ln{font-size:20px}
+.ltile.lbig .ls{color:rgba(255,255,255,.88)}
+@media (min-width:640px){ .ltile.lbig{grid-column:span 2;grid-row:span 2;min-height:278px} .ltile.lbig .ln{font-size:24px} }
+.launch-foot{margin-top:22px;justify-content:center;color:#6B7280}
+.launch-foot a{color:#6B7280}
+@media (max-width:639px){ .ltile:last-child:nth-child(even){grid-column:1 / -1;min-height:96px} .ltile{min-height:118px} }

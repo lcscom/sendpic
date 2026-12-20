@@ -7,11 +7,14 @@
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function show(el, on) { el.classList.toggle("hide", !on); }
-  function api(method, url, body, raw) {
-    var o = { method: method, credentials: "same-origin", headers: {} };
+  function api(method, url, body, raw, retried) {
+    var H = window.SPHuman;
+    var o = { method: method, credentials: "same-origin", headers: H ? H.headers({}) : {} };
     if (raw) { o.body = raw; o.headers["Content-Type"] = raw.type || "application/octet-stream"; }
     else if (body !== undefined) { o.body = JSON.stringify(body); o.headers["Content-Type"] = "application/json"; }
     return fetch(url, o).then(function (r) {
+      var key = H && !retried ? H.challengeOf(r) : "";   // 봇 감지: 사람 확인 뒤 한 번 더
+      if (key) return H.solve(key).then(function () { return api(method, url, body, raw, true); });
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (r.status === 401 || (r.status === 403 && url.indexOf("/api/admin/") === 0 && url !== "/api/admin/login")) { boot(); }
         if (!r.ok) throw new Error(j.detail || ("요청 실패 (" + r.status + ")"));
@@ -569,7 +572,7 @@
     loading();
     loadSettings().then(function (items) {
       var groups = {}, order = [];
-      items.forEach(function (it) { if (["광고", "공지", "픽", "카카오", "연동", "구글"].indexOf(it.group) >= 0) return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
+      items.forEach(function (it) { if (["광고", "공지", "픽", "카카오", "연동", "구글", "봇 방지"].indexOf(it.group) >= 0) return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
       area.innerHTML = '<div id="setWrap"></div>';
       var wrap = $("setWrap"), flat = [];
       var html = order.map(function (g) { flat = flat.concat(groups[g]); return '<div class="card glass" style="margin-bottom:14px"><h2>' + esc(g) + '</h2><div class="form">' + groups[g].map(field).join("") + "</div></div>"; }).join("");
@@ -663,6 +666,8 @@
       var cp = function (label, val) { return '<div class="copyrow"><span>' + esc(label) + "</span><code>" + esc(val) + '</code><button class="chip" data-copy="' + esc(val) + '">복사</button></div>'; };
       area.innerHTML =
         '<div class="kpis" style="margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">' +
+        '<div class="kpi glass"><span>봇 감지</span><b>' + st(by.bot_mode.value !== "off", by.turnstile_site_key.value && by.turnstile_secret.set ? "사람 확인" : "기본 차단", "꺼짐") +
+        "</b><small>" + ({ adaptive: "의심될 때만", always: "매번 확인", off: "끔" }[by.bot_mode.value] || "") + "</small></div>" +
         '<a class="kpi glass" href="#stCard" id="stTile" style="text-decoration:none;color:inherit"><span>Cloudflare R2 · S3 저장소</span><b><span class="status-wait">확인 중</span></b><small>아래에서 연결</small></a>' +
         '<div class="kpi glass"><span>구글 로그인</span><b>' + st(!!(by.google_client_id.value && by.google_client_secret.set), "켜짐", "꺼짐") + "</b><small>OAuth 클라이언트</small></div>" +
         '<div class="kpi glass"><span>카카오 로그인 (업로드)</span><b>' + st(by.kakao_rest_key.set, "켜짐", "꺼짐") + "</b><small>" + (by.kakao_rest_key.set ? "REST API 키 설정됨" : "REST API 키를 넣으면 켜져요") + "</small></div>" +
@@ -670,6 +675,12 @@
         '<div class="kpi glass"><span>바이러스 검사</span><b>' + st(!!by.clamd.value, "켜짐", "꺼짐") + "</b><small>" + esc(by.clamd.value || "clamd 주소 없음") + "</small></div></div>" +
         kakaoDiag(SETMETA.kakao_last) +
         '<div class="card glass" style="margin-bottom:14px" id="stCard"></div>' +
+        '<div class="card glass" style="margin-bottom:14px"><div class="card-h"><h2>봇 감지 (Cloudflare Turnstile)</h2>' +
+        st(!!(by.turnstile_site_key.value && by.turnstile_secret.set) && by.bot_mode.value !== "off", "사람 확인 켜짐", by.bot_mode.value === "off" ? "꺼짐" : "키 없음") + "</div>" +
+        '<p class="sub">평소에는 아무것도 묻지 않고, 자동화 도구(curl·헤드리스 브라우저 등)로 보이거나 같은 곳에서 번호를 3번 넘게 틀렸거나 번호 대입이 몰릴 때만 ' +
+        "번호 받기·전송 비밀번호·신고·관리자 로그인 앞에서 '사람 확인' 창을 띄워요. 통과하면 30분 동안 다시 묻지 않아요. " +
+        "Cloudflare 대시보드 &gt; Turnstile &gt; 사이트 추가에서 도메인 <code>" + esc((host || "").replace(/^https?:\/\//, "")) + "</code>, 위젯 모드 '관리형'으로 만들고 사이트 키·비밀 키를 넣으세요 (무료). " +
+        "키가 없을 때는 자동화 도구로 보이는 요청만 거절해요.</p><div id=\"botSet\"></div></div>" +
         '<div class="card glass" style="margin-bottom:14px"><h2>카카오 디벨로퍼스에 넣을 값</h2><p class="sub">developers.kakao.com &gt; 내 애플리케이션 &gt; (앱)에서 아래 값을 그대로 등록하세요. ' +
         'Redirect URI 는 한 글자라도 다르면 KOE006 오류가 나요 (http/https, 끝의 / 까지 같아야 해요).</p>' +
         cp("플랫폼 > Web 사이트 도메인", host) + cp("카카오 로그인 > Redirect URI", SETMETA.redirect_uri) +
@@ -690,6 +701,7 @@
       };
       settingsForm($("etcSet"), items.filter(function (it) { return it.group === "연동"; }));
       settingsForm($("ggSet"), items.filter(function (it) { return it.group === "구글"; }));
+      settingsForm($("botSet"), items.filter(function (it) { return it.group === "봇 방지"; }));
       storeCard();
       area.onclick = function (e) {
         var b = e.target.closest("[data-copy]"); if (!b) return;

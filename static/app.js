@@ -149,7 +149,7 @@
       var acc = $("account");
       if (me) {
         acc.innerHTML = (me.image ? '<img src="' + esc(me.image) + '" alt="">' : "") + '<span class="name">' + esc(me.nickname) + "</span>" +
-          '<button class="pick-chip" id="pickChip" aria-label="' + T("보유 픽, 충전하기") + '">' + T("{n}픽", { n: me.picks || 0 }) + "</button>" +
+          '<button class="pick-chip" id="pickChip" aria-label="' + T("{n}픽", { n: me.picks || 0 }) + ", " + T("충전하기") + '">' + T("{n}픽", { n: me.picks || 0 }) + "</button>" +
           (me.admin ? '<a class="chip" href="/admin" style="margin-left:10px;height:30px">' + T("관리") + "</a>" : "") + '<button id="logout" aria-label="' + T("로그아웃") + '" title="' + T("로그아웃") + '"><svg class="lo-i" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8M12.5 6.5 16 10l-3.5 3.5M16 10H8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="lo-t">' + T("로그아웃") + "</span></button>";
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
         $("pickChip").onclick = function () { openPicks(); };
@@ -163,7 +163,7 @@
     var tabs = document.querySelectorAll(".tab"), panes = document.querySelectorAll(".pane"), i;
     for (i = 0; i < tabs.length; i++) tabs[i].setAttribute("aria-selected", tabs[i].getAttribute("data-tab") === name ? "true" : "false");
     for (i = 0; i < panes.length; i++) show(panes[i], panes[i].getAttribute("data-pane") === name);
-    if (name === "recv") setTimeout(function () { $("pinInput").focus(); }, 50);
+    if (name === "recv") { recentPaint(); setTimeout(function () { $("pinInput").focus(); }, 50); }
     if (name === "mine") loadMine();
   }
   document.querySelector(".tabs").addEventListener("click", function (e) {
@@ -218,7 +218,7 @@
     sel.onchange = function () { setLang(sel.value); };
     box.appendChild(sel);
   });
-  loadMe();
+  loadMe().then(function () { if (me && /[?&]tab=mine/.test(location.search)) { setTab("mine"); history.replaceState(null, "", "/"); } });
   if (RECV_TID) { show($("home"), false); show($("receive"), true); loadReceive(); }
   else if (err) { if (err === "pin" || err === "limit") setTab("recv"); toast(ERRS[err] || T("문제가 생겼어요. 다시 시도하세요.")); history.replaceState(null, "", "/"); }
   else if (location.hash === "#recv") setTab("recv");
@@ -511,8 +511,37 @@
     }, { passive: true });
   })();
   window.addEventListener("popstate", function () { if (lbIdx >= 0) closeLb(true); });
+  // ---------------------------------------------------------- 이 기기에서 받은 전송 (localStorage, 최근 20개)
+  function recentLoad() {
+    var now = Date.now() / 1000, a = [];
+    try { a = JSON.parse(localStorage.getItem("sp_recent") || "[]"); } catch (e) { }
+    return (Array.isArray(a) ? a : []).filter(function (x) { return x && x.id && x.expires > now; });
+  }
+  function recentSave(a) { try { localStorage.setItem("sp_recent", JSON.stringify(a.slice(0, 20))); } catch (e) { } }
+  function recentAdd(d) {
+    if (!d || !d.id) return;
+    var a = recentLoad().filter(function (x) { return x.id !== d.id; });
+    a.unshift({ id: d.id, kind: d.kind, sender: d.sender || "", n: d.files ? d.files.length : d.count || 0,
+      total: d.total || 0, expires: d.expires, locked: !!d.locked, at: Math.floor(Date.now() / 1000) });
+    recentSave(a);
+  }
+  function recentPaint() {
+    var a = recentLoad();
+    show($("recent"), a.length > 0);
+    $("recentList").innerHTML = a.map(function (x) {
+      var title = x.kind === "text" ? (x.sender ? T("{name}님이 보낸 텍스트", { name: x.sender }) : T("텍스트"))
+        : x.sender ? T("{name}님이 보낸 파일 {n}개", { name: x.sender, n: x.n }) : T("파일 {n}개", { n: x.n });
+      return '<li><a href="/r/' + encodeURIComponent(x.id) + '"><span class="ext">' + (x.kind === "text" ? "txt" : x.n > 1 ? x.n : "1") +
+        '</span><span class="fmeta"><span class="fname">' + esc(title) + '</span><span class="fsub">' +
+        (x.total ? size(x.total) + ", " : "") + esc(until(x.expires)) + (x.locked ? " · " + esc(T("비밀번호")) : "") + "</span></span></a></li>";
+    }).join("");
+  }
+  $("recentClear").onclick = function () { recentSave([]); recentPaint(); toast(T("기록을 지웠어요")); };
+  recentPaint();
+
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
+    recentAdd(d);
     show($("rLock"), !!d.locked);
     if (d.locked) {
       $("rTitle").textContent = d.kind === "text" ? (d.sender ? T("{name}님이 보낸 텍스트", { name: d.sender }) : T("텍스트"))
@@ -619,16 +648,62 @@
       } else resolve();
     });
   }
-  picker.addEventListener("drop", function (e) {
-    e.preventDefault();
-    var dt = e.dataTransfer; if (!dt) return;
+  function dropSend(dt) {
     var its = dt.items && dt.items.length && dt.items[0].webkitGetAsEntry ? Array.prototype.slice.call(dt.items) : null;
     if (!its) { if (dt.files.length) startSend(plainItems(dt.files)); return; }
     var out = [], entries = its.map(function (it) { return it.webkitGetAsEntry(); }).filter(Boolean);
     var chain = Promise.resolve();
     entries.forEach(function (en) { chain = chain.then(function () { return readEntries(en, "", out); }); });
     chain.then(function () { if (out.length) startSend(out); });
+  }
+  picker.addEventListener("drop", function (e) {
+    e.preventDefault(); e.stopPropagation(); dzDepth = 0; show($("dropzone"), false);
+    if (e.dataTransfer) dropSend(e.dataTransfer);
   });
+
+  // 화면 어디에 끌어놓아도, 붙여 넣어도(Ctrl/⌘+V) 바로 보내기 — 로그인한 보내기 화면에서만
+  function canSend() {
+    return !!me && !$("home").classList.contains("hide") && $("sheet").classList.contains("hide") && $("lb").classList.contains("hide");
+  }
+  function hasFiles(dt) { return !!dt && Array.prototype.indexOf.call(dt.types || [], "Files") >= 0; }
+  var dz = $("dropzone"), dzDepth = 0;
+  document.addEventListener("dragenter", function (e) {
+    if (!hasFiles(e.dataTransfer) || !canSend()) return;
+    e.preventDefault(); dzDepth++; show(dz, true);
+  });
+  document.addEventListener("dragover", function (e) { if (hasFiles(e.dataTransfer) && canSend()) e.preventDefault(); });
+  document.addEventListener("dragleave", function () { if (--dzDepth <= 0) { dzDepth = 0; show(dz, false); } });
+  document.addEventListener("drop", function (e) {
+    dzDepth = 0; show(dz, false);
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();                         // 브라우저가 파일을 열어 버리지 않게
+    if (canSend()) dropSend(e.dataTransfer);
+    else if (!me) toast(T("보내려면 카카오 로그인을 먼저 하세요"));
+  });
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  document.addEventListener("paste", function (e) {
+    var t = e.target, tag = t && t.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || (t && t.isContentEditable)) return;   // 입력 칸에 붙여 넣는 건 그대로
+    var cd = e.clipboardData; if (!cd) return;
+    var files = Array.prototype.slice.call(cd.files || []);
+    var text = files.length ? "" : (cd.getData("text/plain") || "");
+    if (!files.length && !text.trim()) return;
+    if (!canSend()) { if (!me && !$("home").classList.contains("hide")) toast(T("보내려면 카카오 로그인을 먼저 하세요")); return; }
+    e.preventDefault();
+    if (files.length) {
+      var d = new Date(), stamp = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "-" + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+      startSend(files.map(function (f, i) {
+        // 캡처 화면을 붙여 넣으면 이름이 모두 image.png 라서 시각을 붙여 구분
+        var nm = /^image\.(png|jpe?g|gif|webp)$/i.test(f.name) ? "paste-" + stamp + (files.length > 1 ? "-" + (i + 1) : "") + "." + f.name.split(".").pop() : f.name;
+        if (nm !== f.name) { try { f = new File([f], nm, { type: f.type, lastModified: Date.now() }); } catch (x) { } }
+        return { file: f, path: "" };
+      }));
+    } else openTextSheet(text);
+  });
+  if (!IS_MOBILE) {
+    $("pasteHint").textContent = T("붙여 넣기({key})나 끌어놓기로도 보낼 수 있어요", { key: /Mac/.test(navigator.platform) ? "⌘V" : "Ctrl+V" });
+    show($("pasteHint"), true);
+  }
   fileInput.addEventListener("change", function () { if (fileInput.files.length) startSend(plainItems(fileInput.files)); fileInput.value = ""; });
   var folderInput = $("folderInput");
   if ("webkitdirectory" in folderInput && !IS_MOBILE) show($("folderBtn"), true);   // 휴대폰 브라우저는 폴더 선택 미지원
@@ -650,7 +725,7 @@
       });
       S.lastSent = 0;
     }
-    show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
+    show($("home"), false); show($("sending"), true); window.scrollTo(0, 0); pushInit();
     S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
     setPin(r); renderSendFiles(); keepAwake(true);
     $("sLog").innerHTML = ""; show($("sLogPanel"), false);
@@ -720,7 +795,7 @@
         S = { id: r.id, link: r.link, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
         show($("sLock"), !!r.locked); show($("sAdd"), false); show($("sBig"), false); showKeep(r);
         $("sLog").innerHTML = ""; show($("sLogPanel"), false); wsSend({ type: "watch", tid: r.id });
-        show($("home"), false); show($("sending"), true); window.scrollTo(0, 0);
+        show($("home"), false); show($("sending"), true); window.scrollTo(0, 0); pushInit();
         setPin(r);
         sendProgress(T("텍스트를 보냈어요. 받는 사람이 번호를 넣으면 바로 봐요."), 100, "done");
         $("sSpeed").textContent = T("{n}자", { n: text.length.toLocaleString() });
@@ -1219,22 +1294,75 @@
     if (files.length && targetPeer) p2pOffer(targetPeer, files, null);
   });
 
+  // ---------------------------------------------------------- 받기 알림 (웹 푸시)
+  // 안드로이드 크롬·PC 브라우저, 아이폰은 홈 화면에 추가한 앱(iOS 16.4+)에서만. 지원하지 않으면 줄 자체를 숨김
+  var PUSH_OK = !!(C.vapid && window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && window.Notification);
+  function b64uBytes(s) {
+    var b = atob((s + "===".slice((s.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/")), a = new Uint8Array(b.length);
+    for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
+    return a;
+  }
+  function pushSub() { return navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription().then(function (s) { return { reg: reg, sub: s }; }); }); }
+  function pushPaint(on) {
+    var box = $("sPushBox");
+    box.className = "pushline" + (on ? " on" : "");
+    $("sPushT").textContent = on ? T("받기 알림이 켜져 있어요. 이 기기로 알려 드려요.") : T("받는 사람이 다 받으면 폰으로 알려 드려요.");
+    $("sPush").textContent = on ? T("끄기") : T("알림 받기");
+    $("sPush").setAttribute("data-on", on ? "1" : "");
+  }
+  function pushInit() {
+    show($("sPushBox"), false);
+    if (!PUSH_OK || !me || Notification.permission === "denied") return;
+    pushSub().then(function (x) { pushPaint(!!x.sub && Notification.permission === "granted"); show($("sPushBox"), true); }).catch(function () { });
+  }
+  function pushOn() {
+    var reg;
+    return Notification.requestPermission().then(function (p) {
+      if (p !== "granted") throw new Error(T("브라우저 설정에서 SendPic 알림을 허용해 주세요."));
+      return navigator.serviceWorker.ready;
+    }).then(function (r) {
+      reg = r;
+      return reg.pushManager.getSubscription();
+    }).then(function (s) {
+      return s || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(C.vapid) });
+    }).then(function (s) {
+      return api("POST", "/api/push/subscribe", s.toJSON());
+    }).then(function () { pushPaint(true); toast(T("받기 알림을 켰어요")); });
+  }
+  function pushOff() {
+    return pushSub().then(function (x) {
+      if (!x.sub) return;
+      var ep = x.sub.endpoint;
+      return x.sub.unsubscribe().then(function () { return api("POST", "/api/push/unsubscribe", { endpoint: ep }); });
+    }).then(function () { pushPaint(false); toast(T("받기 알림을 껐어요")); });
+  }
+  $("sPush").onclick = function () {
+    var b = this; b.disabled = true;
+    (b.getAttribute("data-on") ? pushOff() : pushOn()).catch(function (e) { toast(e.message || T("알림을 켜지 못했어요")); })
+      .then(function () { b.disabled = false; });
+  };
+
   // ---------------------------------------------------------- WebRTC 직접 전송
   var sessions = {};
   // 받은 기록: 받는 사람이 받기 시작/다 받음 → 보낸 사람 화면에 바로 표시
   function hm(ts) { return fmtTime(new Date(ts * 1000)); }
   function when(ts) { var d = new Date(ts * 1000); return fmtDate(d) + " " + fmtTime(d); }
+  function evWhat(e) {
+    if (e.kind === "text") return T("텍스트");
+    var m = e.kind === "zip" && /^ZIP (\d+)개( \(골라 받기\))?$/.exec(e.name || "");
+    return m ? T(m[2] ? "고른 {n}개 (ZIP)" : "전체 {n}개 (ZIP)", { n: +m[1] }) : e.name;
+  }
   function logLine(e, fresh) {
-    var what = e.kind === "zip" ? e.name : e.kind === "text" ? T("텍스트") : e.name;
+    var what = evWhat(e);
     var msg = e.state === "done" ? (e.kind === "text" ? T("{device}에서 {what} 열어 봤어요") : T("{device}에서 {what} 다 받았어요")) : T("{device}에서 {what} 받기 시작");
     return '<li class="' + (fresh ? "new" : "") + '"><span class="dot' + (e.state === "done" ? " done" : "") + '"></span><span class="lt">' +
-      T(msg, { device: esc(e.device), what: esc(what) }) + '</span><span class="lw">' + hm(e.at) + "</span></li>";
+      T(msg, { device: esc(T(e.device)), what: esc(what) }) + '</span><span class="lw">' + hm(e.at) + "</span></li>";
   }
   function addLog(e) {
     if (!S || e.tid !== S.id) return;
     show($("sLogPanel"), true);
     $("sLog").insertAdjacentHTML("afterbegin", logLine(e, true));
-    toast(T(e.state === "done" ? (e.kind === "text" ? T("{device}에서 텍스트를 열어 봤어요") : T("{device}에서 다 받았어요")) : T("{device}에서 받기 시작했어요"), { device: e.device }));
+    toast(T(e.state === "done" ? (e.kind === "text" ? T("{device}에서 텍스트를 열어 봤어요") : T("{device}에서 다 받았어요")) : T("{device}에서 받기 시작했어요"), { device: T(e.device) }));
     if (e.state === "done" && navigator.vibrate) { try { navigator.vibrate(40); } catch (x) { } }
   }
   function onSignal(m) {

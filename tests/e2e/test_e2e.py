@@ -53,7 +53,9 @@ def base():
 @pytest.fixture(scope="session")
 def browser():
     with sync_playwright() as p:
-        b = getattr(p, os.environ.get("E2E_BROWSER", "chromium")).launch()
+        name = os.environ.get("E2E_BROWSER", "chromium")
+        # 크로미움은 새 헤드리스(channel=chromium): 알림 권한·푸시가 실제 브라우저처럼 동작
+        b = p.chromium.launch(channel="chromium") if name == "chromium" else getattr(p, name).launch()
         yield b
         b.close()
 
@@ -107,6 +109,22 @@ def _check(pg, lang, where, allow_korean=()):
         assert not left, f"{where}: 번역 안 된 글자 {left}"
 
 
+AXE = os.environ.get("AXE_PATH") or str(ROOT / "node_modules/axe-core/axe.min.js")
+
+
+def _axe(pg, where):
+    """접근성(WCAG 2.1 A·AA) 검사 — 심각(serious)·치명(critical) 위반이 있으면 실패"""
+    if not Path(AXE).exists():
+        pytest.skip("axe-core 없음 (npm i --no-save axe-core@4)")
+    if not pg.evaluate("() => !!window.axe"):
+        pg.add_script_tag(path=AXE)
+    res = pg.evaluate("""() => axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']},
+                                                  resultTypes: ['violations']})""")
+    bad = [(v["id"], v["impact"], [n["target"][0] for n in v["nodes"]][:4]) for v in res["violations"]
+           if v["impact"] in ("serious", "critical")]
+    assert not bad, f"{where}: 접근성 위반 {bad}"
+
+
 def _png(color, w=640, h=480):
     b = io.BytesIO(); Image.new("RGB", (w, h), color).save(b, "PNG"); return b.getvalue()
 
@@ -119,12 +137,18 @@ def test_send_and_receive(base, browser, lang, size):
     tag = f"{os.environ.get('E2E_BROWSER', 'chromium')}_{lang}_{size}"
 
     # 1) 처음 화면 (로그인 전)
-    snd = _ctx(browser, lang, size); sp = _page(snd, errs)
+    snd = _ctx(browser, lang, size)
+    try:
+        snd.grant_permissions(["notifications"])   # 알림을 허용한 사용자
+    except Exception:
+        pass
+    sp = _page(snd, errs)
     sp.goto(base + "/")
     sp.wait_for_selector("#home")
     assert sp.get_attribute("html", "lang") == lang
     assert sp.locator(".lang-sel").first.input_value() == lang
     _check(sp, lang, f"{tag} 홈", allow_korean=("한국어",))
+    _axe(sp, f"{tag} 홈")
     sp.screenshot(path=str(SHOTS / f"{tag}_1_home.png"), full_page=True)
 
     # 2) 로그인(개발 모드) → 사진 3장 + 텍스트 파일 1개 보내기
@@ -139,6 +163,11 @@ def test_send_and_receive(base, browser, lang, size):
     pin = re.sub(r"\D", "", sp.inner_text("#sDigits"))
     sp.wait_for_timeout(900)
     _check(sp, lang, f"{tag} 보냄", allow_korean=("한국어", "테스트"))
+    _axe(sp, f"{tag} 보냄")
+    # 받기 알림 줄 (헤드리스 크로미움은 푸시 지원, 웹킷은 없으면 숨김)
+    if browser.browser_type.name == "chromium":
+        sp.wait_for_selector("#sPushBox:not(.hide)")
+        assert sp.inner_text("#sPush").strip()
     sp.screenshot(path=str(SHOTS / f"{tag}_2_sent.png"), full_page=True)
 
     # 3) 다른 기기(같은 언어)에서 번호로 받기
@@ -154,6 +183,7 @@ def test_send_and_receive(base, browser, lang, size):
     rp.wait_for_selector("#rGal .tile", timeout=15000)
     assert rp.locator("#rGal .tile").count() == 3
     _check(rp, lang, f"{tag} 받기", allow_korean=("한국어", "테스트"))
+    _axe(rp, f"{tag} 받기")
     rp.screenshot(path=str(SHOTS / f"{tag}_3_receive.png"), full_page=True)
 
     # 사진 하나 크게 보기 → 닫기
@@ -177,7 +207,43 @@ def test_send_and_receive(base, browser, lang, size):
     z = zipfile.ZipFile(io.BytesIO(rp.request.get(f"{base}/d/{tid}/all.zip").body()))
     assert sorted(z.namelist()) == ["notes.bin", "photo0.png", "photo1.png", "photo2.png"]
 
+    # 받은 기기의 받기 탭에 '이 기기에서 받은 전송'으로 남음 → 누르면 번호 없이 다시 열림
+    rp.goto(base + "/")
+    rp.click('.tab[data-tab="recv"]')
+    rp.wait_for_selector("#recent:not(.hide)")
+    assert rp.locator("#recentList li").count() == 1
+    _check(rp, lang, f"{tag} 받은 전송", allow_korean=("한국어", "테스트"))
+    _axe(rp, f"{tag} 받기 탭")
+    rp.screenshot(path=str(SHOTS / f"{tag}_5_recent.png"), full_page=True)
+    rp.click("#recentList a")
+    rp.wait_for_selector("#rGal .tile")
+
     snd.close(); rcv.close()
+    assert not errs, errs
+
+
+def test_paste_sends(base, browser):
+    """붙여 넣기(Ctrl+V): 이미지 → 바로 보내기(이름에 시각), 글 → 텍스트 보내기 창"""
+    errs = []
+    c = _ctx(browser, "en", "desktop"); pg = _page(c, errs)
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    assert pg.is_visible("#pasteHint") and "Ctrl+V" in pg.inner_text("#pasteHint")
+    pg.evaluate("""() => { const dt = new DataTransfer(); dt.setData('text/plain', 'hello from clipboard');
+                         document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true})); }""")
+    pg.wait_for_selector("#taText")
+    assert pg.input_value("#taText") == "hello from clipboard"
+    pg.click("#taCancel")
+    pg.evaluate("""async () => { const b = await (await fetch('/static/icon-192.png')).blob();
+                         const dt = new DataTransfer(); dt.items.add(new File([b], 'image.png', {type: 'image/png'}));
+                         document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true})); }""")
+    pg.wait_for_selector("#sending:not(.hide)")
+    pg.wait_for_function("() => /paste-\\d{8}-\\d{6}\\.png/.test(document.querySelector('#sFiles').textContent)")
+    # 입력 칸에 붙여 넣는 건 가로채지 않음
+    pg.goto(base + "/"); pg.click('.tab[data-tab="recv"]')
+    pg.evaluate("""() => { const dt = new DataTransfer(); dt.setData('text/plain', '123');
+                         document.querySelector('#pinInput').dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true})); }""")
+    assert not pg.is_visible("#taText")
+    c.close()
     assert not errs, errs
 
 

@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 SENDPIC_DATA=/data
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py .
+COPY *.py ./
 COPY static ./static
 RUN useradd --system --uid 10001 sendpic && mkdir -p /data && chown sendpic /data
 USER sendpic

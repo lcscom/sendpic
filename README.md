@@ -42,6 +42,11 @@
 | 보안 헤더 | 다른 사이트의 변경 요청 차단(Origin·Sec-Fetch-Site 검사, CSRF), 다른 사이트에 화면 끼워 넣기 차단(X-Frame-Options·frame-ancestors, 클릭재킹), Permissions-Policy, HTTPS면 HSTS |
 | 남용 방지 | 사용자별 시간당 전송 수 제한(기본 60건, 넘으면 429 + Retry-After) |
 | 다국어 | 한국어·영어·중국어(간체)·일본어·스페인어. 처음엔 브라우저 언어로(그 밖의 언어는 영어), 화면 아래 🌐 언어 고르기로 바꾸면 1년 기억(`sp_lang` 쿠키). 서버가 HTML을 번역해서 보내 깜빡임 없음, 서버 오류 메시지·링크 미리보기 카드·개인정보처리방침·주변 기기 무작위 이름까지 번역, 날짜·시각은 그 언어 형식. 사전은 `i18n_catalog.py`(한국어 문장 → 4개 언어), `{n\|단수\|복수}` 복수형 지원. 관리자 콘솔은 한국어 |
+| 받기 알림(웹 푸시) | 보낸 뒤 "알림 받기"를 누르면, 받는 사람이 다 받았을 때 화면을 꺼 둬도 폰으로 알림(받는 기기·파일, 보낸 사람 언어로). 같은 전송은 20초에 한 번으로 묶음, 화면을 보고 있으면 띄우지 않음, 누르면 내 전송으로. 라이브러리 없이 cryptography 로 VAPID 서명·aes128gcm 암호화(RFC 8291/8292) 구현(`webpush.py`), 키는 처음 실행 때 만들어 DB에 저장, 푸시 서버는 FCM·Mozilla·Apple·Windows 만 허용(SSRF 방지), 끝난 구독(404·410)은 자동 정리. 안드로이드 크롬·PC 브라우저, 아이폰은 홈 화면에 추가한 앱(iOS 16.4+)에서. 관리자 설정 "받기 알림"으로 끄기 |
+| 붙여 넣기·끌어놓기 | PC에서 Ctrl/⌘+V로 캡처 이미지·파일을 붙여 넣으면 바로 보내기(이름에 시각 붙임), 글을 붙여 넣으면 텍스트 보내기 창. 화면 어디에 끌어놓아도 보내기. 입력 칸에 붙여 넣는 건 그대로 |
+| 이 기기에서 받은 전송 | 받기 탭에 최근 받은 전송 20개(보관 기간이 남은 것만) — 번호 없이 다시 열기, 기록 지우기. 기기(localStorage)에만 저장 |
+| 응답 압축 | 화면·스크립트·JSON 은 gzip, 파일 내려받기·미리보기·썸네일은 압축하지 않음(Range 이어받기 유지) |
+| 접근성 | WCAG 2.1 AA 대비(보조 글자색·삭제 버튼 색 조정), 보이는 글자와 음성 이름 일치. E2E 가 화면마다 axe-core 로 검사 |
 | 운영 자동화 | 하루 한 번 DB 자동 백업(최근 7개, `/var/lib/sendpic/backups`), 받기 기록·처리된 신고 90일·감사 로그 1년 지나면 정리, `/healthz`는 DB·디스크 여유까지 확인해 문제 있으면 503 |
 
 ## 1. 설치 (Ubuntu VM)
@@ -202,13 +207,14 @@ sudo systemctl restart sendpic
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
 python tools/i18n_keys.py --check   # 화면·서버의 모든 한국어 문장이 4개 언어로 번역됐는지, {자리표시자}가 맞는지
-pytest -q                           # API·다국어 자동 테스트 56개
+pytest -q                           # API·다국어·푸시(암호화 왕복·VAPID 서명 검증)·압축 자동 테스트 70개
 npm i --no-save acorn@8 && node tools/check_es2017.js   # 구형 기기(iOS 15·Android 10)가 못 읽는 문법·함수 검사
 
 # 브라우저 E2E: 실제 서버를 띄워 5개 언어 × 320px·375px·데스크톱으로
 # 로그인 → 사진 3장+파일 보내기 → 다른 기기에서 번호로 받기 → 갤러리·크게 보기 → 바이트 그대로 받기·ZIP 확인.
-# 화면마다 JS 오류, 가로 넘침, 화면 밖으로 나간 버튼, 잘린 글자, 번역 안 된 한국어를 검사하고 스크린숏을 남김
-pip install playwright && python -m playwright install chromium
+# 화면마다 JS 오류, 가로 넘침, 화면 밖으로 나간 버튼, 잘린 글자, 번역 안 된 한국어, 접근성(axe-core, WCAG AA)을 검사하고 스크린숏을 남김.
+# 붙여 넣기 보내기·받은 전송 목록·받기 알림 줄도 확인
+pip install playwright && python -m playwright install chromium && npm i --no-save axe-core@4
 E2E=1 E2E_BROWSER=chromium E2E_SHOTS=shots pytest -q tests/e2e
 ```
 

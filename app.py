@@ -107,6 +107,9 @@ CREATE TABLE IF NOT EXISTS ads(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT 
     impressions INTEGER NOT NULL DEFAULT 0, clicks INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT NOT NULL, reason TEXT NOT NULL, detail TEXT,
     who TEXT, at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', owner TEXT, summary TEXT);
+CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, kakao_id TEXT NOT NULL, p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'ko', created INTEGER NOT NULL, last_ok INTEGER);
+CREATE INDEX IF NOT EXISTS push_owner ON push_subs(kakao_id);
 CREATE INDEX IF NOT EXISTS files_tid ON files(tid);
 CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
 """)
@@ -167,6 +170,7 @@ SETTINGS = {
     "clamd": ("str", CLAMD, "바이러스 검사 clamd 주소", "연동", "/run/clamav/clamd.ctl 또는 127.0.0.1:3310. 비우면 검사 안 함"),
     "metrics_token": ("secret", METRICS_TOKEN, "/metrics 토큰", "연동", "외부 Prometheus 가 /metrics 를 읽을 때 Bearer 토큰. 같은 VM 에서는 필요 없음"),
     "scan_strict": ("bool", SCAN_STRICT, "검사 실패도 받기 차단", "보안", "바이러스 검사를 끝내지 못한 파일도 막음"),
+    "push_enabled": ("bool", True, "받기 알림(웹 푸시)", "연동", "받는 사람이 다 받으면 보낸 사람 폰에 알림. 키는 처음 실행 때 자동으로 만들어 저장 (안드로이드 크롬·PC, 아이폰은 홈 화면에 추가한 앱에서 iOS 16.4+)"),
     "notice_text": ("str", "", "공지 문구", "공지", "비우면 공지 띠가 사라짐"),
     "notice_level": ("choice:info,warn", "info", "공지 종류", "공지", "info=안내, warn=주의"),
     "notice_link": ("str", "", "공지 링크", "공지", "누르면 열 주소 (선택)"),
@@ -692,7 +696,7 @@ def page(tid=None, req=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "ttlHours": TTL_SEC // 3600,
                        "premiumDays": round(PREMIUM_SEC / 86400), "extendCost": cfg("extend_cost"), "kakaoJs": KAKAO_JS_KEY,
-                       "reasons": REPORT_REASONS})
+                       "reasons": REPORT_REASONS, "vapid": vapid()["public"] if cfg("push_enabled") else ""})
     # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
     lang = req_lang(req)
     title, desc, url = "SendPic", tr(lang, "파일을 올리면 6자리 번호로 바로 받는 파일 전송"), BASE_URL + "/"
@@ -1348,6 +1352,99 @@ async def notify(tid, payload):
             _watchers.get(tid, set()).discard(ws)
 
 
+# ---------------------------------------------------------------- 받기 알림 (웹 푸시)
+import webpush  # noqa: E402
+
+_vapid_cache: dict = {}
+_push_last: dict = {}
+PUSH_GAP = 20          # 같은 전송 알림은 20초에 한 번 (여러 파일을 연달아 받을 때 폭탄 방지)
+_ZIP_RE = re.compile(r"^ZIP (\d+)개( \(골라 받기\))?$")
+
+
+def vapid():
+    if not _vapid_cache:
+        row = q("SELECT value FROM settings WHERE key='_vapid'", one=True)
+        if row:
+            _vapid_cache.update(json.loads(row["value"]))
+        else:
+            v = webpush.new_vapid()
+            q("INSERT OR IGNORE INTO settings(key,value) VALUES('_vapid',?)", (json.dumps(v),))
+            _vapid_cache.update(json.loads(q("SELECT value FROM settings WHERE key='_vapid'", one=True)["value"]))
+    return _vapid_cache
+
+
+def ev_what(lang, kind, name):
+    """받기 기록의 '무엇을' — DB 에는 한국어 라벨로 남아 있으므로 언어별로 바꿈"""
+    if kind == "text":
+        return tr(lang, "텍스트")
+    m = _ZIP_RE.match(name or "") if kind == "zip" else None
+    if m:
+        return tr(lang, "고른 {n}개 (ZIP)" if m.group(2) else "전체 {n}개 (ZIP)", n=int(m.group(1)))
+    return name
+
+
+async def push_owner(tid, kind, name, device):
+    if not cfg("push_enabled"):
+        return
+    now = time.time()
+    if now - _push_last.get(tid, 0) < PUSH_GAP:
+        return
+    t = q("SELECT owner FROM transfers WHERE id=?", (tid,), one=True)
+    subs = q("SELECT * FROM push_subs WHERE kakao_id=?", (t["owner"],)) if t else []
+    if not subs:
+        return
+    _push_last[tid] = now
+    if len(_push_last) > 5000:
+        for k in [k for k, v in _push_last.items() if now - v > PUSH_GAP]:
+            _push_last.pop(k, None)
+    v, subject = vapid(), "mailto:" + (cfg("contact") or "admin@withpic.app") if "@" in (cfg("contact") or "@") else BASE_URL
+
+    def one(sub):
+        lang = sub["lang"] if sub["lang"] in LANGS else "ko"
+        dev = tr(lang, device)
+        body = tr(lang, "{device}에서 텍스트를 열어 봤어요", device=dev) if kind == "text" else \
+            tr(lang, "{device}에서 {what} 다 받았어요", device=dev, what=ev_what(lang, kind, name))
+        return sub["endpoint"], webpush.send(dict(sub), {"title": "SendPic", "body": body, "tag": tid, "url": "/?tab=mine"}, v, subject)
+
+    for ep, code in await asyncio.gather(*[asyncio.to_thread(one, s_) for s_ in subs]):
+        if code in (404, 410):
+            q("DELETE FROM push_subs WHERE endpoint=?", (ep,))
+        elif 200 <= code < 300:
+            q("UPDATE push_subs SET last_ok=? WHERE endpoint=?", (int(now), ep))
+        bump("push_ok" if 200 <= code < 300 else "push_fail")
+
+
+@app.post("/api/push/subscribe")
+async def push_subscribe(req: Request):
+    u = require_user(req)
+    if not cfg("push_enabled"):
+        raise HTTPException(404, "알림을 쓸 수 없어요.")
+    b = await req.json()
+    ep, keys = str(b.get("endpoint", "")), b.get("keys") or {}
+    p256dh, auth = str(keys.get("p256dh", "")), str(keys.get("auth", ""))
+    try:
+        ok = webpush.endpoint_ok(ep) and len(ep) < 1024 and len(webpush.unb64u(p256dh)) == 65 and len(webpush.unb64u(auth)) == 16
+    except Exception:
+        ok = False
+    if not ok:
+        raise HTTPException(400, "알림 구독 정보가 올바르지 않아요.")
+    q("INSERT INTO push_subs(endpoint,kakao_id,p256dh,auth,lang,created) VALUES(?,?,?,?,?,?) "
+      "ON CONFLICT(endpoint) DO UPDATE SET kakao_id=excluded.kakao_id,p256dh=excluded.p256dh,auth=excluded.auth,lang=excluded.lang",
+      (ep, u["kakao_id"], p256dh, auth, req_lang(req), int(time.time())))
+    # 한 사람당 기기 10대까지 (오래된 것부터 정리)
+    q("DELETE FROM push_subs WHERE kakao_id=? AND endpoint NOT IN "
+      "(SELECT endpoint FROM push_subs WHERE kakao_id=? ORDER BY created DESC LIMIT 10)", (u["kakao_id"], u["kakao_id"]))
+    return {"ok": True}
+
+
+@app.post("/api/push/unsubscribe")
+async def push_unsubscribe(req: Request):
+    u = require_user(req)
+    b = await req.json()
+    q("DELETE FROM push_subs WHERE endpoint=? AND kakao_id=?", (str(b.get("endpoint", "")), u["kakao_id"]))
+    return {"ok": True}
+
+
 async def log_event(tid, fid, kind, name, req_meta, state):
     device, who = req_meta
     now = int(time.time())
@@ -1356,6 +1453,11 @@ async def log_event(tid, fid, kind, name, req_meta, state):
     q("INSERT INTO events(tid,fid,kind,name,device,who,state,at) VALUES(?,?,?,?,?,?,?,?)",
       (tid, fid, kind, name, device, who, state, now))
     await notify(tid, {"type": "dl", "tid": tid, "kind": kind, "name": name, "device": device, "state": state, "at": now})
+    if state == "done":
+        try:
+            await push_owner(tid, kind, name, device)
+        except Exception as e:   # 알림 실패가 받기를 막지 않게
+            print("push error:", e)
 
 
 def meta_of(req: Request):
@@ -2598,3 +2700,24 @@ def pin_link(pin: str, req: Request):
     except HTTPException as e:
         return RedirectResponse("/?e=" + ("limit" if e.status_code == 429 else "pin"), status_code=302)
     return RedirectResponse(f"/r/{tid}", status_code=302)
+
+
+# ---------------------------------------------------------------- 응답 압축 (화면·스크립트·JSON 만)
+# 파일 내려받기(/d)·미리보기(/p)·썸네일(/t)은 이미 압축된 데이터이거나 Range 이어받기가 필요해서 제외
+from starlette.middleware.gzip import GZipMiddleware  # noqa: E402
+
+_GZ_SKIP = ("/d/", "/p/", "/t/", "/ws", "/metrics")
+
+
+class SelectiveGZip:
+    def __init__(self, app_):
+        self.plain, self.gz = app_, GZipMiddleware(app_, minimum_size=800, compresslevel=6)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if scope["type"] != "http" or path.startswith(_GZ_SKIP) or path.endswith((".png", ".jpg", ".zip", ".webp")):
+            return await self.plain(scope, receive, send)
+        return await self.gz(scope, receive, send)
+
+
+app.add_middleware(SelectiveGZip)

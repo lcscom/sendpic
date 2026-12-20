@@ -32,7 +32,9 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt playwright
       - run: python -m playwright install --with-deps ${{ matrix.browser }}
-      - name: 브라우저 E2E (5개 언어 × 320/375/데스크톱)
+      - name: 접근성 검사 도구 (axe-core)
+        run: npm i --no-save axe-core@4
+      - name: 브라우저 E2E (5개 언어 × 320/375/데스크톱, 접근성 WCAG AA)
         run: pytest -q tests/e2e
         env:
           E2E: "1"

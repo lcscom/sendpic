@@ -52,6 +52,8 @@ SERVER_KEYS = [
     "가입 축하", "보관 7일 연장", "관리자 지급", "관리자 회수", "입금 확인",
     "파일을 올리면 6자리 번호로 바로 받는 파일 전송", "링크를 누르면 바로 받을 수 있어요.",
     "{name}님이 보낸 {what}", "관리자에게 문의", "개인정보처리방침: 쿠키와 광고 문단",
+    "알림을 쓸 수 없어요.", "알림 구독 정보가 올바르지 않아요.", "기기", "명령줄",
+    "고른 {n}개 (ZIP)", "전체 {n}개 (ZIP)",
 ]
 # data-i18n 블록 안의 글자 (블록 통째로 번역하므로 따로 키로 세지 않음)
 BLOCK_PARTS = [
@@ -60,6 +62,26 @@ BLOCK_PARTS = [
 ]
 
 CATALOG = {
+    '기기': ('Device', '设备', 'デバイス', 'Dispositivo'),
+    '명령줄': ('Command line', '命令行', 'コマンドライン', 'Línea de comandos'),
+    '기록 지우기': ('Clear history', '清除记录', '履歴を消去', 'Borrar historial'),
+    '기록을 지웠어요': ('History cleared', '记录已清除', '履歴を消去しました', 'Historial borrado'),
+    '끄기': ('Turn off', '关闭', 'オフにする', 'Desactivar'),
+    '받기 알림을 껐어요': ('Download alerts turned off', '已关闭接收提醒', '受け取り通知をオフにしました', 'Avisos de descarga desactivados'),
+    '받기 알림을 켰어요': ('Download alerts turned on', '已开启接收提醒', '受け取り通知をオンにしました', 'Avisos de descarga activados'),
+    '받기 알림이 켜져 있어요. 이 기기로 알려 드려요.': ("Download alerts are on. We'll notify this device.", '接收提醒已开启，会通知这台设备。', '受け取り通知はオンです。このデバイスにお知らせします。', 'Los avisos de descarga están activados. Te avisaremos en este dispositivo.'),
+    '받는 사람이 다 받으면 폰으로 알려 드려요.': ('Get a notification on your phone when the recipient finishes downloading.', '对方接收完成后，通过手机通知你。', '受け取る人が受け取り終えたら、スマホにお知らせします。', 'Recibe un aviso en el móvil cuando el destinatario termine de descargar.'),
+    '보관 기간이 남아 있으면 번호 없이 다시 열 수 있어요. 이 기기에만 저장돼요.': ('Reopen them without a code until they expire. Saved on this device only.', '在保留期限内无需取件码即可再次打开。仅保存在这台设备上。', '保管期間内なら番号なしでもう一度開けます。このデバイスにだけ保存されます。', 'Puedes volver a abrirlos sin código hasta que caduquen. Solo se guardan en este dispositivo.'),
+    '붙여 넣기({key})나 끌어놓기로도 보낼 수 있어요': ('You can also paste ({key}) or drag and drop', '也可以粘贴（{key}）或拖放发送', '貼り付け（{key}）やドラッグ＆ドロップでも送れます', 'También puedes pegar ({key}) o arrastrar y soltar'),
+    '브라우저 설정에서 SendPic 알림을 허용해 주세요.': ('Allow notifications for SendPic in your browser settings.', '请在浏览器设置中允许 SendPic 发送通知。', 'ブラウザの設定でSendPicの通知を許可してください。', 'Permite las notificaciones de SendPic en los ajustes del navegador.'),
+    '알림 구독 정보가 올바르지 않아요.': ('Invalid notification subscription.', '通知订阅信息无效。', '通知の登録情報が正しくありません。', 'La suscripción a notificaciones no es válida.'),
+    '알림 받기': ('Notify me', '接收提醒', '通知を受け取る', 'Avisarme'),
+    '알림을 쓸 수 없어요.': ("Notifications aren't available.", '无法使用通知。', '通知は使えません。', 'Las notificaciones no están disponibles.'),
+    '알림을 켜지 못했어요': ("Couldn't turn on notifications", '未能开启通知', '通知をオンにできませんでした', 'No se pudieron activar las notificaciones'),
+    '여기에 놓으면 바로 보내요': ('Drop here to send', '拖到这里即可发送', 'ここにドロップすると送信します', 'Suelta aquí para enviar'),
+    '이 기기에서 받은 전송': ('Received on this device', '在本机接收的传输', 'このデバイスで受け取った転送', 'Recibidos en este dispositivo'),
+    '고른 {n}개 (ZIP)': ('{n} selected (ZIP)', '已选 {n} 个（ZIP）', '選んだ{n}件（ZIP）', '{n} seleccionados (ZIP)'),
+    '전체 {n}개 (ZIP)': ('All {n} (ZIP)', '全部 {n} 个（ZIP）', 'すべて{n}件（ZIP）', 'Los {n} (ZIP)'),
     '1번': ('Once', '1次', '1回', '1 vez'),
     '1시간': ('1 hour', '1小时', '1時間', '1 hora'),
     '1시간에 {lim}건까지 보낼 수 있어요. {mins}분 뒤 다시 해 주세요.': ('You can send up to {lim} transfers per hour. Try again in {mins} min.', '每小时最多发送 {lim} 次。请在 {mins} 分钟后重试。', '1時間に送れるのは{lim}件までです。{mins}分後にもう一度お試しください。', 'Puedes enviar hasta {lim} envíos por hora. Vuelve a intentarlo en {mins} min.'),
@@ -247,7 +269,6 @@ CATALOG = {
     '보낼 파일 고르기': ('Choose files to send', '选择要发送的文件', '送るファイルを選ぶ', 'Elige archivos para enviar'),
     '보냈어요': ('Sent', '已发送', '送りました', 'Enviado'),
     '보안을 위해 바이러스 검사가 끝나면 받을 수 있어요. 잠시만 기다리세요.': ('For safety, downloads open once the virus scan finishes. Please wait a moment.', '为了安全，病毒检查完成后才能接收，请稍候。', '安全のため、ウイルス検査が終わると受け取れます。少々お待ちください。', 'Por seguridad, se podrá descargar cuando termine el análisis de virus. Espera un momento.'),
-    '보유 픽, 충전하기': ('Your Picks, top up', '我的 Pick，充值', '保有ピック、チャージ', 'Tus Picks, recargar'),
     '복사': ('Copy', '复制', 'コピー', 'Copiar'),
     '복사했어요': ('Copied', '已复制', 'コピーしました', 'Copiado'),
     '불러오는 중': ('Loading', '加载中', '読み込み中', 'Cargando'),

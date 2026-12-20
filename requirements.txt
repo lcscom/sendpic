@@ -3,3 +3,4 @@ uvicorn[standard]==0.32.*
 segno==1.6.*
 Pillow>=10,<12
 pillow-heif>=0.18
+cryptography>=42

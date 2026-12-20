@@ -11,7 +11,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 apt-get update -qq && apt-get install -y -qq python3 python3-venv >/dev/null
 id sendpic >/dev/null 2>&1 || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin sendpic
 mkdir -p "$APP_DIR" "$DATA_DIR/files"
-cp -R "$SRC/app.py" "$SRC/static" "$SRC/requirements.txt" "$APP_DIR/"
+cp -R "$SRC"/*.py "$SRC/static" "$SRC/requirements.txt" "$APP_DIR/"   # app.py + i18n_catalog.py + webpush.py
 [ -d "$APP_DIR/venv" ] || python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install -q --upgrade pip
 "$APP_DIR/venv/bin/pip" install -q -r "$APP_DIR/requirements.txt"

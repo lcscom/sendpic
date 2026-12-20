@@ -1,9 +1,10 @@
-__pycache__/
-*.pyc
-data/
 *.db
-*.db-wal
 *.db-shm
+*.db-wal
+*.pyc
 .env
-/etc/
 .pytest_cache/
+/etc/
+__pycache__/
+data/
+node_modules/

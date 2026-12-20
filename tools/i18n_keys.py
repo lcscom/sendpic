@@ -12,7 +12,10 @@ HAN = re.compile(r"[가-힣]")
 def js_keys():
     src = (ROOT / "static/app.js").read_text(encoding="utf-8")
     return {m.encode().decode("unicode_escape") if "\\u" in m else m.replace('\\"', '"')
-            for m in re.findall(r'T\("((?:[^"\\]|\\.)*)"', src) if HAN.search(m)}
+            for m in re.findall(r'T\("((?:[^"\\]|\\.)*)"', src)
+            # T(조건 ? "가" : "나") 처럼 첫 인자가 삼항식인 경우도
+            + re.findall(r'T\([^"()]*\?\s*"((?:[^"\\]|\\.)*)"', src)
+            + re.findall(r'T\([^"()]*\?\s*"(?:[^"\\]|\\.)*"\s*:\s*"((?:[^"\\]|\\.)*)"', src) if HAN.search(m)}
 
 
 class _H(HTMLParser):

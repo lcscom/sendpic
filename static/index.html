@@ -54,6 +54,7 @@
             <span class="plus" aria-hidden="true"></span>
             <span class="picker-t">보낼 파일 고르기</span>
             <span class="picker-s">고르는 즉시 번호가 나와요. 여러 개도 돼요.</span>
+            <span class="picker-k hide" id="pasteHint">붙여 넣기({key})나 끌어놓기로도 보낼 수 있어요</span>
           </label>
           <div class="alt">
             <button class="chip hide" id="folderBtn">폴더 보내기</button>
@@ -96,6 +97,11 @@
           </form>
           <button class="btn primary" id="pinGo" disabled>파일 받기</button>
           <p class="hint">QR이 보이면 휴대폰 카메라로 찍어도 바로 받아요.</p>
+        </div>
+        <div class="panel glass recent hide" id="recent">
+          <div class="recent-h"><h2 class="sh">이 기기에서 받은 전송</h2><button class="lnk" id="recentClear">기록 지우기</button></div>
+          <ul id="recentList"></ul>
+          <p class="hint">보관 기간이 남아 있으면 번호 없이 다시 열 수 있어요. 이 기기에만 저장돼요.</p>
         </div>
       </section>
 
@@ -160,6 +166,11 @@
         <div class="meter"><i id="sMeter"></i></div>
         <div class="speed" id="sSpeed"></div>
         <ul class="flist" id="sFiles"></ul>
+      </div>
+      <div class="pushline hide" id="sPushBox">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a4.5 4.5 0 0 0-4.5 4.5v2.7L4 13h12l-1.5-2.8V7.5A4.5 4.5 0 0 0 10 3zM8.2 15.2a1.9 1.9 0 0 0 3.6 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        <span id="sPushT">받는 사람이 다 받으면 폰으로 알려 드려요.</span>
+        <button class="chip" id="sPush">알림 받기</button>
       </div>
       <div class="panel glass hide" id="sLogPanel">
         <h2 class="sh">받은 기록</h2>
@@ -228,6 +239,7 @@
     <span class="lb-acts"><button class="chip" id="lbOrig">원본 보기</button><a class="chip solid" id="lbDl" href="#" download>이 파일 받기</a></span>
   </div>
 </div>
+<div class="dropzone hide" id="dropzone" aria-hidden="true"><div>여기에 놓으면 바로 보내요</div></div>
 <div class="toast hide" id="toast" role="status" aria-live="polite"></div>
 
 <script>window.SP = __CONFIG__;</script>

@@ -2,12 +2,12 @@
    빛이 흐르는 배경(오로라) 위에 유리 패널. 라이트=펄, 다크=나이트.
    iOS 15 Safari(-webkit-backdrop-filter) / Android 10 Chrome 호환. 흐림은 큰 패널에만 사용(구형 기기 성능). */
 :root{
-  --bg:#EEF1FA; --ink:#121633; --ink-2:#4A5175; --ink-3:#8A90AD;
+  --bg:#EEF1FA; --ink:#121633; --ink-2:#4A5175; --ink-3:#5C6383;
   --glass:rgba(255,255,255,.58); --glass-2:rgba(255,255,255,.42); --glass-strong:rgba(255,255,255,.82);
   --edge:rgba(255,255,255,.75); --edge-2:rgba(18,22,51,.08); --hl:rgba(255,255,255,.9);
   --tile:rgba(255,255,255,.7); --tile-edge:rgba(18,22,51,.06);
   --a1:#4F6BFF; --a2:#8A5CFF; --a3:#22C3D6; --accent:#4558F0; --accent-ink:#FFFFFF;
-  --ok:#0E9F6E; --ok-bg:rgba(14,159,110,.12); --bad:#D83A2E; --bad-bg:rgba(216,58,46,.1);
+  --ok:#0E9F6E; --ok-bg:rgba(14,159,110,.12); --bad:#B42318; --bad-bg:rgba(216,58,46,.1);
   --o1:rgba(91,124,255,.30); --o2:rgba(162,107,255,.22); --o3:rgba(34,195,214,.16);
   --shadow:0 1px 0 var(--hl) inset,0 24px 60px -28px rgba(40,48,110,.45),0 2px 8px -2px rgba(40,48,110,.08);
   --r-xl:28px; --r-l:22px; --r-m:16px; --r-s:12px;
@@ -15,7 +15,7 @@
 }
 @media (prefers-color-scheme: dark){
   :root{
-    --bg:#0B1024; --ink:#EEF0FF; --ink-2:#B3B9DA; --ink-3:#7A81A6;
+    --bg:#0B1024; --ink:#EEF0FF; --ink-2:#B3B9DA; --ink-3:#9AA1C4;
     --glass:rgba(28,34,72,.5); --glass-2:rgba(28,34,72,.36); --glass-strong:rgba(22,27,58,.88);
     --edge:rgba(160,175,255,.22); --edge-2:rgba(160,175,255,.12); --hl:rgba(255,255,255,.12);
     --tile:rgba(255,255,255,.07); --tile-edge:rgba(160,175,255,.16);
@@ -503,8 +503,8 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 .lang-sel{-webkit-appearance:none;appearance:none;height:30px;padding:0 26px 0 28px;border-radius:999px;
   border:1px solid var(--edge-2);color:var(--ink-2);font-size:12.5px;font-weight:600;cursor:pointer;
   background:var(--glass-2) no-repeat;background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238A90AD' stroke-width='1.4'%3E%3Ccircle cx='8' cy='8' r='6.2'/%3E%3Cpath d='M1.8 8h12.4M8 1.8c1.8 1.9 2.6 4 2.6 6.2S9.8 12.3 8 14.2M8 1.8C6.2 3.7 5.4 5.8 5.4 8s.8 4.3 2.6 6.2'/%3E%3C/svg%3E"),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%238A90AD' stroke-width='1.4'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Ccircle cx='8' cy='8' r='6.2'/%3E%3Cpath d='M1.8 8h12.4M8 1.8c1.8 1.9 2.6 4 2.6 6.2S9.8 12.3 8 14.2M8 1.8C6.2 3.7 5.4 5.8 5.4 8s.8 4.3 2.6 6.2'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
   background-position:10px center,right 10px center;background-size:14px,9px}
 .lang-sel:hover{color:var(--ink)}
 .lang-sel option{color:#121633;background:#fff}
@@ -524,3 +524,29 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 .account #logout{display:inline-flex;align-items:center}
 .lo-i{display:none;width:20px;height:20px}
 @media (max-width:479px){ .lo-i{display:block} .lo-t{display:none} .account #logout{padding:4px} }
+/* 받기 알림 */
+.pushline{display:flex;align-items:center;gap:10px;margin:14px 0 0;padding:10px 12px 10px 14px;border-radius:var(--r-m);
+  background:var(--tile);border:1px solid var(--tile-edge);font-size:13.5px;color:var(--ink-2)}
+.pushline svg{width:20px;height:20px;flex:0 0 auto;color:var(--accent)}
+.pushline span{flex:1;min-width:0}
+.pushline .chip{flex:0 0 auto;height:32px;margin:0}
+.pushline.on svg{color:var(--ok)}
+/* 붙여 넣기 안내·화면 전체 끌어놓기 */
+.picker-k{display:block;margin-top:8px;font-size:12.5px;color:var(--ink-3)}
+.dropzone{position:fixed;left:0;top:0;right:0;bottom:0;z-index:60;display:flex;align-items:center;justify-content:center;
+  background:rgba(69,88,240,.14);pointer-events:none}
+.dropzone div{padding:22px 30px;border-radius:var(--r-l);border:2px dashed var(--accent);background:var(--glass-strong);
+  color:var(--ink);font-size:18px;font-weight:700;box-shadow:var(--shadow)}
+/* 이 기기에서 받은 전송 */
+.recent{margin-top:14px}
+.recent-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.recent-h .sh{margin:0}
+.recent-h .lnk{font-size:13px;color:var(--ink-3);text-decoration:underline;text-underline-offset:3px}
+.recent ul{list-style:none;margin:0;padding:0}
+.recent li a{display:flex;align-items:center;gap:12px;padding:10px 0;text-decoration:none;border-top:1px solid var(--edge-2)}
+.recent li:first-child a{border-top:0}
+.recent .fmeta{display:flex;flex-direction:column;min-width:0}
+.recent .fname{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recent .fsub{font-size:13px;color:var(--ink-3)}
+.recent .hint{margin:8px 0 0}
+.recent .ext{margin-right:0}

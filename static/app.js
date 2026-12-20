@@ -171,6 +171,9 @@
     }, 4000);
   }
   $("haveCode").onclick = function () { setTab("recv"); };
+  // 로그인 수단: 관리자가 켠 것만 (카카오·구글)
+  show($("googleLogin"), !!C.google);
+  if (C.kakao === false) show(document.querySelector("#sendLogin .btn.kakao"), false);
 
   // ---------------------------------------------------------- 앱으로 설치 (안드로이드: 설치 창, 아이폰: 홈 화면에 추가 안내)
   var STANDALONE = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
@@ -213,11 +216,13 @@
           '<div class="menu hide" id="acctMenu" role="menu"><div class="menu-h"><b>' + esc(nick) + "</b><span>" + picksTxt + "</span></div>" +
           '<button role="menuitem" id="mPicks">' + T("픽 충전") + "</button>" +
           '<button role="menuitem" id="mInstall" class="hide">' + T("앱으로 설치") + "</button>" +
+          '<button role="menuitem" id="mStore">' + T("내 저장소") + "</button>" +
           (me.admin ? '<a role="menuitem" href="/admin">' + T("관리") + "</a>" : "") +
           '<button role="menuitem" id="logout">' + T("로그아웃") + "</button></div>";
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
         $("pickChip").onclick = function () { openPicks(); };
         $("mPicks").onclick = function () { acctMenu(false); openPicks(); };
+        $("mStore").onclick = function () { acctMenu(false); openStore(); };
         installRefresh();
         $("acctBtn").onclick = function (e) { e.stopPropagation(); acctMenu($("acctMenu").className.indexOf("hide") >= 0); };
       } else acc.innerHTML = "";
@@ -275,6 +280,7 @@
     denied: T("이 카카오 계정은 보내기 권한이 없어요."),
     blocked: T("이용이 제한된 계정이에요. 문의처로 연락해 주세요."),
     nokakao: T("카카오 로그인이 아직 준비되지 않았어요. 잠시 뒤 다시 해 주세요."),
+    nogoogle: T("구글 로그인이 아직 준비되지 않았어요. 잠시 뒤 다시 해 주세요."),
     share: T("공유한 항목을 받지 못했어요. SendPic을 한 번 연 뒤 다시 공유하세요.")
   };
   $("pinLead").textContent = T("보내는 사람 화면의 번호예요. {s}초마다 바뀌니 지금 보이는 번호를 넣으세요.", { s: PIN_TTL });
@@ -473,7 +479,7 @@
     if (f.preview === "text") body = '<pre class="pv-text" id="pvText">' + T("불러오는 중") + "</pre>";
     openSheet("<h3>" + esc(f.name) + '</h3><div class="pv">' + body + '</div><div class="row">' + dl + "</div>");
     if (f.preview === "text") {
-      fetch(url, { headers: { Range: "bytes=0-262143" }, credentials: "same-origin" }).then(function (r) { return r.text(); })
+      fetch(url + (url.indexOf("?") < 0 ? "?" : "&") + "proxy=1", { headers: { Range: "bytes=0-262143" }, credentials: "same-origin" }).then(function (r) { return r.text(); })
         .then(function (t) { $("pvText").textContent = t + (f.size > 262144 ? "\n\n… " + T("앞부분만 보여요. 전체는 받아서 보세요.") : ""); })
         .catch(function () { $("pvText").textContent = T("미리 볼 수 없어요."); });
     }
@@ -551,7 +557,7 @@
       }
       var f = list[i];
       btn.textContent = T("준비 중 {i}/{n}", { i: i + 1, n: list.length });
-      fetch("/d/" + RECV_TID + "/" + f.id, { credentials: "same-origin" }).then(function (r) {
+      fetch("/d/" + RECV_TID + "/" + f.id + "?proxy=1", { credentials: "same-origin" }).then(function (r) {
         if (!r.ok) throw new Error(r.status); return r.blob();
       }).then(function (b) {
         got.push(new File([b], f.name, { type: mimeOf(f.name, b.type) })); i++; next();
@@ -918,7 +924,7 @@
   function enterSending(r, items, resume) {
     var files = items.map(function (x) { return x.file; }), total = 0;
     files.forEach(function (f) { total += f.size; });
-    S = { id: r.id, link: r.link, files: files, total: total, live: {},
+    S = { id: r.id, link: r.link, expires: r.expires, files: files, total: total, live: {},
       ids: r.files.map(function (x) { return x.id; }),
       csz: r.files.map(function (x) { return x.chunk_size || CHUNK; }),
       have: r.files.map(function () { return {}; }), doneB: files.map(function () { return 0; }),
@@ -1031,7 +1037,7 @@
       var pw = pwOpt(); if (pw === false) return;
       api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw }).then(function (r) {
         closeSheet();
-        S = { id: r.id, link: r.link, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
+        S = { id: r.id, link: r.link, expires: r.expires, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
         show($("sLock"), !!r.locked); show($("sAdd"), false); show($("sBig"), false); showKeep(r);
         $("sLog").innerHTML = ""; show($("sLogPanel"), false); wsSend({ type: "watch", tid: r.id });
         show($("home"), false); show($("sending"), true); window.scrollTo(0, 0); pushInit();
@@ -1168,7 +1174,6 @@
   }
   document.addEventListener("visibilitychange", function () { if (!document.hidden) tickPin(); });
   $("sCopy").onclick = function () { copyText(S.link); };
-  if (C.kakaoJs) show($("sKakao"), true);
   var kakaoReady = null;
   function loadKakao() {
     if (kakaoReady) return kakaoReady;
@@ -1183,21 +1188,44 @@
     });
     return kakaoReady;
   }
-  $("sKakao").onclick = function () {
-    var n = S.text ? T("텍스트") : T("파일 {n}개", { n: S.files.length });
-    loadKakao().then(function (K) {
-      K.Share.sendDefault({
-        objectType: "feed",
-        content: { title: me ? T("{name}님이 보낸 {what}", { name: me.nickname, what: n }) : n, description: T("링크를 누르면 바로 받아요."),
-          imageUrl: BASE + "/static/og.jpg", link: { mobileWebUrl: S.link, webUrl: S.link } },
-        buttons: [{ title: T("받기"), link: { mobileWebUrl: S.link, webUrl: S.link } }]
-      });
-    }).catch(function () { toast(T("카카오톡 공유를 열지 못했어요. 링크 복사를 이용하세요.")); });
-  };
-  $("sShare").onclick = function () {
-    if (navigator.share) navigator.share({ title: "SendPic", text: T("SendPic으로 파일을 보냈어요"), url: S.link }).catch(function () { });
-    else copyText(S.link);
-  };
+  // ---------------------------------------------------------- 공유: 카카오톡·이메일·문자·기타 (보낸 화면·내 전송 공용)
+  // 카카오톡: JavaScript 키가 있으면 카카오 공유 카드, 없으면 폰의 공유 창(카카오톡 포함), PC 는 링크 복사 안내
+  function shareInfo(what, until, link) {
+    var who = me ? T("{name}님이 보낸 {what}", { name: me.nickname, what: what }) : what;
+    return { title: who, text: who + "\n" + T("링크를 누르면 바로 받아요.") + (until ? " (" + until + ")" : ""), link: link };
+  }
+  function shareTo(kind, info) {
+    if (kind === "kakao") {
+      if (C.kakaoJs) {
+        return loadKakao().then(function (K) {
+          K.Share.sendDefault({ objectType: "feed",
+            content: { title: info.title, description: T("링크를 누르면 바로 받아요."), imageUrl: BASE + "/static/og.jpg", link: { mobileWebUrl: info.link, webUrl: info.link } },
+            buttons: [{ title: T("받기"), link: { mobileWebUrl: info.link, webUrl: info.link } }] });
+        }).catch(function () { shareTo("other", info); });
+      }
+      if (navigator.share && IS_MOBILE) return navigator.share({ title: "SendPic", text: info.text, url: info.link }).catch(function () { });
+      copyPlain(info.link); return toast(T("링크를 복사했어요. 카카오톡 대화창에 붙여 넣으세요."), "ok");
+    }
+    if (kind === "mail") {
+      location.href = "mailto:?subject=" + encodeURIComponent("[SendPic] " + info.title) + "&body=" + encodeURIComponent(info.text + "\n\n" + info.link);
+      return;
+    }
+    if (kind === "sms") {   // iOS 는 '&body=', 안드로이드는 '?body=' — 둘 다 읽히는 형식
+      location.href = "sms:" + (/iPhone|iPad|iPod/.test(navigator.userAgent) ? "&" : "?") + "body=" + encodeURIComponent(info.text + " " + info.link);
+      return;
+    }
+    if (navigator.share) return navigator.share({ title: "SendPic", text: info.text, url: info.link }).catch(function () { });
+    copyText(info.link);
+  }
+  function sendInfo() {
+    var what = S.text ? T("텍스트") : T("파일 {n}개", { n: S.files.length });
+    return shareInfo(what, S.expires ? until(S.expires) : "", S.link);
+  }
+  show($("sSms"), IS_MOBILE); show($("sShare"), !!navigator.share);
+  $("sKakaoT").onclick = function () { shareTo("kakao", sendInfo()); };
+  $("sMail").onclick = function () { shareTo("mail", sendInfo()); };
+  $("sSms").onclick = function () { shareTo("sms", sendInfo()); };
+  $("sShare").onclick = function () { shareTo("other", sendInfo()); };
   $("sHome").onclick = function () {
     if (S && !S.done && !confirm(T("아직 올리는 중이에요. 나가면 올리기가 멈춰요. 나갈까요?"))) return;
     S && (S.canceled = !S.done); location.href = "/";
@@ -1400,7 +1428,8 @@
     var t = mineItems[id] || {}, ready = t.status === "ready", btn = function (a, label, cls) {
       return '<button class="mi' + (cls ? " " + cls : "") + '" data-a="' + a + '">' + label + "</button>"; };
     openSheet("<h3>" + esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</h3>" +
-      '<div class="mlist">' + (ready ? '<a class="mi" href="/r/' + id + '">' + T("내려받기") + "</a>" + btn("copy", T("링크 복사")) + (t.big || t.premium ? "" : btn("ext", T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost })))
+      '<div class="mlist">' + (ready ? '<a class="mi" href="/r/' + id + '">' + T("내려받기") + "</a>" + btn("copy", T("링크 복사")) +
+        '<div class="mshare">' + btn("sh-kakao", T("카카오톡"), "kk") + btn("sh-mail", T("이메일")) + (IS_MOBILE ? btn("sh-sms", T("문자")) : "") + "</div>" + (t.big || t.premium ? "" : btn("ext", T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost })))
         + (t.kind === "files" ? btn("add", T("파일 추가")) : "") + btn("log", T("받은 기록")) : "") + btn("del", T("삭제"), "rm") + "</div>" +
       '<div class="row"><button class="btn ghost" id="shCloseM">' + T("닫기") + "</button></div>");
     $("shCloseM").onclick = closeSheet;
@@ -1417,6 +1446,10 @@
     mineAct(a, id, li);
   });
   function mineAct(a, id, li) {
+    if (/^sh-/.test(a)) {
+      var t = mineItems[id] || {};
+      return shareTo(a.slice(3), shareInfo(t.kind === "text" ? T("텍스트") : T("파일 {n}개", { n: t.count || 1 }), until(t.expires), BASE + "/r/" + id));
+    }
     if (a === "copy") copyText(BASE + "/r/" + id);
     if (a === "add") { addTarget = id; $("addInput").click(); }
     if (a === "ext") keepLonger(id, function () { loadMine(); });
@@ -2050,6 +2083,69 @@
   if (C.extendCost) {
     var tn = $("bigNote");
     tn.textContent = T("무료 보관은 최대 하루예요. 보낸 뒤 {n}픽으로 {days}일까지 늘릴 수 있어요.", { n: C.extendCost, days: C.premiumDays }) + (tn.textContent ? " " + tn.textContent : "");
+  }
+
+  // ---------------------------------------------------------- 내 저장소 (Cloudflare R2 · AWS S3)
+  function storeForm(c) {
+    c = c || {};
+    var p = c.provider || "r2";
+    return '<div class="seg st-prov" id="stProv" role="tablist"><button data-p="r2" class="' + (p === "r2" ? "on" : "") + '">Cloudflare R2</button><button data-p="aws" class="' + (p === "aws" ? "on" : "") + '">AWS S3</button></div>' +
+      '<label class="st-l st-r2">' + T("Cloudflare 계정 ID") + '<input class="pw-in" id="stAcct" autocomplete="off" spellcheck="false" maxlength="32" placeholder="0123456789abcdef0123456789abcdef" value="' + esc(c.account_id || "") + '"></label>' +
+      '<label class="st-l st-aws">' + T("AWS 리전") + '<input class="pw-in" id="stRegion" autocomplete="off" spellcheck="false" placeholder="ap-northeast-2" value="' + esc(c.region && c.region !== "auto" ? c.region : "ap-northeast-2") + '"></label>' +
+      '<label class="st-l">' + T("버킷 이름") + '<input class="pw-in" id="stBucket" autocomplete="off" spellcheck="false" placeholder="sendpic-files" value="' + esc(c.bucket || "") + '"></label>' +
+      '<label class="st-l">' + T("액세스 키 ID") + '<input class="pw-in" id="stAk" autocomplete="off" spellcheck="false" placeholder="' + esc(c.access_key_hint ? T("설정됨 ({hint}) — 바꿀 때만 입력", { hint: c.access_key_hint }) : "") + '"></label>' +
+      '<label class="st-l">' + T("비밀 액세스 키") + '<input class="pw-in" id="stSk" type="password" autocomplete="new-password" placeholder="' + esc(c.secret_set ? T("설정됨 — 바꿀 때만 입력") : "") + '"></label>';
+  }
+  function storeRead(cur) {
+    var p = document.querySelector("#stProv .on").getAttribute("data-p");
+    var ak = $("stAk").value.trim();
+    return { provider: p, account_id: $("stAcct").value.trim(), region: p === "r2" ? "auto" : $("stRegion").value.trim(), bucket: $("stBucket").value.trim(),
+      access_key: ak, secret_key: $("stSk").value };
+  }
+  function storeProv() {
+    var p = document.querySelector("#stProv .on").getAttribute("data-p");
+    [].forEach.call(document.querySelectorAll(".st-r2"), function (x) { show(x, p === "r2"); });
+    [].forEach.call(document.querySelectorAll(".st-aws"), function (x) { show(x, p === "aws"); });
+  }
+  function openStore() {
+    api("GET", "/api/storage").then(function (st) {
+      var c = st.conf;
+      var now = st.active ? T("내 저장소: {kind} · {bucket}", { kind: c.provider === "r2" ? "Cloudflare R2" : "AWS S3", bucket: c.bucket })
+        : st.admin_store ? T("지금은 SendPic 공용 저장소에 보관해요.") : T("지금은 SendPic 서버에 보관해요.");
+      openSheet("<h3>" + T("내 저장소") + '</h3><p class="sub">' + T("내 Cloudflare R2 나 AWS S3 버킷을 연결하면, 내가 보내는 파일을 내 버킷에 보관해요. 받는 사람은 지금처럼 번호나 링크로 받아요.") + "</p>" +
+        '<p class="st-now' + (st.active ? " on" : "") + '">' + esc(now) + (st.active && st.remote_files ? " · " + esc(T("옮긴 파일 {n}개, {size}", { n: st.remote_files, size: size(st.remote_bytes) })) : "") + "</p>" +
+        (st.error ? '<p class="st-err">' + esc(T("최근 옮기기 실패: {msg}", { msg: st.error })) + "</p>" : "") +
+        '<div class="st-form">' + storeForm(c) + "</div>" +
+        '<details class="st-help"><summary>' + T("키 만드는 법") + "</summary><p>" +
+        T("Cloudflare R2: 대시보드 > R2 > 버킷 만들기 > API 토큰 관리 > 'Object Read & Write' 토큰. 계정 ID는 R2 개요 화면에 있어요. 무료 구간은 한 달 10GB 저장, 내보내기 요금 없음.") + "</p><p>" +
+        T("AWS S3: 버킷을 만들고, 그 버킷에 s3:PutObject·s3:GetObject·s3:DeleteObject 권한만 준 IAM 사용자의 액세스 키를 넣으세요.") + "</p><p>" +
+        T("내 저장소를 쓰면 서버 보관 한도가 적용되지 않아요. 보관 기간 규칙은 같고, 기간이 지나면 SendPic이 만든 파일만 지워요.") + "</p></details>" +
+        '<p class="st-res" id="stRes" aria-live="polite"></p>' +
+        '<div class="row"><button class="btn ghost" id="stTest">' + T("연결 테스트") + '</button><button class="btn primary" id="stSave">' + T("저장") + "</button></div>" +
+        (st.active ? '<button class="lnk st-off" id="stOff">' + T("내 저장소 끊기") + "</button>" : "") +
+        '<div class="row"><button class="btn ghost" id="stClose">' + T("닫기") + "</button></div>");
+      storeProv();
+      $("stProv").onclick = function (e) {
+        var b = closest(e.target, "button"); if (!b) return;
+        [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); }); storeProv();
+      };
+      var res = function (ok, msg) { var el = $("stRes"); el.className = "st-res " + (ok ? "ok" : "bad"); el.textContent = msg; };
+      $("stTest").onclick = function () {
+        var b = this; b.disabled = true; res(true, T("확인하는 중…"));
+        api("POST", "/api/storage/test", storeRead()).then(function (r) { res(r.ok, r.ok ? T("연결됐어요 ({ms}ms). 올리기·읽기·지우기 모두 돼요.", { ms: r.ms }) : r.error); })
+          .catch(function (e) { res(false, e.message); }).then(function () { b.disabled = false; });
+      };
+      $("stSave").onclick = function () {
+        var b = this; b.disabled = true; res(true, T("연결을 확인하고 저장하는 중…"));
+        api("PUT", "/api/storage", storeRead()).then(function () { toast(T("내 저장소를 연결했어요. 이제 보내는 파일은 내 버킷에 보관해요."), "ok"); openStore(); })
+          .catch(function (e) { res(false, e.message); }).then(function () { b.disabled = false; });
+      };
+      if ($("stOff")) $("stOff").onclick = function () {
+        if (!confirm(T("내 저장소 연결을 끊을까요? 이미 보낸 파일은 보관 기간 동안 계속 받을 수 있어요."))) return;
+        api("DELETE", "/api/storage").then(function () { toast(T("내 저장소 연결을 끊었어요")); openStore(); });
+      };
+      $("stClose").onclick = closeSheet;
+    }).catch(function (e) { toast(e.message); });
   }
 
   // ---------------------------------------------------------- 공지 띠

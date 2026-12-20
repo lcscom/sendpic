@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEX
 CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, kakao_id TEXT NOT NULL, p256dh TEXT NOT NULL,
     auth TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'ko', created INTEGER NOT NULL, last_ok INTEGER);
 CREATE INDEX IF NOT EXISTS push_owner ON push_subs(kakao_id);
+CREATE TABLE IF NOT EXISTS stores(id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, conf TEXT NOT NULL,
+    created INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS files_tid ON files(tid);
 CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
 """)
@@ -130,6 +132,11 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "big_since", "INTEGER"),
                          ("transfers", "premium", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "note", "TEXT"),                       # 보낸 사람 메모 (받는 화면에 표시)
+                         ("transfers", "store_id", "INTEGER"),                # 외부 저장소 (stores.id), 없으면 서버 디스크
+                         ("files", "rkey", "TEXT"),                           # 외부 저장소의 객체 키
+                         ("files", "rstate", "TEXT NOT NULL DEFAULT ''"),     # ''=서버 디스크, up=저장소로 옮김
+                         ("files", "rerr", "TEXT"),
+                         ("files", "rnext", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "warned", "INTEGER NOT NULL DEFAULT 0"),  # 만료 임박 알림을 보냈는지
                          ("users", "blocked", "INTEGER NOT NULL DEFAULT 0"),   # 차단: 로그인·보내기 불가
                          ("users", "ad_free", "INTEGER NOT NULL DEFAULT 0"),
@@ -172,6 +179,8 @@ SETTINGS = {
     "site_url": ("str", "", "사이트 주소", "카카오", "사용자가 접속하는 주소 (예: https://s.withpic.app). 카카오 Redirect URI·받기 링크·QR 이 이 주소로 만들어져요. 비우면 설치할 때 정한 주소"),
     "kakao_rest_key": ("secret", KAKAO_KEY, "카카오 REST API 키", "카카오", "카카오 디벨로퍼스 > 앱 > 앱 키 > REST API 키. 이게 있어야 카카오 로그인(업로드)이 돼요"),
     "kakao_client_secret": ("secret", KAKAO_SECRET, "카카오 Client Secret", "카카오", "카카오 로그인 > 보안 > Client Secret 을 '사용함'으로 켰을 때만"),
+    "google_client_id": ("str", "", "구글 OAuth 클라이언트 ID", "구글", "Google Cloud 콘솔 > API 및 서비스 > 사용자 인증 정보 > OAuth 클라이언트 ID(웹 애플리케이션). 넣으면 '구글로 시작하기'가 켜져요"),
+    "google_client_secret": ("secret", "", "구글 OAuth 클라이언트 보안 비밀", "구글", "같은 화면의 클라이언트 보안 비밀번호"),
     "kakao_js_key": ("str", KAKAO_JS_KEY, "카카오 JavaScript 키", "카카오", "카카오톡 공유 버튼용. 비우면 버튼 숨김 (플랫폼 > Web 에 사이트 도메인 등록 필요)"),
     "clamd": ("str", CLAMD, "바이러스 검사 clamd 주소", "연동", "/run/clamav/clamd.ctl 또는 127.0.0.1:3310. 비우면 검사 안 함"),
     "metrics_token": ("secret", METRICS_TOKEN, "/metrics 토큰", "연동", "외부 Prometheus 가 /metrics 를 읽을 때 Bearer 토큰. 같은 VM 에서는 필요 없음"),
@@ -338,9 +347,17 @@ async def lifespan(_app):
                 print("cleanup error:", e)
             n += 1
             await asyncio.sleep(300)
+    async def offload_loop():
+        while True:
+            try:
+                n = await offload_once()
+            except Exception as e:  # noqa
+                print("offload loop error:", e); n = 0
+            await asyncio.sleep(2 if n else 15)
     task = asyncio.create_task(loop())
+    task2 = asyncio.create_task(offload_loop())
     yield
-    task.cancel()
+    task.cancel(); task2.cancel()
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -448,6 +465,10 @@ THUMB_SIZES = (240, 480, 1600)   # 목록·갤러리 칸·크게 보기 (원본�
 
 
 def delete_transfer(tid):
+    t = q("SELECT store_id FROM transfers WHERE id=?", (tid,), one=True)
+    keys = [r["rkey"] for r in q("SELECT rkey FROM files WHERE tid=? AND rkey IS NOT NULL", (tid,))]
+    if t and t["store_id"] and keys:
+        remote_delete(t["store_id"], keys)
     for f in q("SELECT id FROM files WHERE tid=?", (tid,)):
         for pth in [fpath(f["id"])] + [thumb_path(f["id"], z) for z in THUMB_SIZES]:
             try:
@@ -505,6 +526,8 @@ def cleanup():
                   AND NOT EXISTS(SELECT 1 FROM files f WHERE f.tid=t.id AND f.downloads<t.max_dl)"""):
         delete_transfer(t["id"])
     q("DELETE FROM pins WHERE expires<?", (now,))
+    # 꺼진 저장소 설정 중 더 이상 쓰는 전송이 없는 것은 지움 (비밀 키를 오래 남기지 않음)
+    q("DELETE FROM stores WHERE active=0 AND id NOT IN (SELECT store_id FROM transfers WHERE store_id IS NOT NULL)")
     for k in [k for k, v in _locks.items() if v[0] < now - 86400]:
         del _locks[k]   # 하루 동안 조용하면 단계 초기화
     for k in list(_fails):
@@ -725,7 +748,8 @@ def page(tid=None, req=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     conf = json.dumps({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "ttlHours": TTL_SEC // 3600,
                        "premiumDays": round(PREMIUM_SEC / 86400), "extendCost": cfg("extend_cost"), "kakaoJs": KAKAO_JS_KEY,
-                       "reasons": REPORT_REASONS, "vapid": vapid()["public"] if cfg("push_enabled") else ""})
+                       "reasons": REPORT_REASONS, "vapid": vapid()["public"] if cfg("push_enabled") else "",
+                       "google": google_ready(), "kakao": bool(KAKAO_KEY) or DEV_INSECURE})
     # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
     lang = req_lang(req)
     title, desc, url = "SendPic", tr(lang, "파일을 올리면 6자리 번호로 바로 받는 파일 전송"), BASE_URL + "/"
@@ -1018,6 +1042,73 @@ def kakao_callback(req: Request, code: str = "", state: str = "", error: str = "
     return _login_done(kid, prof.get("nickname") or "카카오 사용자", prof.get("thumbnail_image_url") or "", nxt)
 
 
+# ---------------------------------------------------------------- 구글 로그인 (OpenID Connect)
+# 엔드포인트: https://accounts.google.com/.well-known/openid-configuration
+GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+GOOGLE_USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
+
+
+def google_redirect():
+    return BASE_URL + "/auth/google/callback"
+
+
+def google_ready():
+    return bool(cfg("google_client_id") and cfg("google_client_secret"))
+
+
+def _google_note(stage, code, msg=""):
+    rec = {"at": int(time.time()), "stage": stage, "code": code or "", "msg": (msg or "")[:300], "redirect_uri": google_redirect()}
+    q("INSERT INTO settings(key,value) VALUES('_google_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(rec),))
+    print("google login error:", rec)
+
+
+@app.get("/auth/google/login")
+def google_login(next: str = ""):
+    nxt = next if next in ("/admin",) else ""
+    if not google_ready():
+        return RedirectResponse("/?e=nogoogle", status_code=302)
+    state = secrets.token_urlsafe(16)
+    url = GOOGLE_AUTH + "?" + urllib.parse.urlencode({"client_id": cfg("google_client_id"), "redirect_uri": google_redirect(),
+                                                      "response_type": "code", "scope": "openid profile", "state": state,
+                                                      "prompt": "select_account"})
+    resp = RedirectResponse(url, status_code=302)
+    set_cookie(resp, "sp_gstate", make_cookie(state + "|" + nxt, 600), 600)
+    return resp
+
+
+@app.get("/auth/google/callback")
+def google_callback(req: Request, code: str = "", state: str = "", error: str = ""):
+    saved = (read_cookie(req.cookies.get("sp_gstate", "")) or "").split("|")
+    if error:
+        _google_note("authorize", error)
+        return RedirectResponse("/?e=login&c=" + urllib.parse.quote(error), status_code=302)
+    if not code or not state or saved[0] != state:
+        _google_note("state", "state", f"host={req.headers.get('host', '')} site={BASE_URL}")
+        return RedirectResponse("/?e=login&c=state", status_code=302)
+    nxt = saved[1] if len(saved) > 1 and saved[1] in ("/admin",) else ""
+    try:
+        tok = _http_json(GOOGLE_TOKEN, {"code": code, "client_id": cfg("google_client_id"), "client_secret": cfg("google_client_secret"),
+                                        "redirect_uri": google_redirect(), "grant_type": "authorization_code"},
+                         {"Content-Type": "application/x-www-form-urlencoded"})
+        me = _http_json(GOOGLE_USERINFO, headers={"Authorization": "Bearer " + tok["access_token"]})
+    except urllib.error.HTTPError as e:
+        c, m = _kakao_http_error(e)
+        _google_note("token", c, m)
+        return RedirectResponse("/?e=login&c=" + urllib.parse.quote(c or "google"), status_code=302)
+    except Exception as e:  # noqa
+        _google_note("network", "", str(e))
+        return RedirectResponse("/?e=login&c=net", status_code=302)
+    if not me.get("sub"):
+        _google_note("profile", "nosub")
+        return RedirectResponse("/?e=login&c=google", status_code=302)
+    kid = "google:" + str(me["sub"])      # 카카오 회원번호(숫자)와 겹치지 않게 접두어
+    if ALLOWED_IDS and kid not in ALLOWED_IDS and kid not in ADMIN_IDS:
+        return RedirectResponse("/?e=denied", status_code=302)
+    q("DELETE FROM settings WHERE key='_google_last'")
+    return _login_done(kid, me.get("name") or me.get("given_name") or "Google", me.get("picture") or "", nxt)
+
+
 @app.post("/auth/logout")
 def logout():
     resp = JSONResponse({"ok": True})
@@ -1069,8 +1160,9 @@ async def create_transfer(req: Request):
     pw_hash, pw_salt = password_of(body)
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt, now if is_big(total) else None, note_of(body)))
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note,store_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt, now if is_big(total) else None, note_of(body),
+       choose_store(u)))
     bump("transfers"); bump("bytes", total)
     out = insert_files(tid, files)
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "locked": bool(pw_hash),
@@ -1113,8 +1205,11 @@ def check_space(u, files):
         total += int(f["size"])
     if total > MAX_TRANSFER:
         raise HTTPException(413, f"전송 1건은 최대 {MAX_TRANSFER / 1024**3:g}GB까지입니다.")
-    used = q("SELECT COALESCE(SUM(total),0) s FROM transfers WHERE owner=? AND expires>?",
-             (u["kakao_id"], int(time.time())), one=True)["s"]
+    used = q("""SELECT COALESCE(SUM(total),0) s FROM transfers WHERE owner=? AND expires>?
+                AND (store_id IS NULL OR store_id NOT IN (SELECT id FROM stores WHERE owner=?))""",
+             (u["kakao_id"], int(time.time()), u["kakao_id"]), one=True)["s"]
+    if active_store(u["kakao_id"]):
+        used = 0   # 내 저장소를 쓰는 사람은 서버 보관 한도 대신 자기 버킷 용량을 씀
     if used + total > USER_QUOTA:
         raise HTTPException(413, f"보관 용량 한도({USER_QUOTA / 1024**3:g}GB)를 넘어요. 지금 {used / 1024**3:.1f}GB 사용 중이에요. "
                                  "내 전송에서 다 받은 전송을 지우세요.")
@@ -1455,6 +1550,207 @@ async def notify(tid, payload):
             _watchers.get(tid, set()).discard(ws)
 
 
+# ---------------------------------------------------------------- 외부 저장소 (Cloudflare R2 · AWS S3)
+import storage  # noqa: E402
+
+ADMIN_STORE = "_admin"          # 관리자 공용 저장소의 owner 값
+_store_cache: dict = {}
+
+
+def store_conf(sid):
+    """stores.id → 설정 (복호화, 캐시). 설정을 바꾸면 새 행이 생기므로 행 내용은 바뀌지 않음"""
+    if not sid:
+        return None
+    c = _store_cache.get(sid)
+    if c is None:
+        r = q("SELECT conf FROM stores WHERE id=?", (sid,), one=True)
+        if not r:
+            return None
+        try:
+            c = storage.unseal(r["conf"], SECRET)
+        except Exception:
+            return None
+        _store_cache[sid] = c
+    return c
+
+
+def active_store(owner):
+    r = q("SELECT id FROM stores WHERE owner=? AND active=1 ORDER BY id DESC LIMIT 1", (owner,), one=True)
+    return r["id"] if r else None
+
+
+def choose_store(u):
+    """새 전송을 어디에 보관할지: 내 저장소 → 관리자 공용 저장소 → 서버 디스크"""
+    return active_store(u["kakao_id"]) or active_store(ADMIN_STORE)
+
+
+def remote_of_fid(fid):
+    """서버 사본이 없고 저장소로 옮긴 파일 → (설정, 키)"""
+    f = q("SELECT f.rkey, f.rstate, t.store_id FROM files f JOIN transfers t ON t.id=f.tid WHERE f.id=?", (fid,), one=True)
+    if not f or f["rstate"] != "up" or fpath(fid).exists():
+        return None
+    c = store_conf(f["store_id"])
+    return (c, f["rkey"]) if c else None
+
+
+def remote_of(t, f):
+    if f["rstate"] != "up" or fpath(f["id"]).exists():
+        return None
+    c = store_conf(t["store_id"])
+    return (c, f["rkey"]) if c else None
+
+
+def remote_delete(sid, keys):
+    c = store_conf(sid)
+    if not c:
+        return
+
+    def run():
+        try:
+            storage.delete_keys(c, keys)
+        except Exception as e:  # noqa
+            print("remote delete error:", sid, storage.explain(e))
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _offload_one(f):
+    """다 올라온 파일 하나: 썸네일을 미리 만들고 → 저장소로 올리고 → 서버 사본 삭제"""
+    conf = store_conf(f["store_id"])
+    if not conf:
+        q("UPDATE files SET rerr=?, rnext=? WHERE id=?", ("저장소 설정을 읽지 못했어요", int(time.time()) + 600, f["id"]))
+        return
+    src = fpath(f["id"])
+    kind = media_kind(f["name"])
+    try:
+        if kind in ("image", "video") and _thumbable(f):
+            for z in THUMB_SIZES:
+                dst = thumb_path(f["id"], z)
+                if not dst.exists():
+                    try:
+                        _make_thumb(src, dst, z, kind == "video")
+                    except Exception:
+                        pass
+        key = storage.object_key(conf, f["tid"], f["id"])
+        storage.put_file(conf, src, key)
+        q("UPDATE files SET rkey=?, rstate='up', rerr=NULL WHERE id=?", (key, f["id"]))
+        if q("SELECT 1 FROM files WHERE id=?", (f["id"],), one=True):
+            src.unlink(missing_ok=True)
+        else:                       # 올리는 동안 전송이 지워졌으면 저장소 객체도 지움
+            storage.delete_keys(conf, [key])
+        bump("offload_files"); bump("offload_bytes", f["size"])
+    except Exception as e:  # noqa
+        msg = storage.explain(e)
+        q("UPDATE files SET rerr=?, rnext=? WHERE id=?", (msg, int(time.time()) + 600, f["id"]))
+        print("offload error:", f["id"], msg)
+
+
+async def offload_once(limit=4):
+    now = int(time.time())
+    rows = q("""SELECT f.id, f.tid, f.name, f.size, t.store_id FROM files f JOIN transfers t ON t.id=f.tid
+                WHERE t.store_id IS NOT NULL AND t.status='ready' AND t.expires>? AND t.scan NOT IN ('pending')
+                AND f.rstate='' AND f.contig>=f.size AND f.rnext<=? ORDER BY f.id LIMIT ?""", (now + 60, now, limit))
+    for f in rows:
+        await asyncio.to_thread(_offload_one, dict(f))
+    return len(rows)
+
+
+def _store_req(body, owner):
+    """화면에서 받은 저장소 설정 → 검사. 비밀 키를 비워 두면 지금 쓰는 키를 그대로"""
+    conf = dict(body or {})
+    cur = store_conf(active_store(owner))
+    for k in ("secret_key", "access_key"):
+        if not str(conf.get(k) or "").strip() and cur:
+            conf[k] = cur[k]
+    try:
+        return storage.validate(conf)
+    except storage.StoreError as e:
+        raise HTTPException(400, str(e))
+
+
+def _store_status(owner):
+    sid = active_store(owner)
+    conf = store_conf(sid)
+    ids = [r["id"] for r in q("SELECT id FROM stores WHERE owner=?", (owner,))]
+    st = {"remote_files": 0, "remote_bytes": 0, "waiting": 0, "error": None}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        r = q(f"""SELECT SUM(f.rstate='up') n, COALESCE(SUM(CASE WHEN f.rstate='up' THEN f.size END),0) b,
+                  SUM(f.rstate='' AND f.contig>=f.size) w FROM files f JOIN transfers t ON t.id=f.tid
+                  WHERE t.store_id IN ({marks})""", tuple(ids), one=True)
+        e = q(f"""SELECT f.rerr FROM files f JOIN transfers t ON t.id=f.tid WHERE t.store_id IN ({marks})
+                  AND f.rerr IS NOT NULL ORDER BY f.id DESC LIMIT 1""", tuple(ids), one=True)
+        st = {"remote_files": r["n"] or 0, "remote_bytes": r["b"] or 0, "waiting": r["w"] or 0, "error": e["rerr"] if e else None}
+    return {"active": bool(conf), "conf": storage.public(conf), **st}
+
+
+def _store_save(owner, conf, who):
+    res = storage.test(conf)
+    if not res["ok"]:
+        raise HTTPException(400, "저장소에 연결하지 못해 저장하지 않았어요: " + res["error"])
+    q("UPDATE stores SET active=0 WHERE owner=?", (owner,))    # 예전 설정은 이미 보낸 전송을 위해 남겨 둠
+    q("INSERT INTO stores(owner,conf,created,active) VALUES(?,?,?,1)", (owner, storage.seal(conf, SECRET), int(time.time())))
+    audit(who, "저장소 연결", owner, f"{conf['provider']} {conf['bucket']}")
+    return res
+
+
+@app.get("/api/storage")
+def my_storage(req: Request):
+    u = require_user(req)
+    return nocache(JSONResponse({**_store_status(u["kakao_id"]), "admin_store": bool(active_store(ADMIN_STORE))}))
+
+
+@app.post("/api/storage/test")
+async def my_storage_test(req: Request):
+    u = require_user(req)
+    conf = _store_req(await req.json(), u["kakao_id"])
+    return await asyncio.to_thread(storage.test, conf)
+
+
+@app.put("/api/storage")
+async def my_storage_save(req: Request):
+    u = require_user(req)
+    conf = _store_req(await req.json(), u["kakao_id"])
+    res = await asyncio.to_thread(_store_save, u["kakao_id"], conf, f"user:{u['nickname']}")
+    return {"ok": True, **res}
+
+
+@app.delete("/api/storage")
+def my_storage_off(req: Request):
+    u = require_user(req)
+    q("UPDATE stores SET active=0 WHERE owner=?", (u["kakao_id"],))
+    return {"ok": True}
+
+
+@app.get("/api/admin/storage")
+def admin_storage(req: Request):
+    require_admin(req)
+    users = q("SELECT COUNT(DISTINCT owner) c FROM stores WHERE active=1 AND owner<>?", (ADMIN_STORE,), one=True)["c"]
+    return nocache(JSONResponse({**_store_status(ADMIN_STORE), "user_stores": users}))
+
+
+@app.post("/api/admin/storage/test")
+async def admin_storage_test(req: Request):
+    require_admin(req)
+    conf = _store_req(await req.json(), ADMIN_STORE)
+    return await asyncio.to_thread(storage.test, conf)
+
+
+@app.put("/api/admin/storage")
+async def admin_storage_save(req: Request):
+    who = require_admin(req)
+    conf = _store_req(await req.json(), ADMIN_STORE)
+    res = await asyncio.to_thread(_store_save, ADMIN_STORE, conf, who)
+    return {"ok": True, **res}
+
+
+@app.delete("/api/admin/storage")
+def admin_storage_off(req: Request):
+    who = require_admin(req)
+    q("UPDATE stores SET active=0 WHERE owner=?", (ADMIN_STORE,))
+    audit(who, "저장소 끊기", ADMIN_STORE, "서버 디스크로 돌아감 (이미 옮긴 파일은 저장소에서 계속 받음)")
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- 받기 알림 (웹 푸시)
 import webpush  # noqa: E402
 
@@ -1699,6 +1995,12 @@ def preview(tid: str, fid: int, req: Request):
     if f["contig"] < f["size"]:
         raise HTTPException(409, "아직 올라오는 중이에요.")
     ext = f["name"].rsplit(".", 1)[-1].lower()
+    rem = remote_of(t, f)
+    if rem:
+        if req.query_params.get("proxy"):   # 텍스트 미리보기처럼 JS 로 읽을 때: 앞부분만 서버가 대신 읽어 줌 (CORS 없이)
+            data = storage.read_head(rem[0], rem[1], 262144)
+            return Response(data, media_type=PREVIEW[kind][ext], headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        return nocache(RedirectResponse(storage.presign(rem[0], rem[1], f["name"], inline=True, ctype=PREVIEW[kind][ext]), status_code=302))
     resp = FileResponse(fpath(fid), media_type=PREVIEW[kind][ext], content_disposition_type="inline",
                         filename=f["name"])
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -1783,7 +2085,17 @@ async def thumbnail(tid: str, fid: int, req: Request, s: int = 240):
         async with _thumb_sem:      # 큰 사진 수십 장을 한꺼번에 열어도 서버가 버티게 동시 2개
             if not dst.exists():
                 try:
-                    await asyncio.to_thread(_make_thumb, fpath(fid), dst, size, kind == "video")
+                    src, tmp = fpath(fid), None
+                    rem = remote_of(t, f)
+                    if rem:
+                        tmp = FILES_DIR / f".{fid}.thumbsrc"
+                        await asyncio.to_thread(storage.download_file, rem[0], rem[1], tmp)
+                        src = tmp
+                    try:
+                        await asyncio.to_thread(_make_thumb, src, dst, size, kind == "video")
+                    finally:
+                        if tmp:
+                            tmp.unlink(missing_ok=True)
                 except Exception:
                     raise HTTPException(404)
     return FileResponse(dst, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400",
@@ -1807,7 +2119,16 @@ def first_request(req: Request) -> bool:
 
 
 async def _follow(fid, start=0, piece=1 << 20):
-    """파일을 앞에서부터 읽되, 아직 안 올라온 부분은 올라올 때까지 기다리며 흘려보낸다."""
+    """파일을 앞에서부터 읽되, 아직 안 올라온 부분은 올라올 때까지 기다리며 흘려보낸다.
+    저장소로 옮긴 파일(서버 사본 없음)은 저장소에서 읽어 흘려보냄 (ZIP·프록시 받기)"""
+    rem = remote_of_fid(fid)
+    if rem:
+        it = storage.iter_object(rem[0], rem[1], piece)
+        while True:
+            data = await asyncio.to_thread(next, it, None)
+            if data is None:
+                return
+            yield data
     pos, idle_since = start, time.time()
     while True:
         f = q("SELECT size, contig FROM files WHERE id=?", (fid,), one=True)
@@ -1931,6 +2252,13 @@ async def dl_file(tid: str, fid: int, req: Request):
         m = meta_of(req)
         await log_event(tid, fid, "file", f["name"], m, "start")
         bg = BackgroundTask(log_event, tid, fid, "file", f["name"], m, "done")   # 끝까지 보낸 뒤에만 '다 받음'
+    rem = remote_of(t, f)
+    if rem:
+        if req.query_params.get("proxy"):
+            return StreamingResponse(_follow(fid), media_type="application/octet-stream", background=bg,
+                                     headers=_dl_headers(f["name"], f["size"]))
+        url = await asyncio.to_thread(storage.presign, rem[0], rem[1], f["name"])
+        return nocache(RedirectResponse(url, status_code=302, background=bg))
     if f["contig"] >= f["size"]:   # 다 올라온 파일: Range(이어받기·다운로드 관리자 분할 받기) 지원
         return nocache(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream", background=bg))
     # 아직 올라오는 중: 크기를 미리 알려주고 올라오는 대로 흘려보냄 (업로드 끝날 때까지 기다리지 않음)
@@ -2208,7 +2536,7 @@ def admin_logout():
 def admin_whoami(req: Request):
     who = admin_actor(req)
     return nocache(JSONResponse({"admin": bool(who), "who": who, "password_login": admin_pw_enabled(),
-                                 "kakao": bool(KAKAO_KEY) or DEV_INSECURE}))
+                                 "kakao": bool(KAKAO_KEY) or DEV_INSECURE, "google": google_ready()}))
 
 
 @app.get("/admin")
@@ -2464,7 +2792,14 @@ def admin_settings(req: Request):
     last = q("SELECT value FROM settings WHERE key='_kakao_last'", one=True)
     return nocache(JSONResponse({"items": [row(k, v) for k, v in SETTINGS.items()],
                                  "redirect_uri": REDIRECT_URI, "site": BASE_URL,
-                                 "kakao_last": json.loads(last["value"]) if last else None}))
+                                 "kakao_last": json.loads(last["value"]) if last else None,
+                                 "google_redirect_uri": google_redirect(),
+                                 "google_last": _read_setting_json("_google_last")}))
+
+
+def _read_setting_json(key):
+    r = q("SELECT value FROM settings WHERE key=?", (key,), one=True)
+    return json.loads(r["value"]) if r else None
 
 
 @app.post("/api/admin/kakao/check")

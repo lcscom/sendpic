@@ -888,3 +888,23 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 .more.dl svg{width:18px;height:18px}
 .mlist a.mi{text-decoration:none}
 .mine-note{margin:-4px 0 14px;font-size:13.5px;color:var(--ink-2);padding:9px 12px;border-radius:var(--r-m);background:var(--tile);border:1px solid var(--tile-edge)}
+/* 공유 */
+.mshare{display:flex;gap:8px;padding:10px 0;border-top:1px solid var(--edge-2)}
+.mshare .mi{flex:1;text-align:center;border:1px solid var(--edge);border-radius:var(--r-m);padding:11px 6px;font-size:14.5px}
+.mshare .mi.kk{background:#FEE500;color:#191919;border-color:transparent}
+.btn.google{background:#fff;color:#1F1F1F;border:1px solid #DADCE0;box-shadow:0 1px 2px rgba(14,19,48,.06)}
+.btn.google svg{width:20px;height:20px;margin-right:8px}
+.btn.kakao+.btn.google{margin-top:10px}
+/* 내 저장소 */
+.st-now{margin:8px 0 12px;padding:10px 12px;border-radius:var(--r-m);background:var(--tile);border:1px solid var(--tile-edge);font-size:14px;color:var(--ink-2)}
+.st-now.on{background:var(--ok-bg);border-color:transparent;color:var(--ok);font-weight:650}
+.st-err{font-size:13px;color:var(--bad);margin:-4px 0 10px}
+.st-prov{margin:4px 0 12px;width:max-content}
+.st-l{display:block;font-size:13px;font-weight:650;color:var(--ink-2);margin-top:10px}
+.st-l .pw-in{margin-top:6px;font-size:15px}
+.st-help{margin:14px 0 4px;font-size:13.5px;color:var(--ink-2)}
+.st-help summary{cursor:pointer;color:var(--accent);font-weight:650}
+.st-help p{margin:8px 0 0;line-height:1.6}
+.st-res{min-height:20px;margin:10px 0 0;font-size:13.5px}
+.st-res.ok{color:var(--ok)}.st-res.bad{color:var(--bad)}
+.st-off{display:block;margin:12px auto 0;color:var(--bad);font-size:13.5px;text-decoration:underline}

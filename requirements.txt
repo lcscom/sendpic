@@ -4,3 +4,4 @@ segno==1.6.*
 Pillow>=10,<12
 pillow-heif>=0.18
 cryptography>=42
+boto3>=1.34

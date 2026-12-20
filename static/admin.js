@@ -70,6 +70,7 @@
       show($("shell"), false); show($("login"), true);
       show($("pwForm"), w.password_login);
       show($("kakaoLogin"), w.kakao);
+      show($("googleLogin"), !!w.google);
       $("kakaoLogin").href = "/auth/kakao/login?next=/admin";
       if (!w.password_login && !w.kakao) $("loginMsg").textContent = "관리자 로그인 방법이 없어요. 서버에 SENDPIC_ADMIN_PASSWORD 또는 카카오 키를 설정하세요.";
       setTimeout(function () { if (w.password_login) $("pw").focus(); }, 50);
@@ -567,7 +568,7 @@
     loading();
     loadSettings().then(function (items) {
       var groups = {}, order = [];
-      items.forEach(function (it) { if (["광고", "공지", "픽", "카카오", "연동"].indexOf(it.group) >= 0) return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
+      items.forEach(function (it) { if (["광고", "공지", "픽", "카카오", "연동", "구글"].indexOf(it.group) >= 0) return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
       area.innerHTML = '<div id="setWrap"></div>';
       var wrap = $("setWrap"), flat = [];
       var html = order.map(function (g) { flat = flat.concat(groups[g]); return '<div class="card glass" style="margin-bottom:14px"><h2>' + esc(g) + '</h2><div class="form">' + groups[g].map(field).join("") + "</div></div>"; }).join("");
@@ -581,6 +582,61 @@
   }
 
   // ---------------------------------------------------------- 연동 (카카오·ClamAV·지표)
+  function gDiag(g) {
+    if (!g) return "";
+    return '<div class="kk-err" style="margin:12px 0;padding:12px 14px;border-radius:14px;border:1px solid"><b>최근 구글 로그인 실패</b> · ' + esc(dt(g.at)) + " · " + esc(g.stage) +
+      (g.code ? " · <b>" + esc(g.code) + "</b>" : "") + (g.code === "redirect_uri_mismatch" ? "<p>승인된 리디렉션 URI 가 위 주소와 한 글자라도 다르면 생겨요.</p>" : "") +
+      (g.code === "invalid_client" ? "<p>클라이언트 ID 나 보안 비밀이 틀렸어요.</p>" : "") + (g.msg ? '<p class="sub">' + esc(g.msg) + "</p>" : "") + "</div>";
+  }
+
+  // ---------------------------------------------------------- 공용 저장소 (Cloudflare R2 · AWS S3)
+  function storeCard() {
+    var el = $("stCard"); if (!el) return;
+    api("GET", "/api/admin/storage").then(function (st) {
+      var c = st.conf || {}, p = c.provider || "r2", inp = function (id, label, val, ph, type) {
+        return '<div class="field"><label for="' + id + '">' + label + '</label><input class="inp" id="' + id + '" ' + (type ? 'type="' + type + '" ' : "") +
+          'autocomplete="off" spellcheck="false" value="' + esc(val || "") + '" placeholder="' + esc(ph || "") + '"></div>'; };
+      el.innerHTML = '<div class="card-h"><h2>공용 저장소</h2>' + (st.active ? '<span class="status-ok">연결됨</span>' : '<span class="status-wait">서버 디스크</span>') + "</div>" +
+        '<p class="sub">연결하면 모든 사용자의 새 전송을 이 버킷에 보관해요(자기 저장소를 연결한 사람은 자기 버킷). 파일은 서버로 다 올라온 뒤 버킷으로 옮기고 서버 사본은 지워요. ' +
+        '받을 때는 버킷의 서명된 임시 주소로 바로 내려받아 VM 트래픽이 줄어요. Cloudflare R2 무료 구간: 한 달 10GB 저장, 쓰기 100만·읽기 1,000만 회, 내보내기 무료.</p>' +
+        (st.active ? '<dl class="kv" style="margin:10px 0"><dt>버킷</dt><dd>' + esc((c.provider === "r2" ? "Cloudflare R2 · " : "AWS S3 · " + c.region + " · ") + c.bucket) + "</dd>" +
+          "<dt>옮긴 파일</dt><dd>" + num(st.remote_files) + "개 · " + size(st.remote_bytes) + (st.waiting ? " (옮기기 대기 " + num(st.waiting) + "개)" : "") + "</dd>" +
+          "<dt>자기 저장소 쓰는 사용자</dt><dd>" + num(st.user_stores) + "명</dd>" +
+          (st.error ? '<dt>최근 오류</dt><dd class="status-no" style="display:inline">' + esc(st.error) + "</dd>" : "") + "</dl>" : "") +
+        '<div class="seg" id="aStProv" style="margin:6px 0 10px;width:max-content"><button data-p="r2" class="' + (p === "r2" ? "on" : "") + '">Cloudflare R2</button><button data-p="aws" class="' + (p === "aws" ? "on" : "") + '">AWS S3</button></div>' +
+        '<div class="form">' + inp("aStAcct", "Cloudflare 계정 ID", c.account_id, "32자리 (R2 개요 화면 오른쪽)") + inp("aStRegion", "AWS 리전", c.region && c.region !== "auto" ? c.region : "ap-northeast-2", "ap-northeast-2") +
+        inp("aStBucket", "버킷 이름", c.bucket, "sendpic-files") + inp("aStAk", "액세스 키 ID", "", c.access_key_hint ? "설정됨 (" + c.access_key_hint + ") — 바꿀 때만" : "R2: API 토큰의 Access Key ID") +
+        inp("aStSk", "비밀 액세스 키", "", c.secret_set ? "설정됨 — 바꿀 때만" : "", "password") + "</div>" +
+        '<div class="kk-check"><button class="chip" id="aStTest">연결 테스트</button><button class="chip solid" id="aStSave">연결하고 저장</button>' +
+        (st.active ? '<button class="chip" id="aStOff">끊고 서버 디스크로</button>' : "") + '<span id="aStRes"></span></div>';
+      var prov = function () {
+        var pp = document.querySelector("#aStProv .on").getAttribute("data-p");
+        $("aStAcct").closest(".field").style.display = pp === "r2" ? "" : "none";
+        $("aStRegion").closest(".field").style.display = pp === "aws" ? "" : "none";
+      };
+      prov();
+      $("aStProv").onclick = function (e) { var b = e.target.closest("button"); if (!b) return; [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); }); prov(); };
+      var read = function () {
+        var pp = document.querySelector("#aStProv .on").getAttribute("data-p");
+        return { provider: pp, account_id: $("aStAcct").value.trim(), region: pp === "r2" ? "auto" : $("aStRegion").value.trim(), bucket: $("aStBucket").value.trim(),
+          access_key: $("aStAk").value.trim(), secret_key: $("aStSk").value };
+      };
+      var out = function (ok, m) { $("aStRes").innerHTML = '<span class="' + (ok ? "status-ok" : "status-no") + '">' + (ok ? "정상" : "문제") + "</span> " + esc(m); };
+      $("aStTest").onclick = function () {
+        $("aStRes").textContent = "확인하는 중…";
+        api("POST", "/api/admin/storage/test", read()).then(function (r) { out(r.ok, r.ok ? "올리기·읽기·지우기 모두 돼요 (" + r.ms + "ms)" : r.error); }).catch(function (e) { out(false, e.message); });
+      };
+      $("aStSave").onclick = function () {
+        $("aStRes").textContent = "연결을 확인하고 저장하는 중…";
+        api("PUT", "/api/admin/storage", read()).then(function () { toast("공용 저장소를 연결했어요. 새 전송부터 버킷에 보관해요."); storeCard(); }).catch(function (e) { out(false, e.message); });
+      };
+      if ($("aStOff")) $("aStOff").onclick = function () {
+        if (!confirm("공용 저장소를 끊을까요? 새 전송은 서버 디스크에 보관하고, 이미 옮긴 파일은 버킷에서 계속 받아요.")) return;
+        api("DELETE", "/api/admin/storage").then(function () { toast("공용 저장소를 끊었어요"); storeCard(); });
+      };
+    }).catch(function (e) { el.textContent = e.message; });
+  }
+
   // 마지막 카카오 로그인 실패: 단계·코드·해결 방법
   function kakaoDiag(k) {
     if (!k) return "";
@@ -608,6 +664,10 @@
         cp("플랫폼 > Web 사이트 도메인", host) + cp("카카오 로그인 > Redirect URI", SETMETA.redirect_uri) +
         '<div class="copyrow"><span>카카오 로그인</span><code>활성화 ON, 동의항목: 닉네임(필수)·프로필 사진(선택)</code></div>' +
         '<div class="kk-check"><button class="chip solid" id="kkCheck">카카오 연결 점검</button><a class="chip" href="/auth/kakao/login" target="_blank" rel="noopener">새 창에서 직접 로그인해 보기</a><span id="kkRes"></span></div></div>' +
+        '<div class="card glass" style="margin-bottom:14px" id="stCard"></div>' +
+        '<div class="card glass" style="margin-bottom:14px"><h2>구글 로그인</h2><p class="sub">Google Cloud 콘솔 &gt; API 및 서비스 &gt; 사용자 인증 정보 &gt; OAuth 클라이언트 ID(웹 애플리케이션)를 만들고, ' +
+        '승인된 리디렉션 URI 에 아래 주소를 넣으세요. 동의 화면 범위는 openid·profile 만 써요. 구글로 로그인한 사람의 회원번호는 <code>google:숫자</code> 로 보여요.</p>' +
+        cp("승인된 리디렉션 URI", SETMETA.google_redirect_uri) + gDiag(SETMETA.google_last) + '<div id="ggSet"></div></div>' +
         '<div class="card glass" style="margin-bottom:14px"><h2>카카오 키</h2><p class="sub">앱 키는 내 애플리케이션 &gt; 앱 설정 &gt; 앱 키에 있어요. 저장하면 바로 적용되고, 키 원문은 다시 보여 주지 않아요.</p><div id="kkSet"></div></div>' +
         '<div class="card glass"><h2>바이러스 검사·지표</h2><p class="sub">설치 스크립트에서 ClamAV 를 켰다면 /run/clamav/clamd.ctl 이 들어가 있어요. 바이러스 검사 실패 처리는 설정 &gt; 보안에서 바꿔요.</p><div id="etcSet"></div></div>';
       settingsForm($("kkSet"), items.filter(function (it) { return it.group === "카카오"; }));
@@ -619,6 +679,8 @@
         }).catch(function (e) { $("kkRes").textContent = e.message; }).then(function () { b.disabled = false; });
       };
       settingsForm($("etcSet"), items.filter(function (it) { return it.group === "연동"; }));
+      settingsForm($("ggSet"), items.filter(function (it) { return it.group === "구글"; }));
+      storeCard();
       area.onclick = function (e) {
         var b = e.target.closest("[data-copy]"); if (!b) return;
         var v = b.getAttribute("data-copy");

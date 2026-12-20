@@ -103,7 +103,7 @@
     ads: ["광고", "직접 광고를 우선 보여 주고, 없을 때 애드센스로 채워요", viewAds],
     picks: ["픽", "무료 보관은 하루, 더 길게 두려면 픽 — 잔액·사용 기록·가격", viewPicks],
     settings: ["설정", "저장하면 서버를 다시 켜지 않아도 바로 적용돼요", viewSettings],
-    connect: ["연동", "카카오 로그인·공유, 바이러스 검사, 지표 — 키를 넣으면 바로 적용돼요", viewConnect],
+    connect: ["연동", "Cloudflare R2·S3 저장소, 구글·카카오 로그인, 바이러스 검사, 지표 — 키를 넣으면 바로 적용돼요", viewConnect],
     notice: ["공지", "모든 화면 위쪽에 띠로 보여요", viewNotice],
     errors: ["오류", "사용자 브라우저에서 난 자바스크립트 오류 — 같은 오류는 하루 한 줄로 묶어 횟수만 세요 (30일 보관)", viewErrors],
     audit: ["감사 로그", "관리자가 한 작업 기록 (최근 300건)", viewAudit],
@@ -597,7 +597,10 @@
       var c = st.conf || {}, p = c.provider || "r2", inp = function (id, label, val, ph, type) {
         return '<div class="field"><label for="' + id + '">' + label + '</label><input class="inp" id="' + id + '" ' + (type ? 'type="' + type + '" ' : "") +
           'autocomplete="off" spellcheck="false" value="' + esc(val || "") + '" placeholder="' + esc(ph || "") + '"></div>'; };
-      el.innerHTML = '<div class="card-h"><h2>공용 저장소</h2>' + (st.active ? '<span class="status-ok">연결됨</span>' : '<span class="status-wait">서버 디스크</span>') + "</div>" +
+      var tile = $("stTile");
+      if (tile) tile.innerHTML = "<span>Cloudflare R2 · S3 저장소</span><b>" + (st.active ? '<span class="status-ok">연결됨</span>' : '<span class="status-no">꺼짐</span>') +
+        "</b><small>" + esc(st.active ? (c.provider === "r2" ? "R2 · " : "S3 · ") + c.bucket : "서버 디스크에 보관 중") + "</small>";
+      el.innerHTML = '<div class="card-h"><h2>Cloudflare R2 · S3 저장소 (전체 사용자 공용)</h2>' + (st.active ? '<span class="status-ok">연결됨</span>' : '<span class="status-wait">서버 디스크</span>') + "</div>" +
         '<p class="sub">연결하면 모든 사용자의 새 전송을 이 버킷에 보관해요(자기 저장소를 연결한 사람은 자기 버킷). 파일은 서버로 다 올라온 뒤 버킷으로 옮기고 서버 사본은 지워요. ' +
         '받을 때는 버킷의 서명된 임시 주소로 바로 내려받아 VM 트래픽이 줄어요. Cloudflare R2 무료 구간: 한 달 10GB 저장, 쓰기 100만·읽기 1,000만 회, 내보내기 무료.</p>' +
         (st.active ? '<dl class="kv" style="margin:10px 0"><dt>버킷</dt><dd>' + esc((c.provider === "r2" ? "Cloudflare R2 · " : "AWS S3 · " + c.region + " · ") + c.bucket) + "</dd>" +
@@ -635,7 +638,11 @@
         if (!confirm("공용 저장소를 끊을까요? 새 전송은 서버 디스크에 보관하고, 이미 옮긴 파일은 버킷에서 계속 받아요.")) return;
         api("DELETE", "/api/admin/storage").then(function () { toast("공용 저장소를 끊었어요"); storeCard(); });
       };
-    }).catch(function (e) { el.textContent = e.message; });
+    }).catch(function (e) {
+      el.innerHTML = '<h2>Cloudflare R2 · S3 저장소</h2><p class="status-no">저장소 설정을 불러오지 못했어요: ' + esc(e.message) +
+        "</p><p class=\"sub\">서버가 아직 새 버전이 아니면 시스템 &gt; 업데이트에서 '지금 업데이트'를 누르세요 (boto3 가 함께 설치돼요).</p>";
+      var tile = $("stTile"); if (tile) tile.querySelector("b").innerHTML = '<span class="status-no">오류</span>';
+    });
   }
 
   // 마지막 카카오 로그인 실패: 단계·코드·해결 방법
@@ -655,17 +662,19 @@
       var host = SETMETA.site, st = function (on, yes, no) { return on ? '<span class="status-ok">' + yes + "</span>" : '<span class="status-no">' + no + "</span>"; };
       var cp = function (label, val) { return '<div class="copyrow"><span>' + esc(label) + "</span><code>" + esc(val) + '</code><button class="chip" data-copy="' + esc(val) + '">복사</button></div>'; };
       area.innerHTML =
-        '<div class="grid3" style="margin-bottom:14px">' +
+        '<div class="kpis" style="margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">' +
+        '<a class="kpi glass" href="#stCard" id="stTile" style="text-decoration:none;color:inherit"><span>Cloudflare R2 · S3 저장소</span><b><span class="status-wait">확인 중</span></b><small>아래에서 연결</small></a>' +
+        '<div class="kpi glass"><span>구글 로그인</span><b>' + st(!!(by.google_client_id.value && by.google_client_secret.set), "켜짐", "꺼짐") + "</b><small>OAuth 클라이언트</small></div>" +
         '<div class="kpi glass"><span>카카오 로그인 (업로드)</span><b>' + st(by.kakao_rest_key.set, "켜짐", "꺼짐") + "</b><small>" + (by.kakao_rest_key.set ? "REST API 키 설정됨" : "REST API 키를 넣으면 켜져요") + "</small></div>" +
         '<div class="kpi glass"><span>카카오톡 공유 버튼</span><b>' + st(!!by.kakao_js_key.value, "켜짐", "꺼짐") + "</b><small>JavaScript 키</small></div>" +
         '<div class="kpi glass"><span>바이러스 검사</span><b>' + st(!!by.clamd.value, "켜짐", "꺼짐") + "</b><small>" + esc(by.clamd.value || "clamd 주소 없음") + "</small></div></div>" +
         kakaoDiag(SETMETA.kakao_last) +
+        '<div class="card glass" style="margin-bottom:14px" id="stCard"></div>' +
         '<div class="card glass" style="margin-bottom:14px"><h2>카카오 디벨로퍼스에 넣을 값</h2><p class="sub">developers.kakao.com &gt; 내 애플리케이션 &gt; (앱)에서 아래 값을 그대로 등록하세요. ' +
         'Redirect URI 는 한 글자라도 다르면 KOE006 오류가 나요 (http/https, 끝의 / 까지 같아야 해요).</p>' +
         cp("플랫폼 > Web 사이트 도메인", host) + cp("카카오 로그인 > Redirect URI", SETMETA.redirect_uri) +
         '<div class="copyrow"><span>카카오 로그인</span><code>활성화 ON, 동의항목: 닉네임(필수)·프로필 사진(선택)</code></div>' +
         '<div class="kk-check"><button class="chip solid" id="kkCheck">카카오 연결 점검</button><a class="chip" href="/auth/kakao/login" target="_blank" rel="noopener">새 창에서 직접 로그인해 보기</a><span id="kkRes"></span></div></div>' +
-        '<div class="card glass" style="margin-bottom:14px" id="stCard"></div>' +
         '<div class="card glass" style="margin-bottom:14px"><h2>구글 로그인</h2><p class="sub">Google Cloud 콘솔 &gt; API 및 서비스 &gt; 사용자 인증 정보 &gt; OAuth 클라이언트 ID(웹 애플리케이션)를 만들고, ' +
         '승인된 리디렉션 URI 에 아래 주소를 넣으세요. 동의 화면 범위는 openid·profile 만 써요. 구글로 로그인한 사람의 회원번호는 <code>google:숫자</code> 로 보여요.</p>' +
         cp("승인된 리디렉션 URI", SETMETA.google_redirect_uri) + gDiag(SETMETA.google_last) + '<div id="ggSet"></div></div>' +

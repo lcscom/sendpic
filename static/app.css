@@ -883,3 +883,8 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 .rtools .pw-in{margin:0;height:42px;font-size:15px}
 .rtools #rQ{flex:1;min-width:0}
 .rtools select{flex:0 0 auto;width:auto;padding-right:28px}
+/* 본인 내려받기 */
+.more.dl{color:var(--accent);text-decoration:none}
+.more.dl svg{width:18px;height:18px}
+.mlist a.mi{text-decoration:none}
+.mine-note{margin:-4px 0 14px;font-size:13.5px;color:var(--ink-2);padding:9px 12px;border-radius:var(--r-m);background:var(--tile);border:1px solid var(--tile-edge)}

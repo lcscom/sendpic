@@ -291,7 +291,8 @@ def test_hero_text_ticket_picks(base, browser):
     pg.click("#haveCode")
     pg.wait_for_selector("#cells", state="visible")
 
-    s = c.new_page(); s.on("pageerror", lambda e: errs.append(str(e)))
+    sc = _ctx(browser, "ko", "phone")                    # 보내는 사람은 다른 기기 (같은 로그인이면 본인 받기라 '받음'에 안 셈)
+    s = sc.new_page(); s.on("pageerror", lambda e: errs.append(str(e)))
     s.goto(base + "/auth/kakao/login"); s.wait_for_selector("#sendReady:not(.hide)")
     s.click("#textBtn"); s.wait_for_selector("#taText")
     s.fill("#taText", "회의 https://example.com/a?b=1, 끝"); s.click("#taSend")
@@ -308,7 +309,7 @@ def test_hero_text_ticket_picks(base, browser):
 
     s.goto(base + "/"); s.click("#pickChip"); s.wait_for_selector(".pick-pk .pkc")
     assert s.locator(".pkc.best .pk-badge").count() == 1
-    c.close()
+    c.close(); sc.close()
     assert not errs, errs
 
 

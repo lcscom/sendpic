@@ -53,3 +53,29 @@ def test_admin_live(anon, user):
     assert anon.post("/api/admin/login", json={"password": "admin-pw"}).status_code == 200
     d = anon.get("/api/admin/live").json()
     assert set(d) >= {"uploading", "online", "live_transfers", "today"} and d["today"]["transfers"] >= 0
+
+
+def test_owner_downloads_own_transfer(user, anon, mod):
+    """카카오 로그인한 보낸 사람 본인: 비밀번호·받기 횟수 없이 받고, 횟수·기록·알림에 안 셈. 남은 여전히 막힘"""
+    data = b"owner-data"
+    t = make(user, [{"name": "a.txt", "size": len(data)}, {"name": "b.txt", "size": 2}], password="abcd", max_downloads=1)
+    upload_all(user, t, [data, b"hi"])
+    tid, fid = t["id"], t["files"][0]["id"]
+    d = user.get(f"/api/r/{tid}").json()
+    assert d["mine"] is True and d["locked"] is False and all(f["left"] is None for f in d["files"])
+    for _ in range(3):                                         # 횟수 1번짜리지만 본인은 몇 번이든
+        assert user.get(f"/d/{tid}/{fid}").content == data
+    assert user.get(f"/d/{tid}/all.zip").status_code == 200
+    assert user.get(f"/p/{tid}/{fid}").status_code == 200     # 횟수 제한 전송도 본인은 미리보기
+    assert mod.q("SELECT downloads FROM files WHERE id=?", (fid,), one=True)["downloads"] == 0
+    assert user.get(f"/api/transfers/{tid}/events").json()["events"] == []
+    # 남(로그인 안 함)은 여전히 비밀번호 필요
+    assert anon.get(f"/api/r/{tid}").json()["locked"] is True
+    assert anon.get(f"/d/{tid}/{fid}").status_code in (401, 403)
+
+
+def test_owner_text_not_counted(user, mod):
+    r = user.post("/api/transfers", json={"text": "비밀 메모", "max_downloads": 1}).json()
+    for _ in range(2):
+        assert user.post(f"/api/r/{r['id']}/text").json()["text"] == "비밀 메모"
+    assert user.get(f"/api/transfers/{r['id']}/events").json()["events"] == []

@@ -735,6 +735,7 @@
     var d = recvData, ready = d.status === "ready", left0 = 0;
     recentAdd(d); senderAvatar(d); show($("rSkel"), false);
     show($("rMemo"), !!d.note && !d.locked); if (d.note) $("rMemo").textContent = d.note;
+    show($("rMine"), !!d.mine);
     show($("rScanOk"), d.scan === "clean");
     show($("rLock"), !!d.locked);
     if (d.locked) {
@@ -1380,7 +1381,8 @@
           esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</div>" +
           '<div class="ms">' + (t.kind === "text" ? "" : size(t.total) + " · ") + (ready ? esc(until(t.expires)) : "") + "</div>" +
           '<div class="ms">' + dl + (t.last_at ? " · " + T("최근 {device} {time}", { device: esc(T(t.last_device)), time: hm(t.last_at) }) : "") + "</div>" + badge + "</div>" +
-          '<div class="mact">' + (ready ? '<button class="chip acc" data-a="pin">' + T("번호 받기") + "</button>" : "") +
+          '<div class="mact">' + (ready ? '<button class="chip acc" data-a="pin">' + T("번호 받기") + "</button>" +
+            '<a class="more dl" href="/r/' + t.id + '" aria-label="' + esc(T("내려받기")) + '" title="' + esc(T("내려받기")) + '"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9M6.2 9 10 12.8 13.8 9M4 16h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></a>' : "") +
           '<button class="more" data-a="more" aria-label="' + esc(T("더 보기")) + '"><i></i><i></i><i></i></button></div>' +
           '<div class="livepin" aria-live="polite"></div></li>';
       }).join("");
@@ -1398,7 +1400,7 @@
     var t = mineItems[id] || {}, ready = t.status === "ready", btn = function (a, label, cls) {
       return '<button class="mi' + (cls ? " " + cls : "") + '" data-a="' + a + '">' + label + "</button>"; };
     openSheet("<h3>" + esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</h3>" +
-      '<div class="mlist">' + (ready ? btn("copy", T("링크 복사")) + (t.big || t.premium ? "" : btn("ext", T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost })))
+      '<div class="mlist">' + (ready ? '<a class="mi" href="/r/' + id + '">' + T("내려받기") + "</a>" + btn("copy", T("링크 복사")) + (t.big || t.premium ? "" : btn("ext", T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost })))
         + (t.kind === "files" ? btn("add", T("파일 추가")) : "") + btn("log", T("받은 기록")) : "") + btn("del", T("삭제"), "rm") + "</div>" +
       '<div class="row"><button class="btn ghost" id="shCloseM">' + T("닫기") + "</button></div>");
     $("shCloseM").onclick = closeSheet;

@@ -531,8 +531,16 @@ def hash_pw(pw, salt=None):
     return h, salt
 
 
+def is_owner(t, cookies) -> bool:
+    """카카오로 로그인한 보낸 사람 본인: 어느 기기에서든 번호·비밀번호 없이 자기 전송을 받음 (받기 횟수·기록에 안 셈)"""
+    u = user_from_cookies(cookies)
+    return bool(u) and not u["blocked"] and u["kakao_id"] == t["owner"]
+
+
 def unlocked(t, cookies) -> bool:
     if not t["pw_hash"]:
+        return True
+    if is_owner(t, cookies):
         return True
     return read_cookie(cookies.get("spu_" + t["id"], "")) == t["id"]
 
@@ -1377,7 +1385,8 @@ async def redeem(req: Request):
 @app.get("/api/r/{tid}")
 def info(tid: str, req: Request):
     t = live_transfer(tid)
-    m = t["max_dl"]
+    mine = is_owner(t, req.cookies)
+    m = 0 if mine else t["max_dl"]     # 본인에게는 받기 횟수 제한·미리보기 제한 없음
     owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
     if not unlocked(t, req.cookies):   # 비밀번호 전: 파일 이름·크기는 보여주지 않음
         return nocache(JSONResponse({"id": tid, "kind": t["kind"], "locked": True, "expires": t["expires"],
@@ -1394,7 +1403,7 @@ def info(tid: str, req: Request):
                                  "max_downloads": m, "sender": owner["nickname"] if owner else "", "locked": False,
                                  "protected": bool(t["pw_hash"]), "scan": t["scan"] if CLAMD else None,
                                  "scan_detail": t["scan_detail"] if CLAMD and t["scan"] == "infected" else None,
-                                 "note": t["note"], "files": files}))
+                                 "note": t["note"], "mine": mine, "files": files}))
 
 
 @app.post("/api/r/{tid}/unlock")
@@ -1646,6 +1655,8 @@ async def open_text(tid: str, req: Request):
     if t["kind"] != "text":
         raise HTTPException(404)
     f = q("SELECT * FROM files WHERE tid=?", (tid,), one=True)
+    if is_owner(t, req.cookies):
+        return nocache(JSONResponse({"text": t["text"]}))
     if t["max_dl"] and f["downloads"] >= t["max_dl"]:
         raise HTTPException(410, "열람 가능 횟수를 모두 사용했습니다.")
     q("UPDATE files SET downloads=downloads+1 WHERE id=?", (f["id"],))
@@ -1679,7 +1690,7 @@ def preview_type(name):
 def preview(tid: str, fid: int, req: Request):
     t = live_transfer(tid)
     gate(t, req)
-    if t["max_dl"]:
+    if t["max_dl"] and not is_owner(t, req.cookies):
         raise HTTPException(403, "받기 횟수가 정해진 파일은 미리 볼 수 없어요.")   # 미리보기로 횟수 제한 우회 방지
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     kind = f and preview_type(f["name"])
@@ -1841,7 +1852,8 @@ async def dl_zip(tid: str, req: Request, ids: str = ""):
         rows = [f for f in rows if f["id"] in want]
         if not rows:
             raise HTTPException(404, "고른 파일이 없습니다.")
-    if t["max_dl"]:   # 횟수를 다 쓴 파일은 ZIP에서도 빼서 제한 우회 방지
+    mine = is_owner(t, req.cookies)
+    if t["max_dl"] and not mine:   # 횟수를 다 쓴 파일은 ZIP에서도 빼서 제한 우회 방지
         rows = [f for f in rows if f["downloads"] < t["max_dl"]]
         if not rows:
             raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
@@ -1856,7 +1868,7 @@ async def dl_zip(tid: str, req: Request, ids: str = ""):
         seen.add(name)
         items.append((name, f["id"]))
     bg = None
-    if first_request(req):   # 고른 파일만 횟수 차감
+    if not mine and first_request(req):   # 고른 파일만 횟수 차감 (본인은 세지 않음)
         q(f"UPDATE files SET downloads=downloads+1 WHERE id IN ({','.join('?' * len(rows))})",
           tuple(f["id"] for f in rows))
         label = f"ZIP {len(rows)}개" + ("" if len(rows) == len(q("SELECT id FROM files WHERE tid=?", (tid,))) else " (골라 받기)")
@@ -1910,7 +1922,7 @@ async def dl_file(tid: str, fid: int, req: Request):
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     if not f:
         raise HTTPException(404)
-    first = first_request(req)
+    first = first_request(req) and not is_owner(t, req.cookies)   # 본인은 횟수·기록·알림에 안 셈
     if first and t["max_dl"] and f["downloads"] >= t["max_dl"]:
         raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
     bg = None

@@ -63,6 +63,7 @@ BLOCK_PARTS = [
 ]
 
 CATALOG = {
+    '내가 보낸 전송이에요. 여기서 받아도 받기 횟수·받은 기록에 세지 않아요.': ("You sent this. Downloading it here doesn't count toward the download limit or log.", '这是你发送的传输。在这里下载不计入接收次数和记录。', '自分が送った転送です。ここで受け取っても受け取り回数・記録には数えません。', 'Lo enviaste tú. Descargarlo aquí no cuenta para el límite ni el historial.'),
     'QR 찍어서 받기': ('Scan QR to receive', '扫描二维码接收', 'QRを読み取って受け取る', 'Escanear QR para recibir'),
     'SendPic 받기 QR이 아니에요': ("That's not a SendPic QR code", '这不是 SendPic 的接收二维码', 'SendPicの受け取りQRではありません', 'No es un QR de SendPic'),
     '메모': ('Note', '留言', 'メモ', 'Nota'),

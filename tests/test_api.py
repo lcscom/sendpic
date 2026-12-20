@@ -501,3 +501,35 @@ def test_welcome_picks(anon, mod):
     assert mod.q("SELECT picks FROM users WHERE kakao_id='newbie'", one=True)["picks"] == 3
     mod.q("DELETE FROM settings WHERE key='welcome_picks'")
     mod.apply_settings()
+
+
+def test_kakao_keys_from_admin(user, anon, mod):
+    r = user.put("/api/admin/settings", json={"values": {"kakao_rest_key": "abcdef1234567890", "kakao_client_secret": "s3cr3t-value"}})
+    assert r.status_code == 200 and mod.KAKAO_KEY == "abcdef1234567890"
+    items = {i["key"]: i for i in user.get("/api/admin/settings").json()["items"]}
+    assert items["kakao_rest_key"]["value"] == "" and items["kakao_rest_key"]["set"] and items["kakao_rest_key"]["hint"] == "abcd…90"
+    assert "abcdef1234567890" not in user.get("/api/admin/settings").text            # 키 원문은 화면에 안 감
+    assert "abcdef1234567890" not in str(user.get("/api/admin/audit").json())        # 감사 로그에도
+    user.put("/api/admin/settings", json={"values": {"kakao_rest_key": ""}})          # 빈 칸 저장 = 그대로
+    assert mod.KAKAO_KEY == "abcdef1234567890"
+    loc = anon.get("/auth/kakao/login", follow_redirects=False).headers["location"]
+    assert loc.startswith("https://kauth.kakao.com/oauth/authorize") and "client_id=abcdef1234567890" in loc
+    user.put("/api/admin/settings", json={"reset": ["kakao_rest_key", "kakao_client_secret"]})
+    assert mod.KAKAO_KEY == ""
+
+
+def test_admin_password_change(anon, mod):
+    c = anon
+    r = c.post("/api/admin/login", json={"password": "admin-pw"})
+    c.cookies.set("sp_admin", r.cookies["sp_admin"])
+    assert c.post("/api/admin/password", json={"current": "wrong", "new": "NewPass-123"}).status_code == 403
+    assert c.post("/api/admin/password", json={"current": "admin-pw", "new": "short"}).status_code == 400
+    r = c.post("/api/admin/password", json={"current": "admin-pw", "new": "NewPass-123!"})
+    assert r.status_code == 200
+    c.cookies.set("sp_admin", r.cookies["sp_admin"])
+    assert c.get("/api/admin/whoami").json()["who"] == "password"                    # 바꾼 사람은 계속 로그인
+    assert c.post("/api/admin/login", json={"password": "admin-pw"}).status_code == 403   # 예전 비밀번호 안 됨
+    assert c.post("/api/admin/login", json={"password": "NewPass-123!"}).status_code == 200
+    assert c.get("/api/admin/system").json()["password_from"] == "admin"
+    mod.q("DELETE FROM settings WHERE key='_admin_pw'")                            # 다른 테스트를 위해 되돌림
+    mod._locks.clear(); mod._fails.clear()

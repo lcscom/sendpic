@@ -11,7 +11,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 apt-get update -qq && apt-get install -y -qq python3 python3-venv >/dev/null
 id sendpic >/dev/null 2>&1 || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin sendpic
 mkdir -p "$APP_DIR" "$DATA_DIR/files"
-cp -r "$SRC/app.py" "$SRC/static" "$SRC/requirements.txt" "$APP_DIR/"
+cp -R "$SRC/app.py" "$SRC/static" "$SRC/requirements.txt" "$APP_DIR/"
 [ -d "$APP_DIR/venv" ] || python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install -q --upgrade pip
 "$APP_DIR/venv/bin/pip" install -q -r "$APP_DIR/requirements.txt"
@@ -56,6 +56,6 @@ curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null && echo "✓ 샌드픽 실
 
 if [ "${NEW_ENV:-0}" = 1 ]; then
   echo
-  echo "▶ 다음 단계: $ENV_FILE 에 KAKAO_REST_API_KEY 입력 후 sudo systemctl restart sendpic"
+  echo "▶ 다음 단계: /admin 로그인 → 연동 메뉴에서 카카오 키 입력 (관리자 비밀번호는 $ENV_FILE 의 SENDPIC_ADMIN_PASSWORD)"
 fi
 echo "▶ Cloudflare Tunnel: s.withpic.app → http://localhost:$PORT  (README.md 참고)"

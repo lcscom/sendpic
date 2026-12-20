@@ -158,7 +158,11 @@ SETTINGS = {
     "adsense_slot_home": ("str", "", "애드센스 광고 단위: 홈", "광고", ""),
     "adsense_slot_recv": ("str", "", "애드센스 광고 단위: 받기 화면", "광고", ""),
     "adsense_slot_send": ("str", "", "애드센스 광고 단위: 업로드 대기", "광고", ""),
-    "kakao_js_key": ("str", KAKAO_JS_KEY, "카카오 JavaScript 키", "연동", "카카오톡 공유 버튼용. 비우면 버튼 숨김"),
+    "kakao_rest_key": ("secret", KAKAO_KEY, "카카오 REST API 키", "카카오", "카카오 디벨로퍼스 > 앱 > 앱 키 > REST API 키. 이게 있어야 카카오 로그인(업로드)이 돼요"),
+    "kakao_client_secret": ("secret", KAKAO_SECRET, "카카오 Client Secret", "카카오", "카카오 로그인 > 보안 > Client Secret 을 '사용함'으로 켰을 때만"),
+    "kakao_js_key": ("str", KAKAO_JS_KEY, "카카오 JavaScript 키", "카카오", "카카오톡 공유 버튼용. 비우면 버튼 숨김 (플랫폼 > Web 에 사이트 도메인 등록 필요)"),
+    "clamd": ("str", CLAMD, "바이러스 검사 clamd 주소", "연동", "/run/clamav/clamd.ctl 또는 127.0.0.1:3310. 비우면 검사 안 함"),
+    "metrics_token": ("secret", METRICS_TOKEN, "/metrics 토큰", "연동", "외부 Prometheus 가 /metrics 를 읽을 때 Bearer 토큰. 같은 VM 에서는 필요 없음"),
     "scan_strict": ("bool", SCAN_STRICT, "검사 실패도 받기 차단", "보안", "바이러스 검사를 끝내지 못한 파일도 막음"),
     "notice_text": ("str", "", "공지 문구", "공지", "비우면 공지 띠가 사라짐"),
     "notice_level": ("choice:info,warn", "info", "공지 종류", "공지", "info=안내, warn=주의"),
@@ -178,6 +182,8 @@ def _coerce(key, v):
         return int(float(v))
     if kind == "float":
         return float(v)
+    if kind == "secret":
+        return str(v).strip()
     if kind == "bool":
         return v in (True, "1", "true", "on", 1)
     if kind == "list":
@@ -193,7 +199,8 @@ def _coerce(key, v):
 
 def apply_settings():
     """DB 설정을 읽어 실행 중 값에 반영 (재시작 없이 적용)"""
-    global PREMIUM_SEC, BIG_BYTES, BIG_TTL, TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT
+    global PREMIUM_SEC, BIG_BYTES, BIG_TTL, TTL_SEC, PIN_TTL, MAX_TRANSFER, MAX_FILES, USER_QUOTA, MIN_FREE, ALLOWED_IDS, ADMIN_IDS, KAKAO_JS_KEY, SCAN_STRICT, \
+        KAKAO_KEY, KAKAO_SECRET, CLAMD, METRICS_TOKEN
     _settings.clear()
     for r in _db.execute("SELECT key, value FROM settings").fetchall():
         if r[0] in SETTINGS:
@@ -213,6 +220,10 @@ def apply_settings():
     ALLOWED_IDS = set(cfg("allowed_ids"))
     ADMIN_IDS = ENV_ADMIN_IDS | set(cfg("admin_ids"))
     KAKAO_JS_KEY = cfg("kakao_js_key")
+    KAKAO_KEY = cfg("kakao_rest_key")
+    KAKAO_SECRET = cfg("kakao_client_secret")
+    CLAMD = cfg("clamd")
+    METRICS_TOKEN = cfg("metrics_token")
     SCAN_STRICT = bool(cfg("scan_strict"))
 
 
@@ -620,8 +631,8 @@ def kakao_login(next: str = ""):
     nxt = next if next in ("/admin",) else ""   # 돌아갈 곳은 정해진 주소만 (열린 리디렉션 방지)
     if DEV_INSECURE and not KAKAO_KEY:
         return _login_done("dev-user", "테스트 사용자", "", nxt)
-    if not KAKAO_KEY:
-        raise HTTPException(500, "KAKAO_REST_API_KEY 미설정")
+    if not KAKAO_KEY:   # 관리자 화면 > 연동에서 REST API 키를 넣기 전
+        return RedirectResponse("/?e=nokakao", status_code=302)
     state = secrets.token_urlsafe(16)
     url = "https://kauth.kakao.com/oauth/authorize?" + urllib.parse.urlencode(
         {"client_id": KAKAO_KEY, "redirect_uri": REDIRECT_URI, "response_type": "code", "state": state})
@@ -1590,12 +1601,35 @@ async def report(tid: str, req: Request):
 
 
 # ---------------------------------------------------------------- 관리자 인증 (카카오 관리자 계정 또는 관리자 비밀번호)
+def _admin_pw_row():
+    r = q("SELECT value FROM settings WHERE key='_admin_pw'", one=True)
+    return json.loads(r["value"]) if r else None
+
+
+def admin_pw_enabled():
+    return bool(_admin_pw_row() or ADMIN_PASSWORD)
+
+
+def admin_pw_ok(pw: str) -> bool:
+    """DB 에 저장한 비밀번호(scrypt 해시)가 있으면 그걸, 없으면 환경변수 비밀번호를 씀"""
+    row = _admin_pw_row()
+    if row:
+        h, _ = hash_pw(pw, row["salt"])
+        return hmac.compare_digest(h, row["hash"])
+    return bool(ADMIN_PASSWORD) and hmac.compare_digest(pw.encode(), ADMIN_PASSWORD.encode())
+
+
+def _admin_pw_version():
+    row = _admin_pw_row()
+    return row["salt"][:8] if row else "env"
+
+
 def admin_actor(req: Request):
     u = user_from_cookies(req.cookies)
     if u and is_admin(u) and not u["blocked"]:
         return f"kakao:{u['nickname']}"
-    if ADMIN_PASSWORD and read_cookie(req.cookies.get("sp_admin", "")) == "admin":
-        return "password"
+    if admin_pw_enabled() and read_cookie(req.cookies.get("sp_admin", "")) == "admin:" + _admin_pw_version():
+        return "password"   # 비밀번호를 바꾸면 예전 로그인은 모두 끊김
     return None
 
 
@@ -1610,17 +1644,40 @@ def require_admin(req: Request):
 
 @app.post("/api/admin/login")
 async def admin_login(req: Request):
-    if not ADMIN_PASSWORD:
+    if not admin_pw_enabled():
         raise HTTPException(400, "관리자 비밀번호가 설정되지 않았어요. SENDPIC_ADMIN_PASSWORD 를 넣거나 카카오 관리자 계정으로 로그인하세요.")
     ip = ip_of(req.headers, req.client)
     check_blocked(ip)
     pw = str((await req.json()).get("password") or "")
-    if not hmac.compare_digest(pw.encode(), ADMIN_PASSWORD.encode()):
+    if not admin_pw_ok(pw):
         record_fail(ip)
         raise HTTPException(403, "비밀번호가 맞지 않아요.")
     resp = JSONResponse({"ok": True})
-    set_cookie(resp, "sp_admin", make_cookie("admin", 12 * 3600), 12 * 3600)
+    set_cookie(resp, "sp_admin", make_cookie("admin:" + _admin_pw_version(), 12 * 3600), 12 * 3600)
     audit("password", "관리자 로그인", ip_of(req.headers, req.client))
+    return resp
+
+
+@app.post("/api/admin/password")
+async def admin_change_password(req: Request):
+    """관리자 비밀번호 바꾸기 — 지금 비밀번호 확인 후 새 비밀번호를 해시로 저장 (환경변수보다 우선)"""
+    who = require_admin(req)
+    body = await req.json()
+    cur, new = str(body.get("current") or ""), str(body.get("new") or "")
+    if admin_pw_enabled() and not admin_pw_ok(cur):
+        ip = ip_of(req.headers, req.client)
+        record_fail(ip)
+        raise HTTPException(403, "지금 비밀번호가 맞지 않아요.")
+    if len(new) < 8 or len(new) > 128 or new.strip() != new:
+        raise HTTPException(400, "새 비밀번호는 앞뒤 공백 없이 8~128자로 정하세요.")
+    h, salt = hash_pw(new)
+    with _lock:
+        _db.execute("INSERT INTO settings(key,value) VALUES('_admin_pw',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (json.dumps({"hash": h, "salt": salt}),))
+    audit(who, "관리자 비밀번호 변경")
+    resp = JSONResponse({"ok": True})
+    if who == "password":   # 바꾼 사람은 새 비밀번호로 계속 로그인 상태
+        set_cookie(resp, "sp_admin", make_cookie("admin:" + _admin_pw_version(), 12 * 3600), 12 * 3600)
     return resp
 
 
@@ -1634,7 +1691,7 @@ def admin_logout():
 @app.get("/api/admin/whoami")
 def admin_whoami(req: Request):
     who = admin_actor(req)
-    return nocache(JSONResponse({"admin": bool(who), "who": who, "password_login": bool(ADMIN_PASSWORD),
+    return nocache(JSONResponse({"admin": bool(who), "who": who, "password_login": admin_pw_enabled(),
                                  "kakao": bool(KAKAO_KEY) or DEV_INSECURE}))
 
 
@@ -1881,8 +1938,14 @@ async def admin_report_action(rid: int, req: Request):
 def admin_settings(req: Request):
     require_admin(req)
     stored = {r["key"] for r in q("SELECT key FROM settings")}
-    return nocache(JSONResponse({"items": [{"key": k, "type": v[0], "value": cfg(k), "default": v[1], "label": v[2],
-                                            "group": v[3], "help": v[4], "custom": k in stored} for k, v in SETTINGS.items()]}))
+    def row(k, v):
+        secret = v[0] == "secret"
+        val = cfg(k)
+        return {"key": k, "type": v[0], "value": "" if secret else val, "default": "" if secret else v[1],
+                "set": bool(val) if secret else None, "hint": (val[:4] + "…" + val[-2:]) if secret and len(val) > 8 else None,
+                "label": v[2], "group": v[3], "help": v[4], "custom": k in stored}
+    return nocache(JSONResponse({"items": [row(k, v) for k, v in SETTINGS.items()],
+                                 "redirect_uri": REDIRECT_URI, "site": BASE_URL}))
 
 
 @app.put("/api/admin/settings")
@@ -1892,6 +1955,8 @@ async def admin_settings_save(req: Request):
     changed = []
     for k, v in (body.get("values") or {}).items():
         if k not in SETTINGS:
+            continue
+        if SETTINGS[k][0] == "secret" and not str(v).strip():
             continue
         try:
             val = _coerce(k, v)
@@ -1916,7 +1981,7 @@ async def admin_settings_save(req: Request):
         if k == "big_ttl_hours" and not 1 <= val <= 24:
             raise HTTPException(400, "큰 전송 보관 시간은 1~24시간이에요.")
         if val != cfg(k):
-            changed.append(f"{k}={val}")
+            changed.append(f"{k}=(바꿈)" if SETTINGS[k][0] == "secret" else f"{k}={val}")
         with _lock:
             _db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         (k, json.dumps(val)))
@@ -2049,7 +2114,8 @@ def admin_system(req: Request):
         "version": APP_VERSION, "started": STARTED, "python": sys.version.split()[0], "os": platform.platform(),
         "db_bytes": dbp.stat().st_size if dbp.exists() else 0, "base_url": BASE_URL,
         "kakao_login": bool(KAKAO_KEY), "clamd": CLAMD or None, "dev_mode": DEV_INSECURE,
-        "password_login": bool(ADMIN_PASSWORD), "env_admins": len(ENV_ADMIN_IDS), "metrics_token": bool(METRICS_TOKEN)}))
+        "password_login": admin_pw_enabled(), "password_from": "admin" if _admin_pw_row() else ("env" if ADMIN_PASSWORD else None),
+        "env_admins": len(ENV_ADMIN_IDS), "metrics_token": bool(METRICS_TOKEN)}))
 
 
 @app.get("/api/admin/backups")

@@ -102,6 +102,7 @@
     ads: ["광고", "직접 광고를 우선 보여 주고, 없을 때 애드센스로 채워요", viewAds],
     picks: ["픽", "무료 보관은 하루, 더 길게 두려면 픽 — 잔액·사용 기록·가격", viewPicks],
     settings: ["설정", "저장하면 서버를 다시 켜지 않아도 바로 적용돼요", viewSettings],
+    connect: ["연동", "카카오 로그인·공유, 바이러스 검사, 지표 — 키를 넣으면 바로 적용돼요", viewConnect],
     notice: ["공지", "모든 화면 위쪽에 띠로 보여요", viewNotice],
     audit: ["감사 로그", "관리자가 한 작업 기록 (최근 300건)", viewAudit],
     system: ["시스템", "서버 정보와 데이터 백업", viewSystem]
@@ -121,6 +122,7 @@
     $("vTitle").textContent = VIEWS[v][0]; $("vSub").textContent = VIEWS[v][1];
     document.title = VIEWS[v][0] + " · SendPic 관리";
     clearInterval(timer); timer = null;
+    area.onclick = null;
     VIEWS[v][2]();
     loadBadges();
   }
@@ -477,10 +479,13 @@
 
   // ---------------------------------------------------------- 설정 폼 (설정·광고·공지에서 함께 씀)
   var SETS = null;
-  function loadSettings() { return api("GET", "/api/admin/settings").then(function (r) { SETS = r.items; return r.items; }); }
+  var SETMETA = {};
+  function loadSettings() { return api("GET", "/api/admin/settings").then(function (r) { SETS = r.items; SETMETA = r; return r.items; }); }
   function field(it) {
     var id = "set_" + it.key, v = it.value, ctl;
-    if (it.type === "bool") ctl = '<button type="button" class="switch" role="switch" id="' + id + '" aria-checked="' + (!!v) + '" aria-label="' + esc(it.label) + '"><i></i></button>';
+    if (it.type === "secret") ctl = '<input class="inp" id="' + id + '" type="password" autocomplete="off" spellcheck="false" placeholder="' +
+      (it.set ? "설정됨 (" + esc(it.hint || "••••") + ") — 바꿀 때만 입력" : "아직 없음 — 입력하세요") + '">';
+    else if (it.type === "bool") ctl = '<button type="button" class="switch" role="switch" id="' + id + '" aria-checked="' + (!!v) + '" aria-label="' + esc(it.label) + '"><i></i></button>';
     else if (it.type === "list") ctl = '<textarea class="inp" id="' + id + '" rows="2" placeholder="쉼표나 줄바꿈으로 구분">' + esc((v || []).join("\n")) + "</textarea>";
     else if (it.type.indexOf("choice:") === 0) ctl = '<select class="inp" id="' + id + '">' + it.type.slice(7).split(",").map(function (o) {
       return '<option value="' + o + '"' + (o === v ? " selected" : "") + ">" + ({ info: "안내", warn: "주의" }[o] || o) + "</option>";
@@ -492,6 +497,7 @@
   }
   function readField(it) {
     var el = $("set_" + it.key); if (!el) return undefined;
+    if (it.type === "secret") return el.value.trim() ? el.value.trim() : undefined;
     if (it.type === "bool") return el.getAttribute("aria-checked") === "true";
     if (it.type === "list") return el.value.split(/[\n,]/).map(function (x) { return x.trim(); }).filter(Boolean);
     return el.value;
@@ -501,11 +507,11 @@
   function settingsForm(container, items, after) {
     container.innerHTML = '<div class="form">' + items.map(field).join("") + "</div>";
     var bar = document.createElement("div");
-    bar.className = "save-bar glass"; bar.innerHTML = '<span id="dirty">바뀐 항목 없음</span><button class="btn primary" id="saveSet">저장</button>';
+    bar.className = "save-bar glass"; bar.innerHTML = '<span class="dirty">바뀐 항목 없음</span><button class="btn primary save-set">저장</button>';
     container.appendChild(bar);
     function dirty() {
       var n = items.filter(function (it) { var v = readField(it); return v !== undefined && !same(normalize(it, v), it.value); }).length;
-      $("dirty").textContent = n ? "바뀐 항목 " + n + "개" : "바뀐 항목 없음";
+      bar.querySelector(".dirty").textContent = n ? "바뀐 항목 " + n + "개" : "바뀐 항목 없음";
       if (after) after();
       return n;
     }
@@ -517,7 +523,7 @@
       var rs = e.target.closest("[data-reset]");
       if (rs) api("PUT", "/api/admin/settings", { reset: [rs.getAttribute("data-reset")] }).then(function () { toast("기본값으로 돌렸어요"); route(true); }).catch(function (er) { toast(er.message); });
     });
-    $("saveSet").onclick = function () {
+    bar.querySelector(".save-set").onclick = function () {   // 한 화면에 폼이 여러 개여도 자기 폼만 저장
       var values = {};
       items.forEach(function (it) { var v = readField(it); if (v !== undefined && !same(normalize(it, v), it.value)) values[it.key] = v; });
       if (!Object.keys(values).length) { toast("바뀐 항목이 없어요"); return; }
@@ -531,7 +537,7 @@
     loading();
     loadSettings().then(function (items) {
       var groups = {}, order = [];
-      items.forEach(function (it) { if (it.group === "광고" || it.group === "공지" || it.group === "픽") return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
+      items.forEach(function (it) { if (["광고", "공지", "픽", "카카오", "연동"].indexOf(it.group) >= 0) return; if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); } groups[it.group].push(it); });
       area.innerHTML = '<div id="setWrap"></div>';
       var wrap = $("setWrap"), flat = [];
       var html = order.map(function (g) { flat = flat.concat(groups[g]); return '<div class="card glass" style="margin-bottom:14px"><h2>' + esc(g) + '</h2><div class="form">' + groups[g].map(field).join("") + "</div></div>"; }).join("");
@@ -540,6 +546,35 @@
       var bar = wrap.querySelector(".save-bar");
       wrap.querySelector(".form").outerHTML = html;
       wrap.appendChild(bar);
+      stamp();
+    }).catch(failed);
+  }
+
+  // ---------------------------------------------------------- 연동 (카카오·ClamAV·지표)
+  function viewConnect() {
+    loading();
+    Promise.all([loadSettings(), api("GET", "/api/admin/system")]).then(function (r) {
+      var items = r[0], sys = r[1], by = {};
+      items.forEach(function (it) { by[it.key] = it; });
+      var host = SETMETA.site, st = function (on, yes, no) { return on ? '<span class="status-ok">' + yes + "</span>" : '<span class="status-no">' + no + "</span>"; };
+      var cp = function (label, val) { return '<div class="copyrow"><span>' + esc(label) + "</span><code>" + esc(val) + '</code><button class="chip" data-copy="' + esc(val) + '">복사</button></div>'; };
+      area.innerHTML =
+        '<div class="grid3" style="margin-bottom:14px">' +
+        '<div class="kpi glass"><span>카카오 로그인 (업로드)</span><b>' + st(by.kakao_rest_key.set, "켜짐", "꺼짐") + "</b><small>" + (by.kakao_rest_key.set ? "REST API 키 설정됨" : "REST API 키를 넣으면 켜져요") + "</small></div>" +
+        '<div class="kpi glass"><span>카카오톡 공유 버튼</span><b>' + st(!!by.kakao_js_key.value, "켜짐", "꺼짐") + "</b><small>JavaScript 키</small></div>" +
+        '<div class="kpi glass"><span>바이러스 검사</span><b>' + st(!!by.clamd.value, "켜짐", "꺼짐") + "</b><small>" + esc(by.clamd.value || "clamd 주소 없음") + "</small></div></div>" +
+        '<div class="card glass" style="margin-bottom:14px"><h2>카카오 디벨로퍼스에 넣을 값</h2><p class="sub">developers.kakao.com &gt; 내 애플리케이션 &gt; (앱)에서 아래 값을 그대로 등록하세요.</p>' +
+        cp("플랫폼 > Web 사이트 도메인", host) + cp("카카오 로그인 > Redirect URI", SETMETA.redirect_uri) +
+        '<div class="copyrow"><span>카카오 로그인</span><code>활성화 ON, 동의항목: 닉네임(필수)·프로필 사진(선택)</code></div></div>' +
+        '<div class="card glass" style="margin-bottom:14px"><h2>카카오 키</h2><p class="sub">앱 키는 내 애플리케이션 &gt; 앱 설정 &gt; 앱 키에 있어요. 저장하면 바로 적용되고, 키 원문은 다시 보여 주지 않아요.</p><div id="kkSet"></div></div>' +
+        '<div class="card glass"><h2>바이러스 검사·지표</h2><p class="sub">설치 스크립트에서 ClamAV 를 켰다면 /run/clamav/clamd.ctl 이 들어가 있어요. 바이러스 검사 실패 처리는 설정 &gt; 보안에서 바꿔요.</p><div id="etcSet"></div></div>';
+      settingsForm($("kkSet"), items.filter(function (it) { return it.group === "카카오"; }));
+      settingsForm($("etcSet"), items.filter(function (it) { return it.group === "연동"; }));
+      area.onclick = function (e) {
+        var b = e.target.closest("[data-copy]"); if (!b) return;
+        var v = b.getAttribute("data-copy");
+        (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(function () { toast("복사했어요"); }, function () { window.prompt("복사하세요", v); });
+      };
       stamp();
     }).catch(failed);
   }
@@ -665,9 +700,24 @@
         "<dt>카카오 로그인</dt><dd>" + yn(s.kakao_login) + "</dd><dt>관리자 비밀번호 로그인</dt><dd>" + yn(s.password_login) + "</dd><dt>환경변수 관리자</dt><dd>" + s.env_admins + "명</dd>" +
         "<dt>바이러스 검사 (clamd)</dt><dd>" + esc(s.clamd || "꺼짐") + "</dd><dt>/metrics 토큰</dt><dd>" + (s.metrics_token ? "설정됨" : "없음 (내부망에서만 열림)") + "</dd>" +
         "<dt>개발 모드</dt><dd>" + (s.dev_mode ? '<span class="badge red">켜짐 — 운영에서는 끄세요</span>' : "꺼짐") + "</dd></dl></div></div>" +
+        '<div class="card glass" style="margin-bottom:14px"><h2>관리자 비밀번호</h2><p class="sub">' +
+        (s.password_from === "admin" ? "관리자 화면에서 정한 비밀번호를 쓰고 있어요." : s.password_from === "env" ? "서버 설정 파일(/etc/sendpic.env)의 비밀번호를 쓰고 있어요. 여기서 바꾸면 이 값이 우선해요." : "아직 비밀번호 로그인이 없어요. 정하면 카카오 없이도 들어올 수 있어요.") +
+        ' 바꾸면 다른 곳의 비밀번호 로그인은 모두 끊겨요.</p><div class="form">' +
+        (s.password_login ? '<div class="field"><label for="pwCur">지금 비밀번호</label><input class="inp" id="pwCur" type="password" autocomplete="current-password"></div>' : "") +
+        '<div class="field"><label for="pwNew">새 비밀번호</label><input class="inp" id="pwNew" type="password" autocomplete="new-password" placeholder="8자 이상"></div>' +
+        '<div class="field"><label for="pwNew2">새 비밀번호 확인</label><input class="inp" id="pwNew2" type="password" autocomplete="new-password"></div></div>' +
+        '<button class="chip solid" id="pwSave" style="margin-top:10px">비밀번호 바꾸기</button></div>' +
         '<div class="card glass"><div class="card-h"><div><h2>DB 백업</h2><p class="sub" style="margin:0">사용자·전송 목록·설정·광고·신고·감사 로그가 담긴 SQLite 파일이에요. 올라온 파일 자체는 들어 있지 않아요. ' +
         "하루 한 번 자동으로 만들고 최근 " + num(bk.keep) + '개를 남겨요 (설정 &gt; 운영).</p></div>' +
         '<a class="chip solid" href="/api/admin/backup" download>지금 백업 받기</a></div>' + bkList + "</div>";
+      $("pwSave").onclick = function () {
+        var n1 = $("pwNew").value, n2 = $("pwNew2").value;
+        if (n1.length < 8) { toast("새 비밀번호는 8자 이상이에요"); return; }
+        if (n1 !== n2) { toast("새 비밀번호 두 칸이 달라요"); return; }
+        api("POST", "/api/admin/password", { current: $("pwCur") ? $("pwCur").value : "", new: n1 }).then(function () {
+          toast("관리자 비밀번호를 바꿨어요"); route(true);
+        }).catch(function (e) { toast(e.message); });
+      };
       stamp();
     }).catch(failed);
   }

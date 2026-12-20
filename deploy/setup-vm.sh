@@ -21,7 +21,7 @@
 # 묻지 않고 돌리려면 아래 변수를 환경변수로 넘기세요. 비어 있으면 화면에서 물어봐요.
 #   NEW_HOSTNAME        새 호스트 이름 (기본 kr-sendpic)
 #   RESET_IDENTITY      1이면 machine-id·SSH 호스트 키 재생성 (템플릿 복제 VM)
-#   KAKAO_REST_API_KEY  KAKAO_CLIENT_SECRET  KAKAO_JS_KEY
+#   KAKAO_REST_API_KEY  KAKAO_CLIENT_SECRET  KAKAO_JS_KEY   (선택 — 보통은 설치 뒤 /admin > 연동에서 입력)
 #   ADMIN_KAKAO_IDS     관리자 카카오 회원번호(쉼표)
 #   ADMIN_PASSWORD      관리자 비밀번호 (비우면 자동 생성해 끝에 한 번 보여줌)
 #   RESTORE_TGZ         예전 VM에서 export-data.sh 로 만든 파일 경로
@@ -261,16 +261,12 @@ fi
 step "5/11 /etc/sendpic.env 설정"
 set_env SENDPIC_BASE_URL "https://$DOMAIN"
 set_env SENDPIC_DATA "$DATA_DIR"
-echo "  카카오 디벨로퍼스 > 내 애플리케이션 > 앱 키 (지금 비워 두면 나중에 $ENV_FILE 에 넣어도 돼요)"
+echo "  카카오 키·ClamAV 등 연동 값은 설치 뒤 https://$DOMAIN/admin#connect 에서 넣어요 (여기서는 관리자 비밀번호만)"
 KAKAO_REST_API_KEY="${KAKAO_REST_API_KEY:-$(env_or_restored KAKAO_REST_API_KEY)}"
 KAKAO_CLIENT_SECRET="${KAKAO_CLIENT_SECRET:-$(env_or_restored KAKAO_CLIENT_SECRET)}"
 KAKAO_JS_KEY="${KAKAO_JS_KEY:-$(env_or_restored KAKAO_JS_KEY)}"
 ADMIN_KAKAO_IDS="${ADMIN_KAKAO_IDS:-$(env_or_restored SENDPIC_ADMIN_KAKAO_IDS)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(env_or_restored SENDPIC_ADMIN_PASSWORD)}"
-ask KAKAO_REST_API_KEY "REST API 키" ""
-ask KAKAO_CLIENT_SECRET "Client Secret (카카오 로그인 > 보안, 안 쓰면 Enter)" "" secret
-ask KAKAO_JS_KEY "JavaScript 키 (카카오톡 공유 버튼, 안 쓰면 Enter)" ""
-ask ADMIN_KAKAO_IDS "관리자 카카오 회원번호 (쉼표 구분, 모르면 Enter — 첫 로그인 뒤 /admin 사용자 메뉴에서 확인)" ""
 GENERATED_PW=""
 if [ -z "$ADMIN_PASSWORD" ]; then
   ask ADMIN_PASSWORD "관리자 비밀번호 (Enter 면 자동 생성)" "" secret
@@ -303,7 +299,7 @@ fi
 chmod 600 "$ENV_FILE"
 ok "설정 저장 (로그인 리디렉트 URI: https://$DOMAIN/auth/kakao/callback)"
 ok "정책: 모든 전송 하루 보관(7일은 픽), 사용자별 100GB, 1GB 이상은 24시간·연장 불가"
-[ -n "$KAKAO_REST_API_KEY" ] || warn "REST API 키가 비어 있어요. 넣기 전에는 카카오 로그인(업로드)이 안 돼요."
+[ -n "$KAKAO_REST_API_KEY" ] || warn "카카오 REST API 키는 설치 뒤 관리자 화면 > 연동에서 넣으세요 (넣기 전에는 업로드 로그인이 안 돼요)"
 
 # ---------------------------------------------------------------- 6. 네트워크 튜닝
 step "6/11 네트워크 튜닝"
@@ -456,6 +452,7 @@ echo " 정책          : 모든 전송 하루 보관(7일은 /admin#picks 가격
 echo " 업데이트      : sudo sendpic-update"
 echo " 로그          : journalctl -u sendpic -f   /  설치 기록 $LOG"
 echo "----------------------------------------------------------------"
+echo " 다음: https://$DOMAIN/admin 에 관리자 비밀번호로 로그인 → 연동 메뉴에서 카카오 키 입력"
 echo " 카카오 디벨로퍼스 확인"
 echo "   · 플랫폼 > Web 사이트 도메인: https://$DOMAIN"
 echo "   · 카카오 로그인 > Redirect URI: https://$DOMAIN/auth/kakao/callback"

@@ -142,12 +142,27 @@
       }).catch(failed);
     }
     load();
-    timer = setInterval(function () { if (!document.hidden) load(); }, 30000);
+    var n = 0;
+    timer = setInterval(function () { if (document.hidden) return; n++; live(); if (n % 3 === 0) load(); }, 10000);
+  }
+  // 실시간 현황 (10초마다): 지금 올리는 중, 열려 있는 화면, 보관 중인 전송, 오늘 수치
+  function live() {
+    api("GET", "/api/admin/live").then(function (l) {
+      var el = $("liveRow"); if (!el || CUR !== "dash") return;
+      el.innerHTML = '<span class="live-dot"></span><b>지금</b>' +
+        "<span>올리는 중 <em>" + num(l.uploading) + "</em>" + (l.uploading ? " (" + size(l.uploading_bytes) + ")" : "") + "</span>" +
+        "<span>열려 있는 화면 <em>" + num(l.online) + "</em></span>" +
+        "<span>오늘 전송 <em>" + num(l.today.transfers) + "</em> · " + size(l.today.bytes) + "</span>" +
+        "<span>오늘 받기 <em>" + num(l.today.downloads) + "</em></span>" +
+        "<span>오늘 가입 <em>" + num(l.today.users_new) + "</em></span>";
+    }).catch(function () { });
   }
   function renderDash(s, days) {
     var used = s.disk.used / s.disk.total, ad = s.ads;
     var tot = function (k) { return days.reduce(function (a, d) { return a + (d[k] || 0); }, 0); };
+    setTimeout(live, 0);
     area.innerHTML =
+      '<div class="liverow glass" id="liveRow"><span class="live-dot"></span><b>지금</b><span>불러오는 중…</span></div>' +
       '<div class="kpis">' +
       kpi("보관 중인 전송", num(s.transfers) + "건", size(s.transfer_bytes) + (s.uploading ? " · 올리는 중 " + s.uploading : "")) +
       '<div class="kpi glass' + (used > 0.85 ? " alert" : "") + '"><span>디스크</span><b>' + (used * 100).toFixed(0) + '%</b>' +

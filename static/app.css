@@ -502,14 +502,14 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
 /* ---------------------------------------------------------------- 정리 (다국어·좁은 화면) */
 /* 언어 고르기: 바닥글의 작은 알약 */
 .lang-pick{display:inline-flex;align-items:center;margin:0 6px}
-.lang-sel{-webkit-appearance:none;appearance:none;height:30px;padding:0 26px 0 28px;border-radius:999px;
+.lang-sel,.theme-sel{-webkit-appearance:none;appearance:none;height:30px;padding:0 26px 0 28px;border-radius:999px;
   border:1px solid var(--edge-2);color:var(--ink-2);font-size:12.5px;font-weight:600;cursor:pointer;
   background:var(--glass-2) no-repeat;background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Ccircle cx='8' cy='8' r='6.2'/%3E%3Cpath d='M1.8 8h12.4M8 1.8c1.8 1.9 2.6 4 2.6 6.2S9.8 12.3 8 14.2M8 1.8C6.2 3.7 5.4 5.8 5.4 8s.8 4.3 2.6 6.2'/%3E%3C/svg%3E"),
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
   background-position:10px center,right 10px center;background-size:14px,9px}
-.lang-sel:hover{color:var(--ink)}
-.lang-sel option{color:#121633;background:#fff}
+.lang-sel:hover,.theme-sel:hover{color:var(--ink)}
+.lang-sel option,.theme-sel option{color:#121633;background:#fff}
 .foot-links{align-items:center;row-gap:10px}
 /* 받기 화면 선택 막대: 좁으면 개수 줄과 조작 줄로 나눔 */
 .selbar{flex-wrap:wrap;row-gap:8px}
@@ -848,3 +848,38 @@ html:lang(zh) body,html:lang(ja) body{word-break:normal;line-break:strict}
   font-size:11px;font-weight:800;font-style:italic;font-family:Georgia,serif;color:var(--ink-3);border:1.3px solid currentColor}
 .info[aria-expanded="true"]{color:var(--accent)}
 .opt-note.folded{display:none}
+
+/* ================================================================ v6 */
+/* 메모 */
+.opt-memo{flex-wrap:nowrap;align-items:flex-start}
+.opt-memo .opt-l{padding-top:10px}
+.note-in{height:auto;min-height:48px;padding:10px 12px;margin:0;resize:vertical;font-size:15px;line-height:1.5;flex:1;min-width:0}
+.rmemo{position:relative;margin:2px 0 14px;padding:12px 14px 12px 16px;border-radius:var(--r-m);background:var(--accent-soft);color:var(--ink);
+  font-size:15px;line-height:1.6;white-space:pre-wrap;word-break:break-word;border-left:3px solid var(--accent)}
+/* 검사 완료 */
+.scan-ok{display:inline-flex;align-items:center;gap:6px;margin:-6px 0 14px;padding:5px 11px 5px 8px;border-radius:999px;font-size:13px;font-weight:650;
+  color:var(--ok);background:var(--ok-bg)}
+.scan-ok svg{width:16px;height:16px}
+/* QR 찍어서 받기 */
+#scanBtn{margin-top:10px}
+.bi{width:20px;height:20px;margin-right:8px}
+.scan{position:fixed;left:0;top:0;right:0;bottom:0;z-index:88;background:#000;display:flex;align-items:center;justify-content:center}
+.scan video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
+.scan-frame{position:relative;width:min(68vw,300px);height:min(68vw,300px);border-radius:24px;box-shadow:0 0 0 100vmax rgba(0,0,0,.5);
+  border:3px solid rgba(255,255,255,.9)}
+.scan-t{position:absolute;left:16px;right:16px;bottom:max(36px,env(safe-area-inset-bottom));text-align:center;color:#fff;font-size:15px;font-weight:600;margin:0}
+.scan .lb-x{position:absolute;top:max(16px,env(safe-area-inset-top));right:16px}
+/* 테마 고르기 */
+.theme-pick{display:inline-flex;align-items:center;margin:0 6px}
+.theme-sel{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.2' fill='none' stroke='%235C6383' stroke-width='1.4'/%3E%3Cpath d='M8 1.8a6.2 6.2 0 0 1 0 12.4z' fill='%235C6383'/%3E%3C/svg%3E"),
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%235C6383' stroke-width='1.4'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E")}
+/* 내 전송 찾기 */
+.mine-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.mine-q{flex:1;min-width:160px;margin:0;height:42px}
+.mine-tools .seg{flex:0 0 auto}
+.mine-tools .seg button{padding:7px 12px}
+/* 받기 파일 찾기·정렬 */
+.rtools{display:flex;gap:8px;margin:4px 0 6px}
+.rtools .pw-in{margin:0;height:42px;font-size:15px}
+.rtools #rQ{flex:1;min-width:0}
+.rtools select{flex:0 0 auto;width:auto;padding-right:28px}

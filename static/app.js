@@ -245,6 +245,7 @@
     this.setAttribute("aria-checked", on ? "true" : "false");
     show($("pwInput"), on); if (on) $("pwInput").focus(); else $("pwInput").value = "";
   };
+  function noteOpt() { return ($("noteInput").value || "").trim(); }
   // 비밀번호를 켰는데 4자 미만이면 보내기 전에 막음 (false 반환)
   function pwOpt() {
     if ($("pwSwitch").getAttribute("aria-checked") !== "true") return "";
@@ -259,6 +260,7 @@
       var bs = this.querySelectorAll("button");
       for (var k = 0; k < bs.length; k++) bs[k].classList.remove("on");
       b.classList.add("on"); opts[this.getAttribute("data-name")] = +b.getAttribute("data-v");
+      if (this.getAttribute("data-name") === "photo") { try { localStorage.setItem("sp_photo", b.getAttribute("data-v")); } catch (x) { } }
     });
   }
 
@@ -277,6 +279,32 @@
   };
   $("pinLead").textContent = T("보내는 사람 화면의 번호예요. {s}초마다 바뀌니 지금 보이는 번호를 넣으세요.", { s: PIN_TTL });
 
+  // 테마: 자동(기기 설정) / 밝게 / 어둡게 — prefers-color-scheme:dark 규칙의 미디어 조건을 바꿔 적용
+  function applyTheme(t) {
+    var mq = t === "dark" ? "all" : t === "light" ? "not all" : "(prefers-color-scheme: dark)";
+    for (var i = 0; i < document.styleSheets.length; i++) {
+      var rules; try { rules = document.styleSheets[i].cssRules; } catch (e) { continue; }
+      for (var j = 0; rules && j < rules.length; j++) {
+        var r = rules[j];
+        if (r.media && (r.__dark || /prefers-color-scheme:\s*dark/.test(r.media.mediaText))) { r.__dark = true; r.media.mediaText = mq; }
+      }
+    }
+    document.documentElement.style.colorScheme = t === "dark" ? "dark" : t === "light" ? "light" : "";
+  }
+  var THEME = ""; try { THEME = localStorage.getItem("sp_theme") || ""; } catch (e) { }
+  if (THEME) applyTheme(THEME);
+  [].forEach.call(document.querySelectorAll(".theme-pick"), function (box) {
+    var sel = document.createElement("select");
+    sel.className = "theme-sel"; sel.setAttribute("aria-label", T("화면 테마"));
+    [["", T("자동 테마")], ["light", T("밝게")], ["dark", T("어둡게")]].forEach(function (o) {
+      var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1]; if (o[0] === THEME) op.selected = true; sel.appendChild(op); });
+    sel.onchange = function () {
+      THEME = sel.value; applyTheme(THEME);
+      try { if (THEME) localStorage.setItem("sp_theme", THEME); else localStorage.removeItem("sp_theme"); } catch (e) { }
+      [].forEach.call(document.querySelectorAll(".theme-sel"), function (x) { x.value = THEME; });
+    };
+    box.appendChild(sel);
+  });
   // 언어 고르기 (이름은 각 언어로 — 번역하지 않음)
   var LANG_NAMES = [["ko", "한국어"], ["en", "English"], ["zh", "简体中文"], ["ja", "日本語"], ["es", "Español"]];
   [].forEach.call(document.querySelectorAll(".lang-pick"), function (box) {
@@ -326,6 +354,40 @@
       }, function () { toast(T("붙여넣기를 허용하지 않았어요. 번호 칸을 길게 눌러 붙여 넣으세요.")); pinInput.focus(); });
     };
   }
+  // QR 찍어서 받기: BarcodeDetector 를 지원하는 브라우저(안드로이드 크롬, 맥 크롬 등)에서만. 아이폰은 기본 카메라로 찍으면 됨
+  var scanStream = null, scanIv = null;
+  if (window.BarcodeDetector && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.isSecureContext) show($("scanBtn"), true);
+  function scanStop() {
+    clearInterval(scanIv); scanIv = null;
+    if (scanStream) { scanStream.getTracks().forEach(function (t) { t.stop(); }); scanStream = null; }
+    show($("scanView"), false);
+  }
+  function scanUrl(v) {   // 이 사이트의 받기 주소만 따라감 (/r/전송, /번호)
+    try {
+      var u = new URL(v), b = new URL(BASE);
+      if (u.host !== b.host) return null;
+      return /^\/(r\/[\w-]{16,40}|\d{6})$/.test(u.pathname) ? u.pathname : null;
+    } catch (e) { return /^\d{6}$/.test(v) ? "/" + v : null; }
+  }
+  $("scanBtn").onclick = function () {
+    var det;
+    try { det = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { toast(T("이 브라우저는 QR 찍기를 지원하지 않아요")); return; }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then(function (st) {
+      scanStream = st; var v = $("scanVideo"); v.srcObject = st; v.play();
+      show($("scanView"), true); $("scanT").textContent = T("보내는 사람 화면의 QR을 네모 안에 맞춰 주세요");
+      scanIv = setInterval(function () {
+        if (v.readyState < 2) return;
+        det.detect(v).then(function (codes) {
+          for (var i = 0; i < codes.length; i++) {
+            var path = scanUrl(codes[i].rawValue);
+            if (path) { scanStop(); location.href = path; return; }
+            $("scanT").textContent = T("SendPic 받기 QR이 아니에요");
+          }
+        }).catch(function () { });
+      }, 300);
+    }).catch(function () { toast(T("카메라를 쓸 수 없어요. 브라우저 설정에서 카메라를 허용해 주세요."), "warn"); });
+  };
+  $("scanX").onclick = scanStop;
   pinInput.addEventListener("focus", paintCells);
   pinInput.addEventListener("blur", paintCells);
   $("pinForm").addEventListener("submit", function (e) { e.preventDefault(); redeem(pinInput.value); });
@@ -666,9 +728,14 @@
     if (!ids.length || a.classList.contains("off")) return;
     gotAdd(ids); setTimeout(renderReceive, 400);
   }, true);
+  var rQT = null;
+  $("rQ").addEventListener("input", function () { clearTimeout(rQT); rQT = setTimeout(function () { if (recvData) renderReceive(); }, 150); });
+  $("rSort").addEventListener("change", function () { if (recvData) renderReceive(); });
   function renderReceive() {
     var d = recvData, ready = d.status === "ready", left0 = 0;
     recentAdd(d); senderAvatar(d); show($("rSkel"), false);
+    show($("rMemo"), !!d.note && !d.locked); if (d.note) $("rMemo").textContent = d.note;
+    show($("rScanOk"), d.scan === "clean");
     show($("rLock"), !!d.locked);
     if (d.locked) {
       $("rTitle").textContent = d.kind === "text" ? (d.sender ? T("{name}님이 보낸 텍스트", { name: d.sender }) : T("텍스트"))
@@ -699,6 +766,15 @@
     $("receive").classList.toggle("wide", useGrid);
     renderGallery(d, useGrid ? media : [], multi);
     var listFiles = useGrid ? d.files.filter(function (f) { return !f.media; }) : d.files;
+    // 파일이 많으면 이름 찾기·정렬
+    show($("rTools"), listFiles.length > 8);
+    var rq = ($("rQ").value || "").trim().toLowerCase(), rs = $("rSort").value;
+    if (rq) listFiles = listFiles.filter(function (f) { return (f.path || f.name).toLowerCase().indexOf(rq) >= 0; });
+    if (rs) listFiles = listFiles.slice().sort(function (a, b) {
+      if (rs === "size") return b.size - a.size;
+      if (rs === "type") return ext(a.name).localeCompare(ext(b.name)) || a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name);
+    });
     show($("rOtherH"), useGrid && listFiles.length > 0);
     left0 = d.files.filter(function (f) { return f.left === 0; }).length;
     $("rFiles").innerHTML = listFiles.map(function (f) {
@@ -853,6 +929,7 @@
       S.lastSent = 0;
     }
     show($("home"), false); show($("sending"), true); window.scrollTo(0, 0); pushInit();
+    if (!r.added) $("noteInput").value = "";
     S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
     setPin(r); renderSendFiles(); sendSummary(); keepAwake(true);
     $("sLog").innerHTML = ""; show($("sLogPanel"), false);
@@ -865,7 +942,41 @@
     wsSend({ type: "watch", tid: r.id });
     uploadAll();
   }
+  // '빠르게': 긴 변 2560px JPEG 로 줄여 보냄 (img 디코딩이라 회전 정보 반영, 위치 등 메타데이터는 빠짐). 실패하면 원본
+  (function () {
+    var v = null; try { v = localStorage.getItem("sp_photo"); } catch (x) { }
+    if (v === "2560") { opts.photo = 2560; var bs = document.querySelectorAll('.seg[data-name="photo"] button'); for (var i = 0; i < bs.length; i++) bs[i].classList.toggle("on", bs[i].getAttribute("data-v") === "2560"); }
+  })();
+  function shrinkOne(f, max) {
+    return new Promise(function (resolve) {
+      if (!/^image\/(jpeg|png|webp)$/.test(f.type) || f.size < 600 * 1024 || !window.URL || !document.createElement("canvas").getContext) return resolve(f);
+      var url = URL.createObjectURL(f), img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, max / Math.max(w, h));
+        if (k >= 1 && f.type === "image/jpeg" && f.size < 3 * 1024 * 1024) { URL.revokeObjectURL(url); return resolve(f); }
+        var c = document.createElement("canvas"); c.width = Math.round(w * k); c.height = Math.round(h * k);
+        var g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) {
+          if (!b || b.size >= f.size) return resolve(f);
+          var name = f.name.replace(/\.(png|webp|jpe?g)$/i, "") + ".jpg";
+          try { resolve(new File([b], name, { type: "image/jpeg", lastModified: f.lastModified })); } catch (x) { b.name = name; resolve(b); }
+        }, "image/jpeg", 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(f); };
+      img.src = url;
+    });
+  }
   function startSend(items) {
+    if (!items.length || !opts.photo) return startSend0(items);
+    var imgs = items.filter(function (x) { return /^image\//.test(x.file.type); }).length;
+    if (!imgs) return startSend0(items);
+    toast(T("사진 {n}장을 줄이는 중…", { n: imgs }));
+    var out = [], chain = Promise.resolve();
+    items.forEach(function (x) { chain = chain.then(function () { return shrinkOne(x.file, opts.photo).then(function (f) { out.push({ file: f, path: x.path && f.name !== x.file.name ? x.path.replace(/[^/]+$/, f.name) : x.path }); }); }); });
+    chain.then(function () { startSend0(out); });
+  }
+  function startSend0(items) {
     if (!items.length) return;
     var meta = items.map(function (x) {
       var cs = chunkSizeFor(x.file.size);
@@ -884,7 +995,7 @@
     }).catch(function (e) { if (e.status === 401) fail(e); else create(); });
     function create() {
       var pw = pwOpt(); if (pw === false) return;
-      apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw })
+      apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw, note: noteOpt() })
         .then(function (r) { enterSending(r, items, false); }).catch(fail);
     }
     function fail(e) { if (e.status === 401) { toast(T("카카오 로그인이 풀렸어요. 다시 로그인하세요."), "warn"); loadMe(); } else toast(e.message); }
@@ -1247,7 +1358,16 @@
         return;
       }
       mineItems = {};
-      ul.innerHTML = r.items.map(function (t) {
+      show($("mineTools"), r.items.length > 3);
+      var qv = ($("mineQ").value || "").trim().toLowerCase();
+      var list = r.items.filter(function (t) {
+        if (mineFilter === "none" && t.downloads > 0) return false;
+        if (mineFilter === "got" && !t.downloads) return false;
+        return !qv || (t.first || "").toLowerCase().indexOf(qv) >= 0 || (t.kind === "text" && T("텍스트").toLowerCase().indexOf(qv) >= 0);
+      });
+      r.items.forEach(function (t) { mineItems[t.id] = t; });
+      if (!list.length) { ul.innerHTML = '<li class="empty"><p>' + T("조건에 맞는 전송이 없어요.") + "</p></li>"; return; }
+      ul.innerHTML = list.map(function (t) {
         mineItems[t.id] = t;
         var dl = t.max_downloads ? T("{n}/{max}번 받음", { n: t.downloads, max: t.max_downloads }) : T("{n}번 받음", { n: t.downloads });
         var ready = t.status === "ready";
@@ -1266,7 +1386,14 @@
       }).join("");
     }).catch(function () { });
   }
-  var mineItems = {};
+  var mineItems = {}, mineFilter = "all", mineQT = null;
+  $("mineQ").addEventListener("input", function () { clearTimeout(mineQT); mineQT = setTimeout(loadMine, 200); });
+  $("mineF").addEventListener("click", function (e) {
+    var b = closest(e.target, "button"); if (!b) return;
+    mineFilter = b.getAttribute("data-f");
+    [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); x.setAttribute("aria-selected", x === b); });
+    loadMine();
+  });
   function mineMore(li, id) {
     var t = mineItems[id] || {}, ready = t.status === "ready", btn = function (a, label, cls) {
       return '<button class="mi' + (cls ? " " + cls : "") + '" data-a="' + a + '">' + label + "</button>"; };

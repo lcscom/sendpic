@@ -1,6 +1,38 @@
-/* SendPic 서비스 워커 — Android "공유 → SendPic"(Web Share Target)만 처리. 다른 요청은 건드리지 않음(캐시 없음) */
+/* SendPic 서비스 워커
+   - Android "공유 → SendPic"(Web Share Target)
+   - 화면 파일 캐시: /static/*?v=버전 은 바뀌지 않으므로 캐시 먼저(재방문이 바로 열림), 첫 화면(/)은 네트워크 먼저·오프라인이면 캐시
+   - 파일 내려받기·API·받기 화면은 캐시하지 않음 */
+var CACHE = "sp-shell-v1";
 self.addEventListener("install", function () { self.skipWaiting(); });
-self.addEventListener("activate", function (e) { e.waitUntil(self.clients.claim()); });
+self.addEventListener("activate", function (e) {
+  e.waitUntil(caches.keys().then(function (ks) {
+    return Promise.all(ks.filter(function (k) { return k.indexOf("sp-") === 0 && k !== CACHE; }).map(function (k) { return caches.delete(k); }));
+  }).then(function () { return self.clients.claim(); }));
+});
+function trim(c) {   // 예전 버전 파일이 쌓이지 않게 최근 60개만
+  return c.keys().then(function (ks) { return Promise.all(ks.slice(0, Math.max(0, ks.length - 60)).map(function (k) { return c.delete(k); })); });
+}
+self.addEventListener("fetch", function (e) {
+  var rq = e.request, url = new URL(rq.url);
+  if (rq.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.pathname.indexOf("/static/") === 0 && url.search.indexOf("v=") >= 0) {
+    e.respondWith(caches.open(CACHE).then(function (c) {
+      return c.match(rq).then(function (hit) {
+        return hit || fetch(rq).then(function (res) {
+          if (res.ok) { c.put(rq, res.clone()); trim(c); }
+          return res;
+        });
+      });
+    }));
+  } else if (rq.mode === "navigate" && url.pathname === "/") {
+    e.respondWith(fetch(rq).then(function (res) {
+      if (res.ok) { var cp = res.clone(); caches.open(CACHE).then(function (c) { c.put("/", cp); }); }
+      return res;
+    }).catch(function () {
+      return caches.open(CACHE).then(function (c) { return c.match("/"); }).then(function (hit) { return hit || Response.error(); });
+    }));
+  }
+});
 
 function stash(value) {
   return new Promise(function (resolve, reject) {

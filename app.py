@@ -129,6 +129,8 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "scan_detail", "TEXT"),
                          ("transfers", "big_since", "INTEGER"),
                          ("transfers", "premium", "INTEGER NOT NULL DEFAULT 0"),
+                         ("transfers", "note", "TEXT"),                       # 보낸 사람 메모 (받는 화면에 표시)
+                         ("transfers", "warned", "INTEGER NOT NULL DEFAULT 0"),  # 만료 임박 알림을 보냈는지
                          ("users", "blocked", "INTEGER NOT NULL DEFAULT 0"),   # 차단: 로그인·보내기 불가
                          ("users", "ad_free", "INTEGER NOT NULL DEFAULT 0"),
                          ("users", "picks", "INTEGER NOT NULL DEFAULT 0")):  # 광고 없음 (유료 플랜 대비)
@@ -328,6 +330,7 @@ async def lifespan(_app):
         while True:
             try:
                 cleanup()
+                await warn_expiring()
                 if n % 12 == 0:                     # 1시간마다
                     await asyncio.to_thread(auto_backup)
                     prune_logs()
@@ -1058,14 +1061,29 @@ async def create_transfer(req: Request):
     pw_hash, pw_salt = password_of(body)
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since) VALUES(?,?,?,?,?,?,?,?,?,?)",
-      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt, now if is_big(total) else None))
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt, now if is_big(total) else None, note_of(body)))
     bump("transfers"); bump("bytes", total)
     out = insert_files(tid, files)
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "locked": bool(pw_hash),
            "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out, "big": is_big(total)}
     res.update(issue_pin(tid))
     return res
+
+
+NOTE_MAX = 200
+
+
+def note_of(body):
+    """보낸 사람 메모: 200자, 줄바꿈은 최대 3줄, 제어 문자 제거"""
+    n = str(body.get("note") or "").strip()
+    if not n:
+        return None
+    n = re.sub(r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u202a-\u202e]", "", n)
+    n = "\n".join([ln.strip() for ln in n.splitlines() if ln.strip()][:3])
+    if len(n) > NOTE_MAX:
+        raise HTTPException(400, f"메모는 {NOTE_MAX}자까지 쓸 수 있어요.")
+    return n or None
 
 
 def password_of(body):
@@ -1376,7 +1394,7 @@ def info(tid: str, req: Request):
                                  "max_downloads": m, "sender": owner["nickname"] if owner else "", "locked": False,
                                  "protected": bool(t["pw_hash"]), "scan": t["scan"] if CLAMD else None,
                                  "scan_detail": t["scan_detail"] if CLAMD and t["scan"] == "infected" else None,
-                                 "files": files}))
+                                 "note": t["note"], "files": files}))
 
 
 @app.post("/api/r/{tid}/unlock")
@@ -1430,6 +1448,36 @@ async def notify(tid, payload):
 
 # ---------------------------------------------------------------- 받기 알림 (웹 푸시)
 import webpush  # noqa: E402
+
+WARN_BEFORE = 3600   # 만료 1시간 전
+
+
+async def warn_expiring():
+    """아무도 받지 않은 채 1시간 안에 지워질 전송 → 보낸 사람에게 한 번 알림 (푸시를 켠 사람만)"""
+    if not cfg("push_enabled"):
+        return
+    now = int(time.time())
+    rows = q("""SELECT t.id, t.owner, t.expires FROM transfers t WHERE t.warned=0 AND t.status='ready'
+                AND t.expires > ? AND t.expires <= ? AND t.created < ?
+                AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tid=t.id AND e.state='done')
+                AND EXISTS (SELECT 1 FROM push_subs p WHERE p.kakao_id=t.owner) LIMIT 50""",
+             (now, now + WARN_BEFORE, now - WARN_BEFORE))
+    if not rows:
+        return
+    v = vapid()
+    subject = "mailto:" + (cfg("contact") or "admin@withpic.app") if "@" in (cfg("contact") or "@") else BASE_URL
+    for t in rows:
+        q("UPDATE transfers SET warned=1 WHERE id=?", (t["id"],))
+        f = q("SELECT name, (SELECT COUNT(*) FROM files WHERE tid=?) c FROM files WHERE tid=? ORDER BY id LIMIT 1", (t["id"], t["id"]), one=True)
+        mins = max(1, (t["expires"] - now) // 60)
+        for sub in q("SELECT * FROM push_subs WHERE kakao_id=?", (t["owner"],)):
+            lang = sub["lang"] if sub["lang"] in LANGS else "ko"
+            what = (f["name"] + (" " + tr(lang, "외 {n}개", n=f["c"] - 1) if f["c"] > 1 else "")) if f else tr(lang, "텍스트")
+            body = tr(lang, "아직 아무도 {what}을(를) 받지 않았어요. {mins}분 뒤에 지워져요.", what=what, mins=mins)
+            code = await asyncio.to_thread(webpush.send, dict(sub), {"title": "SendPic", "body": body, "tag": "exp-" + t["id"], "url": "/?tab=mine"}, v, subject)
+            if code in (404, 410):
+                q("DELETE FROM push_subs WHERE endpoint=?", (sub["endpoint"],))
+            bump("push_ok" if 200 <= code < 300 else "push_fail")
 
 _vapid_cache: dict = {}
 _push_last: dict = {}
@@ -2611,6 +2659,21 @@ def _read_json(p: Path):
         return json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+@app.get("/api/admin/live")
+def admin_live(req: Request):
+    """지금 상황: 올리는 중인 전송, 열려 있는 화면(실시간 연결), 같은 Wi-Fi 바로 보내기 대기, 오늘 수치"""
+    require_admin(req)
+    now = int(time.time())
+    day = time.strftime("%Y-%m-%d")
+    up = q("SELECT COUNT(*) c, COALESCE(SUM(total),0) b FROM transfers WHERE status='uploading' AND created > ?", (now - 6 * 3600,), one=True)
+    today = {r["key"]: r["n"] for r in q("SELECT key, n FROM daily WHERE day=?", (day,))}
+    return nocache(JSONResponse({
+        "at": now, "uploading": up["c"], "uploading_bytes": up["b"],
+        "online": len(_peers), "live_transfers": q("SELECT COUNT(*) c FROM transfers WHERE expires>?", (now,), one=True)["c"],
+        "today": {"transfers": today.get("transfers", 0), "bytes": today.get("bytes", 0), "downloads": today.get("downloads", 0),
+                  "users_new": today.get("users_new", 0)}}))
 
 
 @app.get("/api/admin/update")

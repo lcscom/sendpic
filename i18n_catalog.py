@@ -54,6 +54,7 @@ SERVER_KEYS = [
     "{name}님이 보낸 {what}", "관리자에게 문의", "개인정보처리방침: 쿠키와 광고 문단",
     "알림을 쓸 수 없어요.", "알림 구독 정보가 올바르지 않아요.", "기기", "명령줄",
     "고른 {n}개 (ZIP)", "전체 {n}개 (ZIP)",
+    "메모는 {n}자까지 쓸 수 있어요.", "아직 아무도 {what}을(를) 받지 않았어요. {mins}분 뒤에 지워져요.",
 ]
 # data-i18n 블록 안의 글자 (블록 통째로 번역하므로 따로 키로 세지 않음)
 BLOCK_PARTS = [
@@ -62,6 +63,35 @@ BLOCK_PARTS = [
 ]
 
 CATALOG = {
+    'QR 찍어서 받기': ('Scan QR to receive', '扫描二维码接收', 'QRを読み取って受け取る', 'Escanear QR para recibir'),
+    'SendPic 받기 QR이 아니에요': ("That's not a SendPic QR code", '这不是 SendPic 的接收二维码', 'SendPicの受け取りQRではありません', 'No es un QR de SendPic'),
+    '메모': ('Note', '留言', 'メモ', 'Nota'),
+    '바이러스 검사를 마친 파일이에요': ('Virus scan passed', '已通过病毒检查', 'ウイルス検査済みのファイルです', 'Análisis de virus superado'),
+    '받는 사람에게 남길 말 (선택)': ('A note for the recipient (optional)', '给接收方的留言（选填）', '受け取る人へのメッセージ（任意）', 'Una nota para el destinatario (opcional)'),
+    '받음': ('Received', '已接收', '受け取り済み', 'Recibidos'),
+    '밝게': ('Light', '浅色', 'ライト', 'Claro'),
+    '보기 범위': ('Filter', '筛选', '表示範囲', 'Filtro'),
+    '보내는 사람 화면의 QR을 네모 안에 맞춰 주세요': ("Fit the QR code on the sender's screen inside the square", '请将发送方屏幕上的二维码对准方框', '送る人の画面のQRを枠の中に合わせてください', 'Encaja el QR de la pantalla del remitente dentro del cuadro'),
+    '보낸 순서': ('Order sent', '发送顺序', '送信順', 'Orden de envío'),
+    '빠르게': ('Faster', '快速', 'すばやく', 'Rápido'),
+    '빠르게: 사진을 긴 변 2560px로 줄여 보내요. 용량이 크게 줄고 위치 정보가 지워져요.': ('Faster: photos are resized to 2560px on the long side. Much smaller, and location data is removed.', '快速：照片长边缩小到 2560px 再发送。体积大幅减小，位置信息会被删除。', 'すばやく：写真を長辺2560pxに縮小して送ります。容量が大きく減り、位置情報は消えます。', 'Rápido: las fotos se reducen a 2560 px en el lado largo. Mucho más ligeras y sin datos de ubicación.'),
+    '사진 {n}장을 줄이는 중…': ('Resizing {n} {n|photo|photos}…', '正在缩小 {n} 张照片…', '写真{n}枚を縮小中…', 'Reduciendo {n} {n|foto|fotos}…'),
+    '안 받음': ('Not received', '未接收', '未受け取り', 'Sin recibir'),
+    '어둡게': ('Dark', '深色', 'ダーク', 'Oscuro'),
+    '원본': ('Original', '原图', 'オリジナル', 'Original'),
+    '이 브라우저는 QR 찍기를 지원하지 않아요': ("This browser can't scan QR codes", '此浏览器不支持扫描二维码', 'このブラウザはQRの読み取りに対応していません', 'Este navegador no puede escanear códigos QR'),
+    '이름순': ('By name', '按名称', '名前順', 'Por nombre'),
+    '자동 테마': ('Auto theme', '自动主题', '自動テーマ', 'Tema automático'),
+    '전체': ('All', '全部', 'すべて', 'Todos'),
+    '정렬': ('Sort', '排序', '並べ替え', 'Ordenar'),
+    '조건에 맞는 전송이 없어요.': ('No transfers match.', '没有符合条件的传输。', '条件に合う転送はありません。', 'Ningún envío coincide.'),
+    '종류별': ('By type', '按类型', '種類別', 'Por tipo'),
+    '카메라를 쓸 수 없어요. 브라우저 설정에서 카메라를 허용해 주세요.': ("Can't use the camera. Allow camera access in your browser settings.", '无法使用相机。请在浏览器设置中允许使用相机。', 'カメラを使えません。ブラウザの設定でカメラを許可してください。', 'No se puede usar la cámara. Permite el acceso en los ajustes del navegador.'),
+    '큰 파일부터': ('Largest first', '从大到小', '大きいファイルから', 'Más grandes primero'),
+    '파일 이름으로 찾기': ('Search by file name', '按文件名搜索', 'ファイル名で検索', 'Buscar por nombre de archivo'),
+    '화면 테마': ('Display theme', '显示主题', '画面テーマ', 'Tema de pantalla'),
+    '메모는 {n}자까지 쓸 수 있어요.': ('Notes can be up to {n} characters.', '留言最多 {n} 个字。', 'メモは{n}文字まで書けます。', 'La nota admite hasta {n} caracteres.'),
+    '아직 아무도 {what}을(를) 받지 않았어요. {mins}분 뒤에 지워져요.': ('No one has downloaded {what} yet. It will be deleted in {mins} min.', '还没有人接收 {what}。{mins} 分钟后将被删除。', 'まだ誰も{what}を受け取っていません。{mins}分後に削除されます。', 'Nadie ha descargado {what} todavía. Se eliminará en {mins} min.'),
     '카카오 로그인 설정에 문제가 있어요 ({code}). 관리자에게 알려 주세요.': ("There's a problem with the Kakao login setup ({code}). Please tell the administrator.", 'Kakao 登录设置有问题（{code}）。请告知管理员。', 'Kakaoログインの設定に問題があります（{code}）。管理者にお知らせください。', 'Hay un problema con la configuración del inicio de sesión de Kakao ({code}). Avisa al administrador.'),
     "'홈 화면에 추가'를 골라요": ("Choose 'Add to Home Screen'", '选择“添加到主屏幕”', '「ホーム画面に追加」を選びます', 'Elige «Añadir a pantalla de inicio»'),
     '다시 받기': ('Download again', '再次下载', 'もう一度受け取る', 'Volver a descargar'),

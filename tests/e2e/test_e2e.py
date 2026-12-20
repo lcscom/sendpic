@@ -310,3 +310,35 @@ def test_hero_text_ticket_picks(base, browser):
     assert s.locator(".pkc.best .pk-badge").count() == 1
     c.close()
     assert not errs, errs
+
+
+def test_shrink_memo_theme(base, browser):
+    """사진 '빠르게'(줄여서 .jpg), 메모가 받는 화면에, 테마 직접 고르기"""
+    errs = []
+    c = _ctx(browser, "ko", "phone"); s = _page(c, errs)
+    s.goto(base + "/auth/kakao/login"); s.wait_for_selector("#sendReady:not(.hide)")
+    s.click('.seg[data-name="photo"] button[data-v="2560"]')
+    s.fill("#noteInput", "주말 사진이에요")
+    b = io.BytesIO(); Image.effect_noise((3200, 2400), 60).convert("RGB").save(b, "PNG"); big = b.getvalue()
+    s.set_input_files("#fileInput", [{"name": "big.png", "mimeType": "image/png", "buffer": big}])
+    s.wait_for_selector("#sending:not(.hide)")
+    s.wait_for_function("() => /100/.test(document.querySelector('#sPct').textContent)", timeout=30000)
+    assert "big.jpg" in s.inner_text("#sFiles")
+    pin = re.sub(r"\D", "", s.inner_text("#sDigits"))
+    r = c.new_page(); r.goto(base + "/" + pin); r.wait_for_selector("#rMemo:not(.hide)")
+    assert r.inner_text("#rMemo") == "주말 사진이에요"
+    tid = r.evaluate("location.pathname.split('/').pop()")
+    import json, urllib.request
+    f = json.load(urllib.request.urlopen(f"{base}/api/r/{tid}"))["files"][0]
+    assert f["name"] == "big.jpg" and f["size"] < len(big) / 3
+    with Image.open(io.BytesIO(r.request.get(f"{base}/d/{tid}/{f['id']}").body())) as im:
+        assert max(im.size) == 2560
+    # 테마: 어둡게 고르면 기기 설정(밝게)과 상관없이 어두운 배경
+    r.goto(base + "/"); r.locator(".theme-sel").first.select_option("dark")
+    bg = r.evaluate("getComputedStyle(document.body).backgroundColor")
+    assert bg in ("rgb(10, 13, 26)",), bg
+    r.reload(); assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"
+    r.locator(".theme-sel").first.select_option("")
+    assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(242, 244, 248)"
+    c.close()
+    assert not errs, errs

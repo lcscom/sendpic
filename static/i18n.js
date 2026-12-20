@@ -68,6 +68,6 @@
   window.setLang = function (l) {
     try { localStorage.setItem("sp_lang", l); } catch (e) { }
     document.cookie = "sp_lang=" + l + ";path=/;max-age=31536000;samesite=lax" + (location.protocol === "https:" ? ";secure" : "");
-    location.reload();
+    if (l !== window.LANG) location.reload();   // 지금 언어를 다시 고르면 기억만 하고 새로고침은 안 함
   };
 })();

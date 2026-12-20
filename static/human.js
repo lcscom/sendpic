@@ -14,7 +14,10 @@
       var s = document.createElement("script");
       s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
       s.async = true;
-      s.onload = function () { ok(); };
+      s.onload = function () {
+        if (window.turnstile && window.turnstile.render) return ok();
+        loading = null; bad(new Error(T("사람 확인을 불러오지 못했어요. 연결을 확인하고 다시 해 주세요.")));
+      };
       s.onerror = function () { loading = null; bad(new Error(T("사람 확인을 불러오지 못했어요. 연결을 확인하고 다시 해 주세요."))); };
       document.head.appendChild(s);
     });
@@ -48,7 +51,7 @@
         }
         bg.querySelector(".hc-x").onclick = function () { var e = new Error(T("사람 확인을 취소했어요.")); e.cancelled = true; close(e); };
         var lang = (document.documentElement.lang || "ko").slice(0, 2);
-        wid = window.turnstile.render(bg.querySelector(".hc-w"), {
+        try { wid = window.turnstile.render(bg.querySelector(".hc-w"), {
           sitekey: sitekey, theme: "auto", language: lang === "zh" ? "zh-cn" : lang, action: "sendpic",
           callback: function (token) {
             fetch("/api/human", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: token }) })
@@ -61,6 +64,7 @@
           "error-callback": function () { bg.querySelector(".hc-err").textContent = T("사람 확인 중 문제가 생겼어요. 다시 해 주세요."); },
           "expired-callback": function () { try { window.turnstile.reset(wid); } catch (x) { } }
         });
+        } catch (e) { bg.querySelector(".hc-err").textContent = T("사람 확인 중 문제가 생겼어요. 다시 해 주세요."); }
       });
     });
     var p = busy;

@@ -416,9 +416,11 @@ def test_bot_human_check_flow(base, browser):
                                                                    "turnstile_secret": "0x4AAAAAAAsecret"}}).ok
     try:
         pg = c.new_page()
-        errs, csp = [], []
+        errs, csp, logs = [], [], []
         pg.on("pageerror", lambda e: errs.append(str(e)))
-        pg.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text else None)
+        pg.on("console", lambda m: (logs.append(m.text), csp.append(m.text) if "Content Security Policy" in m.text else None))
+        pg.on("requestfailed", lambda r: logs.append("FAILED " + r.url + " " + str(r.failure)))
+        pg.on("response", lambda r: logs.append(f"{r.status} {r.url}") if "/api/" in r.url or "cloudflare" in r.url else None)
         pg.goto(base + "/"); pg.click('.ltile[data-go="send"]'); pg.click('.tab[data-tab="recv"]'); pg.wait_for_selector("#cells", state="visible")
         pg.locator("#pinInput").click(force=True); pg.keyboard.type("000000")    # 6자리면 바로 확인
         pg.wait_for_selector(".hc-bg", timeout=5000)                       # 확인 창
@@ -426,7 +428,8 @@ def test_bot_human_check_flow(base, browser):
         try:
             pg.wait_for_selector(".hc-bg", state="detached", timeout=8000)    # 통과하면 닫히고
         except Exception:
-            raise AssertionError("확인 창이 닫히지 않음: " + pg.locator(".hc-err").inner_text() + " / " + pg.locator(".hc-w").inner_text())
+            raise AssertionError("확인 창이 닫히지 않음: " + pg.locator(".hc-err").inner_text() + " / " + pg.locator(".hc-w").inner_text()
+                                 + " / errs=" + repr(errs) + " / logs=" + repr(logs[-15:]))
         pg.wait_for_selector("#toast:not(.hide)", timeout=5000)            # 원래 요청이 이어져 '번호가 맞지 않아요'
         assert "sp_human" in {k["name"] for k in c.cookies()}
         # 같은 방문에서는 다시 묻지 않음

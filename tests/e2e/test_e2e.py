@@ -60,12 +60,14 @@ def browser():
         b.close()
 
 
-def _ctx(browser, lang, size):
+def _ctx(browser, lang, size, theme=""):
     w, h = SIZES[size]
     mobile = size != "desktop"
     c = browser.new_context(viewport={"width": w, "height": h}, locale=lang, is_mobile=mobile and browser.browser_type.name != "firefox",
                             has_touch=mobile, accept_downloads=True, extra_http_headers={"Accept-Language": lang})
     c.add_cookies([{"name": "sp_lang", "value": lang, "url": "http://127.0.0.1"}])
+    if theme is not None:   # 기본은 '자동' 테마로 고정 (랜덤 테마 때문에 화면이 흔들리지 않게)
+        c.add_init_script("try{if(localStorage.getItem('sp_theme')===null)localStorage.setItem('sp_theme','%s')}catch(e){}" % theme)
     return c
 
 
@@ -341,5 +343,33 @@ def test_shrink_memo_theme(base, browser):
     r.reload(); assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"
     r.locator(".theme-sel").first.select_option("")
     assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(242, 244, 248)"
+    c.close()
+    assert not errs, errs
+
+
+THEME_NAMES = ["snow", "xmas", "sakura", "ocean", "sunset", "forest", "aurora"]
+
+
+def test_random_and_all_themes(base, browser):
+    """처음 온 사람은 랜덤 장식 테마(방문 동안 고정), 모든 테마가 접근성(대비) 검사를 통과"""
+    c = _ctx(browser, "ko-KR", "phone", theme=None); pg = c.new_page()
+    errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(base + "/")
+    t1 = pg.evaluate("document.documentElement.getAttribute('data-theme')")
+    assert t1 in THEME_NAMES, t1
+    assert pg.locator(".theme-sel").first.input_value() == "random"
+    pg.reload(); assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == t1
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    for t in THEME_NAMES + ["light", "dark"]:
+        pg.evaluate(f"localStorage.setItem('sp_theme', '{t}')"); pg.goto(base + "/"); pg.wait_for_selector("#sendReady:not(.hide)")
+        dt = pg.evaluate("document.documentElement.getAttribute('data-theme')")
+        assert dt == (t if t in THEME_NAMES else None), (t, dt)
+        _axe(pg, f"테마 {t}")
+    # 테마 시트에서 고르기
+    pg.click("#acctBtn"); pg.click("#mTheme"); pg.click('.th-card[data-t="sakura"]')
+    assert pg.evaluate("document.documentElement.getAttribute('data-theme')") == "sakura"
+    assert pg.evaluate("localStorage.getItem('sp_theme')") == "sakura"
+    pg.click('.th-card[data-t="random"]')
+    assert pg.evaluate("localStorage.getItem('sp_theme')") is None
     c.close()
     assert not errs, errs

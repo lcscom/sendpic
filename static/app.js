@@ -217,12 +217,14 @@
           '<button role="menuitem" id="mPicks">' + T("픽 충전") + "</button>" +
           '<button role="menuitem" id="mInstall" class="hide">' + T("앱으로 설치") + "</button>" +
           '<button role="menuitem" id="mStore">' + T("내 저장소") + "</button>" +
+          '<button role="menuitem" id="mTheme">' + T("화면 테마") + "</button>" +
           (me.admin ? '<a role="menuitem" href="/admin">' + T("관리") + "</a>" : "") +
           '<button role="menuitem" id="logout">' + T("로그아웃") + "</button></div>";
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
         $("pickChip").onclick = function () { openPicks(); };
         $("mPicks").onclick = function () { acctMenu(false); openPicks(); };
         $("mStore").onclick = function () { acctMenu(false); openStore(); };
+        $("mTheme").onclick = function () { acctMenu(false); openThemes(); };
         installRefresh();
         $("acctBtn").onclick = function (e) { e.stopPropagation(); acctMenu($("acctMenu").className.indexOf("hide") >= 0); };
       } else acc.innerHTML = "";
@@ -285,9 +287,37 @@
   };
   $("pinLead").textContent = T("보내는 사람 화면의 번호예요. {s}초마다 바뀌니 지금 보이는 번호를 넣으세요.", { s: PIN_TTL });
 
-  // 테마: 자동(기기 설정) / 밝게 / 어둡게 — prefers-color-scheme:dark 규칙의 미디어 조건을 바꿔 적용
+  // 테마: 자동·밝게·어둡게 + 장식 테마. 장식 테마는 바탕(밝음/어둠)을 정한 뒤 색 토큰을 덮어써요.
+  // [값, 이름, 한 줄 설명, 바탕, 견본 배경, 견본 포인트]
+  var THEMES = [
+    ["random", T("랜덤 테마"), T("들어올 때마다 바뀌어요"), "", "conic-gradient(#DDEBFA,#E5484D,#F7C1D2,#3CCFE0,#FFD7B5,#2F7A47,#5EF0B0,#DDEBFA)", "#FFFFFF"],
+    ["", T("자동 테마"), T("기기 설정을 따라요"), "", "linear-gradient(135deg,#F2F4F8 50%,#0A0D1A 50%)", "#3346E8"],
+    ["light", T("밝게"), T("깨끗한 펄 화이트"), "light", "#F2F4F8", "#3346E8"],
+    ["dark", T("어둡게"), T("눈이 편한 밤"), "dark", "#0A0D1A", "#8D9BFF"],
+    ["snow", T("흰 눈"), T("눈이 소복이 쌓여요"), "light", "linear-gradient(#DDEBFA,#F6FAFF)", "#2563C9"],
+    ["xmas", T("크리스마스"), T("전구와 함께 눈이 와요"), "dark", "linear-gradient(135deg,#0C1A14,#1E3A2B)", "#E5484D"],
+    ["sakura", T("벚꽃"), T("꽃잎이 흩날려요"), "light", "linear-gradient(135deg,#FBE3EA,#FFF6F8)", "#C2386B"],
+    ["ocean", T("깊은 바다"), T("시원한 청록 밤바다"), "dark", "linear-gradient(135deg,#06161F,#0D4A63)", "#3CCFE0"],
+    ["sunset", T("노을"), T("따뜻한 저녁빛"), "light", "linear-gradient(135deg,#FFD7B5,#F7C1D2)", "#C4501C"],
+    ["forest", T("숲"), T("차분한 초록"), "light", "linear-gradient(135deg,#DDEBD6,#F3F7EF)", "#2F7A47"],
+    ["aurora", T("오로라 밤"), T("별이 반짝이는 북쪽 하늘"), "dark", "linear-gradient(135deg,#070A16,#123B3A 60%,#2E2E86)", "#5EF0B0"]
+  ];
+  function themeOf(t) { for (var i = 0; i < THEMES.length; i++) if (THEMES[i][0] === t) return THEMES[i]; return THEMES[0]; }
+  // 랜덤: 직접 고르기 전까지 접속할 때마다 장식 테마 중 하나. 같은 방문(탭) 동안은 그대로.
+  function randomTheme() {
+    var r = ""; try { r = sessionStorage.getItem("sp_theme_rand") || ""; } catch (e) { }
+    var pool = ["snow", "sakura", "ocean", "sunset", "forest", "aurora"];
+    if (new Date().getMonth() === 11) pool.push("xmas", "xmas");
+    if (pool.indexOf(r) < 0) {
+      r = pool[Math.floor(Math.random() * pool.length)];
+      try { sessionStorage.setItem("sp_theme_rand", r); } catch (e) { }
+    }
+    return r;
+  }
   function applyTheme(t) {
-    var mq = t === "dark" ? "all" : t === "light" ? "not all" : "(prefers-color-scheme: dark)";
+    if (t === "random") t = randomTheme();
+    var th = themeOf(t), base = th[3];
+    var mq = base === "dark" ? "all" : base === "light" ? "not all" : "(prefers-color-scheme: dark)";
     for (var i = 0; i < document.styleSheets.length; i++) {
       var rules; try { rules = document.styleSheets[i].cssRules; } catch (e) { continue; }
       for (var j = 0; rules && j < rules.length; j++) {
@@ -295,20 +325,106 @@
         if (r.media && (r.__dark || /prefers-color-scheme:\s*dark/.test(r.media.mediaText))) { r.__dark = true; r.media.mediaText = mq; }
       }
     }
-    document.documentElement.style.colorScheme = t === "dark" ? "dark" : t === "light" ? "light" : "";
+    var de = document.documentElement;
+    de.style.colorScheme = base;
+    if (th[0] && th[3] !== th[0]) de.setAttribute("data-theme", th[0]); else de.removeAttribute("data-theme");
+    var bg = th[0] ? getComputedStyle(de).getPropertyValue("--bg").trim() : "";
+    [].forEach.call(document.querySelectorAll('meta[name="theme-color"]'), function (m) {
+      if (m.__orig == null) m.__orig = m.getAttribute("content");
+      m.setAttribute("content", bg || m.__orig);
+    });
+    fxStart(th[0]);
   }
-  var THEME = ""; try { THEME = localStorage.getItem("sp_theme") || ""; } catch (e) { }
+  // 장식 캔버스: 눈·꽃잎·별. 화면이 가려지면 멈추고, 움직임 줄이기면 한 장만 그려요.
+  var FX = { kind: "", cv: null, ps: [], raf: 0, last: 0 };
+  var FX_KIND = { snow: "snow", xmas: "snow", sakura: "petal", aurora: "star" };
+  function fxStart(t) {
+    var kind = FX_KIND[t] || "";
+    if (FX.raf) { cancelAnimationFrame(FX.raf); FX.raf = 0; }
+    FX.kind = kind;
+    if (!kind) { if (FX.cv) FX.cv.style.display = "none"; return; }
+    if (!FX.cv) {
+      FX.cv = document.createElement("canvas"); FX.cv.className = "fx"; FX.cv.setAttribute("aria-hidden", "true");
+      document.body.insertBefore(FX.cv, document.body.firstChild.nextSibling);
+      window.addEventListener("resize", function () { if (FX.kind) fxSize(); });
+      document.addEventListener("visibilitychange", function () { if (FX.kind && !document.hidden && !FX.raf) fxLoop(); });
+    }
+    FX.cv.style.display = ""; fxSize();
+  }
+  function fxSize() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 1.5), w = window.innerWidth, h = window.innerHeight;
+    FX.cv.width = Math.round(w * dpr); FX.cv.height = Math.round(h * dpr); FX.dpr = dpr; FX.w = w; FX.h = h;
+    var n = Math.round(Math.min(FX.kind === "star" ? 90 : 60, w * h / (FX.kind === "petal" ? 26000 : 16000)));
+    FX.ps = [];
+    for (var i = 0; i < n; i++) FX.ps.push(fxNew(true));
+    var still = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (still) fxDraw(0); else if (!FX.raf) fxLoop();
+  }
+  function fxNew(any) {
+    var k = FX.kind, r = Math.random;
+    if (k === "star") return { x: r() * FX.w, y: r() * FX.h * 0.7, s: 0.5 + r() * 1.3, p: r() * 6.28, v: 0.6 + r() * 1.6 };
+    return { x: r() * FX.w, y: any ? r() * FX.h : -12, s: k === "petal" ? 4 + r() * 4 : 1 + r() * 2.6,
+      vy: k === "petal" ? 22 + r() * 26 : 14 + r() * 30, sw: 12 + r() * 26, p: r() * 6.28, rot: r() * 6.28, vr: (r() - 0.5) * 2 };
+  }
+  function fxLoop() {
+    FX.last = 0;
+    var step = function (ts) {
+      if (!FX.kind || document.hidden) { FX.raf = 0; return; }
+      var dt = FX.last ? Math.min((ts - FX.last) / 1000, 0.05) : 0; FX.last = ts;
+      fxDraw(dt); FX.raf = requestAnimationFrame(step);
+    };
+    FX.raf = requestAnimationFrame(step);
+  }
+  function fxDraw(dt) {
+    var c = FX.cv.getContext("2d"), k = FX.kind, ps = FX.ps;
+    c.setTransform(FX.dpr, 0, 0, FX.dpr, 0, 0); c.clearRect(0, 0, FX.w, FX.h);
+    var light = document.documentElement.getAttribute("data-theme") === "snow";
+    for (var i = 0; i < ps.length; i++) {
+      var q = ps[i];
+      q.p += dt * (k === "star" ? q.v : 0.8);
+      if (k === "star") {
+        c.globalAlpha = 0.35 + 0.65 * Math.abs(Math.sin(q.p));
+        c.fillStyle = "#EAF6FF"; c.beginPath(); c.arc(q.x, q.y, q.s, 0, 6.2832); c.fill();
+        continue;
+      }
+      q.y += q.vy * dt; q.rot += q.vr * dt;
+      var x = q.x + Math.sin(q.p) * q.sw;
+      if (q.y > FX.h + 12) { ps[i] = fxNew(false); continue; }
+      if (k === "snow") {
+        c.globalAlpha = 0.9; c.fillStyle = "#FFFFFF";
+        c.beginPath(); c.arc(x, q.y, q.s, 0, 6.2832); c.fill();
+        if (light) { c.globalAlpha = 0.35; c.strokeStyle = "#7FA6D6"; c.lineWidth = 0.8; c.stroke(); }
+      } else {
+        c.save(); c.translate(x, q.y); c.rotate(q.rot); c.globalAlpha = 0.85; c.fillStyle = "#F6A9C2";
+        c.beginPath(); c.ellipse(0, 0, q.s, q.s * 0.62, 0, 0, 6.2832); c.fill();
+        c.globalAlpha = 0.5; c.fillStyle = "#FFFFFF"; c.beginPath(); c.ellipse(-q.s * 0.3, -q.s * 0.15, q.s * 0.35, q.s * 0.2, 0, 0, 6.2832); c.fill();
+        c.restore();
+      }
+    }
+    c.globalAlpha = 1;
+  }
+  var THEME = "random"; try { var st0 = localStorage.getItem("sp_theme"); if (st0 != null) THEME = st0; } catch (e) { }
+  if (themeOf(THEME)[0] !== THEME) THEME = "random";
   if (THEME) applyTheme(THEME);
+  function setTheme(t) {
+    THEME = t; applyTheme(THEME);
+    try { if (THEME === "random") localStorage.removeItem("sp_theme"); else localStorage.setItem("sp_theme", THEME); } catch (e) { }
+    [].forEach.call(document.querySelectorAll(".theme-sel"), function (x) { x.value = THEME; });
+    [].forEach.call(document.querySelectorAll(".th-card"), function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-t") === THEME ? "true" : "false"); });
+  }
+  function openThemes() {
+    openSheet("<h3>" + esc(T("화면 테마")) + '</h3><div class="th-grid">' + THEMES.map(function (th) {
+      return '<button type="button" class="th-card" data-t="' + th[0] + '" aria-pressed="' + (th[0] === THEME) + '"><span class="th-sw" style="background:' + th[4] +
+        '"><i></i><b style="background:' + th[5] + '"></b></span><span class="th-n">' + esc(th[1]) + '</span><span class="th-d">' + esc(th[2]) + "</span></button>";
+    }).join("") + "</div>");
+    [].forEach.call(document.querySelectorAll(".th-card"), function (b) { b.onclick = function () { setTheme(b.getAttribute("data-t")); }; });
+  }
   [].forEach.call(document.querySelectorAll(".theme-pick"), function (box) {
     var sel = document.createElement("select");
     sel.className = "theme-sel"; sel.setAttribute("aria-label", T("화면 테마"));
-    [["", T("자동 테마")], ["light", T("밝게")], ["dark", T("어둡게")]].forEach(function (o) {
+    THEMES.forEach(function (o) {
       var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1]; if (o[0] === THEME) op.selected = true; sel.appendChild(op); });
-    sel.onchange = function () {
-      THEME = sel.value; applyTheme(THEME);
-      try { if (THEME) localStorage.setItem("sp_theme", THEME); else localStorage.removeItem("sp_theme"); } catch (e) { }
-      [].forEach.call(document.querySelectorAll(".theme-sel"), function (x) { x.value = THEME; });
-    };
+    sel.onchange = function () { setTheme(sel.value); };
     box.appendChild(sel);
   });
   // 언어 고르기 (이름은 각 언어로 — 번역하지 않음)

@@ -79,10 +79,25 @@
       setTimeout(function () { if (w.password_login) $("pw").focus(); }, 50);
     }).catch(function () { $("loginMsg").textContent = "서버에 연결할 수 없어요. 잠시 뒤 새로고침하세요."; show($("login"), true); });
   }
+  // 비밀번호 → (2단계 인증이 켜져 있으면) 인증 앱 코드
   $("pwForm").onsubmit = function (e) {
     e.preventDefault();
-    api("POST", "/api/admin/login", { password: $("pw").value }).then(function () { $("pw").value = ""; boot(); })
-      .catch(function (er) { $("loginMsg").textContent = er.message; $("pw").select(); });
+    var H = window.SPHuman, h = H ? H.headers({ "Content-Type": "application/json" }) : { "Content-Type": "application/json" };
+    var send = function () {
+      return fetch("/api/admin/login", { method: "POST", credentials: "same-origin", headers: h,
+        body: JSON.stringify({ password: $("pw").value, otp: $("otp").value }) });
+    };
+    send().then(function (r) {
+      var key = H ? H.challengeOf(r) : "";
+      return key ? H.solve(key).then(send) : r;
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.ok) { $("pw").value = ""; $("otp").value = ""; show($("otp"), false); boot(); return; }
+        if (r.headers.get("X-SP-OTP")) { show($("otp"), true); $("otp").focus(); $("otp").select(); }
+        $("loginMsg").textContent = j.detail || ("로그인 실패 (" + r.status + ")");
+        if (!r.headers.get("X-SP-OTP")) $("pw").select();
+      });
+    }).catch(function (er) { $("loginMsg").textContent = er.message || "로그인 실패"; });
   };
   $("logout").onclick = function () {
     var kakao = ME && ME.who && ME.who.indexOf("kakao:") === 0;
@@ -890,6 +905,37 @@
     }, 3000);
   }
 
+  // 관리자 2단계 인증 (인증 앱 OTP)
+  function totpCard() {
+    var el = $("totpCard"); if (!el) return;
+    api("GET", "/api/admin/totp").then(function (st) {
+      el.innerHTML = '<div class="card-h"><h2>2단계 인증</h2>' + (st.on ? '<span class="status-ok">켜짐</span>' : '<span class="status-wait">꺼짐</span>') + "</div>" +
+        '<p class="sub">비밀번호 로그인 때 Google Authenticator·Microsoft Authenticator 같은 인증 앱의 6자리 코드도 받아요. 비밀번호가 새어도 앱이 없으면 들어올 수 없어요. ' +
+        "(카카오·구글 관리자 로그인은 해당 계정의 보안을 따라요)</p>" +
+        '<div id="totpBody"></div>' +
+        '<div class="kk-check">' + (st.on ? '<input class="inp" id="totpOff" inputmode="numeric" maxlength="6" placeholder="지금 코드" style="max-width:140px"><button class="chip" id="totpOffGo">끄기</button>'
+          : '<button class="chip solid" id="totpSetup">인증 앱 연결하기</button>') + '<span id="totpRes"></span></div>';
+      if ($("totpSetup")) $("totpSetup").onclick = function () {
+        api("POST", "/api/admin/totp/setup").then(function (s) {
+          show($("totpSetup"), false);
+          $("totpBody").innerHTML = '<div class="totp-setup"><div class="totp-qr">' + s.qr + "</div><div>" +
+            "<p>① 인증 앱에서 QR을 찍거나, 직접 입력에 아래 키를 넣으세요.</p><code class=\"sha\">" + esc(s.secret.replace(/(.{4})/g, "$1 ").trim()) + "</code>" +
+            '<p>② 앱에 나온 6자리를 넣고 켜기를 누르세요.</p><div class="kk-check"><input class="inp" id="totpCode" inputmode="numeric" maxlength="6" placeholder="6자리" style="max-width:140px">' +
+            '<button class="chip solid" id="totpOn">켜기</button></div></div></div>';
+          $("totpOn").onclick = function () {
+            api("POST", "/api/admin/totp/enable", { code: $("totpCode").value }).then(function () { toast("2단계 인증을 켰어요. 다음 로그인부터 코드가 필요해요."); route(true); })
+              .catch(function (e) { $("totpRes").textContent = e.message; });
+          };
+          $("totpCode").focus();
+        }).catch(function (e) { toast(e.message); });
+      };
+      if ($("totpOffGo")) $("totpOffGo").onclick = function () {
+        if (!confirm("2단계 인증을 끌까요? 비밀번호만으로 들어올 수 있게 돼요.")) return;
+        api("POST", "/api/admin/totp/disable", { code: $("totpOff").value }).then(function () { toast("2단계 인증을 껐어요"); route(true); })
+          .catch(function (e) { $("totpRes").textContent = e.message; });
+      };
+    }).catch(function () { el.textContent = ""; });
+  }
   // 보안 점검: 배포 설정·방어 장치 상태 (진단 보고서 대응)
   function secCard(sec) {
     var L = { ok: ["정상", "status-ok"], warn: ["확인 필요", "status-wait"], bad: ["위험", "status-no"], info: ["안내", ""] };
@@ -912,7 +958,7 @@
         return '<li><div class="m"><div class="t">' + esc(b.name) + '</div><div class="s">' + size(b.bytes) + " · " + dt(b.at) + '</div></div><div class="acts"><a class="chip" href="/api/admin/backups/' +
           encodeURIComponent(b.name) + '" download>받기</a></div></li>';
       }).join("") + "</ul>" : '<p class="empty">아직 자동 백업이 없어요. 서버가 켜진 뒤 1시간 안에 첫 백업이 만들어져요.</p>';
-      area.innerHTML = secCard(sec) + updCard(upd) + '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
+      area.innerHTML = secCard(sec) + '<div class="card glass" style="margin-bottom:14px" id="totpCard"></div>' + updCard(upd) + '<div class="grid2"><div class="card glass"><h2>서버</h2><dl class="kv" style="margin-top:10px">' +
         "<dt>버전</dt><dd>" + esc(s.version) + "</dd><dt>실행 시작</dt><dd>" + dt(s.started) + " (" + ago(s.started) + ")</dd><dt>주소</dt><dd>" + esc(s.base_url) +
         "</dd><dt>Python</dt><dd>" + esc(s.python) + "</dd><dt>OS</dt><dd>" + esc(s.os) + "</dd><dt>DB 크기</dt><dd>" + size(s.db_bytes) +
         "</dd><dt>저장된 파일</dt><dd>" + size(st.stored) + "</dd><dt>디스크</dt><dd>" + size(st.disk.used) + " / " + size(st.disk.total) + "</dd></dl></div>" +
@@ -939,6 +985,7 @@
         }).catch(function (e) { toast(e.message); });
       };
       updBind(upd);
+      totpCard();
       stamp();
     }).catch(failed);
   }

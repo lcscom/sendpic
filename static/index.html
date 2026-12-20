@@ -112,6 +112,11 @@
               <button class="switch" id="pwSwitch" role="switch" aria-checked="false" aria-label="비밀번호로 잠그기"><i></i></button>
               <input class="pw-in hide" id="pwInput" type="password" autocomplete="new-password" maxlength="64" placeholder="받는 사람이 넣을 비밀번호 (4자 이상)">
             </div>
+            <div class="opt">
+              <span class="opt-l">한 기기에서만</span>
+              <button class="switch" id="oneSwitch" role="switch" aria-checked="false" aria-label="처음 연 한 기기에서만 받게 하기"><i></i></button>
+            </div>
+            <p class="opt-note hide" id="oneNote">링크가 퍼져도 처음 연 기기 한 대에서만 받을 수 있어요.</p>
             <div class="opt opt-memo">
               <label class="opt-l" for="noteInput">메모</label>
               <textarea class="pw-in note-in" id="noteInput" rows="2" maxlength="200" placeholder="받는 사람에게 남길 말 (선택)"></textarea>
@@ -143,6 +148,7 @@
       </section>
 
       <section class="pane hide" data-pane="mine">
+        <div class="mine-stats panel glass hide" id="mineStats"></div>
         <div class="mine-tools hide" id="mineTools">
           <input class="pw-in mine-q" id="mineQ" type="search" placeholder="파일 이름으로 찾기" aria-label="파일 이름으로 찾기">
           <div class="seg mini" id="mineF" role="tablist" aria-label="보기 범위">
@@ -196,6 +202,7 @@
             <button class="chip" id="sMail">이메일</button>
             <button class="chip hide" id="sSms">문자</button>
             <button class="chip hide" id="sShare">공유하기</button>
+            <button class="chip" id="sImg">QR 이미지</button>
             <button class="chip" id="sBig2"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>크게 보기</button>
           </div>
         </div>
@@ -243,6 +250,28 @@
   </main>
 
   <!-- 받기 -->
+  <!-- 파일 요청 링크로 들어온 사람: 로그인 없이 올리기 -->
+  <main id="reqView" class="view hide narrow">
+    <div class="panel glass rq">
+      <p class="rq-who" id="rqWho"></p>
+      <h1 class="title" id="rqTitle">파일 보내기</h1>
+      <p class="lead">로그인하지 않아도 돼요. 올린 파일은 요청한 사람에게만 전해져요.</p>
+      <label class="picker glass" id="rqPick">
+        <input type="file" id="rqInput" multiple>
+        <span class="plus" aria-hidden="true"></span>
+        <span class="picker-t">올릴 파일 고르기</span>
+        <span class="picker-s" id="rqLimit"></span>
+      </label>
+      <ul class="rq-files" id="rqFiles"></ul>
+      <input class="pw-in" id="rqName" maxlength="30" placeholder="내 이름 (선택)" aria-label="내 이름">
+      <textarea class="pw-in note-in" id="rqNote" rows="2" maxlength="200" placeholder="남길 말 (선택)" aria-label="남길 말"></textarea>
+      <div class="rq-prog hide" id="rqProg"><div class="fbar"><i id="rqBar"></i></div><p class="hint" id="rqPct"></p></div>
+      <button class="btn primary" id="rqGo" disabled>올리기</button>
+      <div class="rq-done hide" id="rqDone" role="status"><b>다 올렸어요</b><p>요청한 사람에게 알림이 갔어요. 이 창을 닫아도 돼요.</p><button class="btn ghost" id="rqMore" type="button">더 올리기</button></div>
+    </div>
+    <p class="foot-links"><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
+  </main>
+
   <main id="receive" class="view hide narrow">
     <div class="panel glass">
       <div class="rtop">
@@ -285,6 +314,17 @@
         <select class="pw-in" id="rSort" aria-label="정렬"><option value="">보낸 순서</option><option value="name">이름순</option><option value="size">큰 파일부터</option><option value="type">종류별</option></select>
       </div>
       <ul class="flist" id="rFiles"></ul>
+    </div>
+    <div class="panel glass reply hide" id="rReply">
+      <h2 class="sh">보낸 사람에게 한마디</h2>
+      <div class="reply-q" id="rReplyQ">
+        <button class="chip" type="button">잘 받았어요 👍</button><button class="chip" type="button">고마워요 🙏</button><button class="chip" type="button">확인했어요 ✅</button>
+      </div>
+      <form class="reply-f" id="rReplyF" autocomplete="off">
+        <input class="pw-in" id="rReplyIn" maxlength="100" placeholder="직접 쓰기 (100자까지)" aria-label="보낸 사람에게 한마디">
+        <button class="btn primary" id="rReplyGo" type="submit">보내기</button>
+      </form>
+      <p class="hint" id="rReplyDone"></p>
     </div>
     <div class="ad-slot hide" id="adRecv" data-slot="recv"></div>
     <a class="exit" href="/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 5 6.5 10l5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>처음으로</a>

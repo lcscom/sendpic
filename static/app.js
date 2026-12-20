@@ -159,7 +159,7 @@
   }
 
   // ---------------------------------------------------------- 시트
-  function openSheet(html) { $("sheet").innerHTML = html; show($("sheet"), true); show($("sheetBg"), true); }
+  function openSheet(html) { $("sheet").onclick = null; $("sheet").innerHTML = html; show($("sheet"), true); show($("sheetBg"), true); }
   function closeSheet() { show($("sheet"), false); show($("sheetBg"), false); }
   $("sheetBg").addEventListener("click", function () { if (!p2pActive) closeSheet(); });
 
@@ -223,13 +223,17 @@
           '<div class="menu hide" id="acctMenu" role="menu"><div class="menu-h"><b>' + esc(nick) + "</b><span>" + picksTxt + "</span></div>" +
           '<button role="menuitem" id="mPicks">' + T("픽 충전") + "</button>" +
           '<button role="menuitem" id="mInstall" class="hide">' + T("앱으로 설치") + "</button>" +
+          '<button role="menuitem" id="mReq">' + T("파일 요청 링크") + "</button>" +
           '<button role="menuitem" id="mStore">' + T("내 저장소") + "</button>" +
+          '<button role="menuitem" id="mCli">' + T("터미널에서 보내기") + "</button>" +
           (me.admin ? '<a role="menuitem" href="/admin">' + T("관리") + "</a>" : "") +
           '<button role="menuitem" id="logout">' + T("로그아웃") + "</button></div>";
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
         $("pickChip").onclick = function () { openPicks(); };
         $("mPicks").onclick = function () { acctMenu(false); openPicks(); };
         $("mStore").onclick = function () { acctMenu(false); openStore(); };
+        $("mReq").onclick = function () { acctMenu(false); openRequests(); };
+        $("mCli").onclick = function () { acctMenu(false); openCli(); };
         installRefresh();
         $("acctBtn").onclick = function (e) { e.stopPropagation(); acctMenu($("acctMenu").className.indexOf("hide") >= 0); };
       } else acc.innerHTML = "";
@@ -278,6 +282,11 @@
 
   // 옵션 세그먼트
   var opts = { ttl: 604800, dl: 0 };
+  $("oneSwitch").onclick = function () {
+    var on = this.getAttribute("aria-checked") !== "true";
+    this.setAttribute("aria-checked", on ? "true" : "false"); show($("oneNote"), on);
+  };
+  function oneOpt() { return $("oneSwitch").getAttribute("aria-checked") === "true"; }
   $("pwSwitch").onclick = function () {
     var on = this.getAttribute("aria-checked") !== "true";
     this.setAttribute("aria-checked", on ? "true" : "false");
@@ -353,6 +362,7 @@
   });
   loadMe().then(function () { if (me && /[?&]tab=mine/.test(location.search)) { setTab("mine"); history.replaceState(null, "", "/"); } });
   if (RECV_TID) { show($("home"), false); show($("receive"), true); loadReceive(); }
+  else if (C.upreq) reqBoot(C.upreq);
   else if (err) {
     if (err === "pin" || err === "limit") setTab("recv");
     // 카카오 로그인 실패: 카카오 오류 코드(KOE…)를 함께 보여 줌 → 관리자가 연동 화면에서 원인 확인
@@ -453,7 +463,7 @@
   var recvData = null, recvTimer = null, p2pGot = {}, p2pActive = false;
   function loadReceive() {
     api("GET", "/api/r/" + RECV_TID).then(function (d) {
-      recvData = d; renderReceive(); loadAd($("adRecv"), RECV_TID);
+      recvData = d; renderReceive(); loadAd($("adRecv"), RECV_TID); replyPaint(d);
       clearTimeout(recvTimer);
       // 올리는 중·검사 중이면 2초, 준비된 뒤에도 8초마다 확인 (보낸 사람이 파일을 더 보낼 수 있음). 숨겨진 탭에서는 쉼
       if (!d.locked && d.kind === "files") recvTimer = setTimeout(function again() {
@@ -468,6 +478,23 @@
     });
   }
   function note(el, msg, cls) { el.className = "note " + (cls || ""); el.textContent = msg; show(el, !!msg); }
+  // 보낸 사람에게 한마디 (받는 사람만, 시간당 3번)
+  function replyPaint(d) {
+    var box = $("rReply"); if (!box) return;
+    show(box, !!d && !d.locked && !d.mine);
+  }
+  function replySend(text) {
+    text = (text || "").trim(); if (!text) return;
+    $("rReplyGo").disabled = true;
+    api("POST", "/api/r/" + RECV_TID + "/reply", { text: text }).then(function () {
+      $("rReplyIn").value = ""; $("rReplyDone").textContent = T("보냈어요: {text}", { text: text });
+      toast(T("보낸 사람에게 전했어요"), "ok");
+    }).catch(function (e) { toast(e.message); }).then(function () { $("rReplyGo").disabled = false; });
+  }
+  if ($("rReply")) {
+    $("rReplyQ").addEventListener("click", function (e) { var b = closest(e.target, "button"); if (b) replySend(b.textContent); });
+    $("rReplyF").addEventListener("submit", function (e) { e.preventDefault(); replySend($("rReplyIn").value); });
+  }
   var textOpened = false;
   function renderText(d) {
     senderAvatar(d); show($("rSkel"), false);
@@ -539,6 +566,20 @@
     renderReceive();
   };
   $("rAll").addEventListener("click", function (e) { if (this.classList.contains("off")) { e.preventDefault(); toast(T("받을 파일을 하나 이상 고르세요"), "warn"); } });
+  // 파일 지문(SHA-256): 받은 파일이 보낸 파일과 같은지 직접 확인
+  $("rFiles").addEventListener("click", function (e) {
+    var b = closest(e.target, ".shabtn"); if (!b || !recvData) return;
+    e.preventDefault(); e.stopPropagation();
+    var id = +b.getAttribute("data-id");
+    recvData.files.forEach(function (f) {
+      if (f.id !== id) return;
+      openSheet("<h3>" + T("파일 지문 (SHA-256)") + '</h3><p class="sub">' + esc(f.name) + '</p><code class="sha">' + esc(f.sha256) + "</code>" +
+        '<p class="hint">' + T("받은 파일의 SHA-256 값이 이것과 같으면 보낸 파일과 한 글자도 다르지 않아요.") + "</p>" +
+        '<p class="hint mono">Windows: certutil -hashfile "' + esc(f.name) + '" SHA256<br>macOS·Linux: shasum -a 256 "' + esc(f.name) + '"</p>' +
+        '<div class="row"><button class="btn primary" id="shaCopy">' + T("지문 복사") + "</button></div>");
+      $("shaCopy").onclick = function () { copyPlain(f.sha256); toast(T("복사했어요"), "ok"); };
+    });
+  }, true);
   $("rFiles").addEventListener("click", function (e) {
     var b = closest(e.target, ".pvbtn"); if (!b || !recvData) return;
     var id = +b.getAttribute("data-id");
@@ -832,7 +873,9 @@
         (f.left != null && !gone ? ", " + T("{n}번 남음", { n: f.left }) : "");
       var canPv = f.preview && f.contig >= f.size;
       var act = gone ? '<span class="fstate">' + T("다 받음") + "</span>"
-        : '<a class="fbtn' + (got ? " again" : "") + '" href="/d/' + RECV_TID + "/" + f.id + '" download>' + (got ? T("다시 받기") : T("받기")) + "</a>";
+        : (f.jpg && C.heicJpg && done ? '<a class="fbtn alt" href="/d/' + RECV_TID + "/" + f.id + '/jpg" download title="' + esc(T("아이폰 사진(HEIC)을 어디서나 열리는 JPG로 바꿔 받아요")) + '">JPG</a>' : "") +
+          '<a class="fbtn' + (got ? " again" : "") + '" href="/d/' + RECV_TID + "/" + f.id + '" download>' + (got ? T("다시 받기") : T("받기")) + "</a>";
+      if (f.sha256) sub += ' <button class="shabtn" type="button" data-id="' + f.id + '">' + T("지문") + "</button>";
       var nm = canPv ? '<button class="pvbtn" data-id="' + f.id + '">' + esc(f.name) + "</button>" : esc(f.name);
       if (gone && sel) delete sel[f.id];
       var on = multi && sel[f.id];
@@ -1016,6 +1059,14 @@
   }
   function startSend(items) {
     leaveLaunch();
+    // 같은 파일을 두 번 고른 경우(같은 이름·크기·수정 시각·경로) 한 번만 보냄
+    var seen = {}, dup = 0;
+    items = items.filter(function (x) {
+      var k = (x.path || x.file.name) + "|" + x.file.size + "|" + (x.file.lastModified || 0);
+      if (seen[k]) { dup++; return false; }
+      seen[k] = 1; return true;
+    });
+    if (dup) toast(T("같은 파일 {n}개는 한 번만 보내요", { n: dup }));
     if (!items.length || !opts.photo) return startSend0(items);
     var imgs = items.filter(function (x) { return /^image\//.test(x.file.type); }).length;
     if (!imgs) return startSend0(items);
@@ -1043,7 +1094,7 @@
     }).catch(function (e) { if (e.status === 401) fail(e); else create(); });
     function create() {
       var pw = pwOpt(); if (pw === false) return;
-      apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw, note: noteOpt() })
+      apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw, note: noteOpt(), one_device: oneOpt() })
         .then(function (r) { enterSending(r, items, false); }).catch(fail);
     }
     function fail(e) { if (e.status === 401) { toast(T("카카오 로그인이 풀렸어요. 다시 로그인하세요."), "warn"); loadMe(); } else toast(e.message); }
@@ -1076,7 +1127,7 @@
       var text = ta.value;
       if (!text.trim()) { toast(T("보낼 내용을 입력하세요"), "warn"); return; }
       var pw = pwOpt(); if (pw === false) return;
-      api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw }).then(function (r) {
+      api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw, one_device: oneOpt() }).then(function (r) {
         closeSheet();
         S = { id: r.id, link: r.link, expires: r.expires, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
         show($("sLock"), !!r.locked); show($("sAdd"), false); show($("sBig"), false); showKeep(r);
@@ -1267,6 +1318,47 @@
   $("sMail").onclick = function () { shareTo("mail", sendInfo()); };
   $("sSms").onclick = function () { shareTo("sms", sendInfo()); };
   $("sShare").onclick = function () { shareTo("other", sendInfo()); };
+  // QR 이미지: 링크 QR + 받는 법 + 보관 기한을 한 장의 그림으로 (단톡방·게시판에 올리기 좋게). 번호는 30초마다 바뀌어 넣지 않음
+  $("sImg").onclick = function () {
+    if (!S || !S.link) return;
+    var W = 1080, H = 1350, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    var c = cv.getContext("2d"), img = new Image(), info = sendInfo();
+    img.onload = function () {
+      c.fillStyle = "#FFFFFF"; c.fillRect(0, 0, W, H);
+      c.fillStyle = "#3346E8"; c.fillRect(0, 0, W, 18);
+      var font = '"Pretendard Variable", Pretendard, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif';
+      c.fillStyle = "#111827"; c.textAlign = "center";
+      c.font = "800 64px " + font; c.fillText("SendPic", W / 2, 140);
+      c.font = "600 44px " + font; c.fillStyle = "#1F2937"; wrapText(c, info.title, W / 2, 230, W - 160, 56);
+      c.drawImage(img, (W - 640) / 2, 330, 640, 640);
+      c.font = "600 40px " + font; c.fillStyle = "#374151"; c.fillText(T("카메라로 찍으면 바로 받아요"), W / 2, 1050);
+      c.font = "500 30px " + font; c.fillStyle = "#6B7280";
+      c.fillText(S.link.replace(/^https?:\/\//, ""), W / 2, 1110);
+      if (S.expires) c.fillText(until(S.expires), W / 2, 1160);
+      cv.toBlob(function (b) {
+        if (!b) return;
+        var f = null; try { f = new File([b], "SendPic-QR.png", { type: "image/png" }); } catch (e) { }
+        if (f && navigator.canShare && navigator.canShare({ files: [f] }) && IS_MOBILE) {
+          navigator.share({ files: [f], title: "SendPic" }).catch(function () { });
+        } else {
+          var a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "SendPic-QR.png";
+          document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+          toast(T("QR 이미지를 저장했어요"), "ok");
+        }
+      }, "image/png");
+    };
+    img.onerror = function () { toast(T("QR 이미지를 만들지 못했어요")); };
+    img.src = "/api/qr.svg?d=" + encodeURIComponent(S.link);
+  };
+  function wrapText(c, text, x, y, maxW, lh) {
+    var line = "", out = [];
+    for (var i = 0; i < text.length; i++) {
+      var t2 = line + text[i];
+      if (c.measureText(t2).width > maxW && line) { out.push(line); line = text[i]; } else line = t2;
+    }
+    if (line) out.push(line);
+    out.slice(0, 2).forEach(function (l, k) { c.fillText(l, x, y + k * lh); });
+  }
   $("sHome").onclick = function () {
     if (S && !S.done && !confirm(T("아직 올리는 중이에요. 나가면 올리기가 멈춰요. 나갈까요?"))) return;
     S && (S.canceled = !S.done); location.href = "/";
@@ -1416,7 +1508,23 @@
   }
 
   // ---------------------------------------------------------- 내 전송
+  // 이번 달 통계 + 보관 용량
+  function loadStats() {
+    api("GET", "/api/my/stats").then(function (s) {
+      var el = $("mineStats"); if (!el) return;
+      var pct = s.quota ? Math.min(100, Math.round(s.stored * 100 / s.quota)) : 0;
+      el.innerHTML = '<div class="st-cells"><div><b>' + s.sent + "</b><span>" + T("이번 달 보냄") + "</span></div>" +
+        "<div><b>" + size(s.bytes) + "</b><span>" + T("보낸 용량") + "</span></div>" +
+        "<div><b>" + s.got + "</b><span>" + T("받아 간 횟수") + "</span></div>" +
+        (s.inbox ? "<div><b>" + s.inbox + "</b><span>" + T("요청함으로 받음") + "</span></div>" : "") + "</div>" +
+        (s.quota ? '<div class="st-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '" aria-label="' + esc(T("보관 용량")) + '"><i style="width:' + pct + '%"></i></div>' +
+          '<p class="st-q">' + T("보관 중 {used} / {quota}", { used: size(s.stored), quota: size(s.quota) }) + "</p>"
+          : '<p class="st-q">' + T("내 저장소에 보관 중이라 서버 한도가 없어요") + "</p>");
+      show(el, true);
+    }).catch(function () { });
+  }
   function loadMine() {
+    loadStats();
     api("GET", "/api/my").then(function (r) {
       var ul = $("mine");
       if (!r.items.length) {
@@ -1444,8 +1552,11 @@
         var thumb = t.thumbs && t.thumbs.length ? '<span class="mthumb stack' + Math.min(t.thumbs.length, 3) + '">' + t.thumbs.map(function (fid) {
           return '<img src="/t/' + t.id + "/" + fid + '?s=240" alt="" loading="lazy">'; }).join("") + "</span>"
           : '<span class="mthumb">' + (t.kind === "text" ? '<span class="ext k-txt">txt</span>' : extTag(t.first)) + "</span>";
-        var badge = !ready ? '<span class="mbadge warn">' + T("올리다 멈춤") + "</span>" : t.premium ? '<span class="mbadge">' + T("{n}일 보관", { n: C.premiumDays }) + "</span>"
-          : t.big ? '<span class="mbadge warn">' + T("하루 안에 삭제") + "</span>" : "";
+        var badge = (!ready ? '<span class="mbadge warn">' + T("올리다 멈춤") + "</span>" : t.premium ? '<span class="mbadge">' + T("{n}일 보관", { n: C.premiumDays }) + "</span>"
+          : t.big ? '<span class="mbadge warn">' + T("하루 안에 삭제") + "</span>" : "") +
+          (t.via_req ? '<span class="mbadge req">' + esc(T("{name}님이 올림", { name: t.from_name || T("누군가") })) + "</span>" : "") +
+          (t.one_device ? '<span class="mbadge">' + T("한 기기에서만") + "</span>" : "") +
+          (t.replies && t.replies.length ? '<span class="mreply">' + esc(t.replies[0].text) + "</span>" : "");
         return '<li class="mcard" data-id="' + t.id + '">' + thumb + '<div class="mbody"><div class="mt">' +
           esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</div>" +
           '<div class="ms">' + (t.kind === "text" ? "" : size(t.total) + " · ") + (ready ? esc(until(t.expires)) : "") + "</div>" +
@@ -1796,6 +1907,10 @@
     return m ? T(m[2] ? "고른 {n}개 (ZIP)" : "전체 {n}개 (ZIP)", { n: +m[1] }) : e.name;
   }
   function logLine(e, fresh) {
+    if (e.kind === "reply") {   // 받은 사람의 한마디
+      return '<li class="reply' + (fresh ? " new" : "") + '"><span class="dot done"></span><span class="lt">' +
+        T("{device}의 답장: {text}", { device: esc(T(e.device)), text: esc(e.name || e.text || "") }) + '</span><span class="lw">' + hm(e.at) + "</span></li>";
+    }
     var what = evWhat(e);
     var msg = e.state === "done" ? (e.kind === "text" ? T("{device}에서 {what} 열어 봤어요") : T("{device}에서 {what} 다 받았어요")) : T("{device}에서 {what} 받기 시작");
     return '<li class="' + (fresh ? "new" : "") + '"><span class="dot' + (e.state === "done" ? " done" : "") + '"></span><span class="lt">' +
@@ -1816,6 +1931,11 @@
   }
   function onSignal(m) {
     if (m.type === "dl") { addLog(m); return; }
+    if (m.type === "reply") {
+      if (S && m.tid === S.id) { show($("sLogPanel"), true); $("sLog").insertAdjacentHTML("afterbegin", logLine({ kind: "reply", device: m.device, name: m.text, at: m.at }, true)); }
+      toast(T("{device}의 답장: {text}", { device: T(m.device), text: m.text }), "ok");
+      return;
+    }
     if (m.type === "scan") {
       if (!S || S.id !== m.tid) return;
       S.scanning = false;
@@ -2154,6 +2274,136 @@
     var p = document.querySelector("#stProv .on").getAttribute("data-p");
     [].forEach.call(document.querySelectorAll(".st-r2"), function (x) { show(x, p === "r2"); });
     [].forEach.call(document.querySelectorAll(".st-aws"), function (x) { show(x, p === "aws"); });
+  }
+  // ---------------------------------------------------------- 요청 링크로 온 사람의 올리기 화면 (로그인 없음)
+  function reqBoot(rid) {
+    show($("home"), false); show($("reqView"), true);
+    var picked = [], info = null, busy = false;
+    api("GET", "/api/req/" + rid).then(function (r) {
+      info = r;
+      $("rqWho").textContent = T("{name}님이 파일을 요청했어요", { name: r.owner });
+      $("rqTitle").textContent = r.title || T("파일 보내기");
+      $("rqLimit").textContent = T("한 번에 {n}개, {size}까지", { n: r.max_files, size: size(r.max_bytes) });
+    }).catch(function (e) {
+      $("rqTitle").textContent = T("받을 수 없는 링크예요"); $("rqWho").textContent = e.message;
+      show($("rqPick"), false); show($("rqGo"), false); show($("rqName"), false); show($("rqNote"), false);
+    });
+    function paint() {
+      $("rqFiles").innerHTML = picked.map(function (f, i) {
+        return "<li>" + extTag(f.name) + '<span class="fname">' + esc(f.name) + '</span><span class="fsub">' + size(f.size) + '</span><button class="lnk" data-i="' + i + '" type="button">' + T("빼기") + "</button></li>";
+      }).join("");
+      $("rqGo").disabled = !picked.length || busy;
+      var tot = 0; picked.forEach(function (f) { tot += f.size; });
+      $("rqGo").textContent = picked.length ? T("{n}개 올리기 ({size})", { n: picked.length, size: size(tot) }) : T("올리기");
+    }
+    $("rqInput").onchange = function () {
+      [].forEach.call(this.files, function (f) {
+        if (!picked.some(function (p) { return p.name === f.name && p.size === f.size && p.lastModified === f.lastModified; })) picked.push(f);
+      });
+      this.value = ""; paint();
+    };
+    $("rqFiles").onclick = function (e) { var b = closest(e.target, "button"); if (!b || busy) return; picked.splice(+b.getAttribute("data-i"), 1); paint(); };
+    $("rqMore").onclick = function () { picked = []; paint(); show($("rqDone"), false); show($("rqPick"), true); show($("rqGo"), true); };
+    $("rqGo").onclick = function () {
+      if (!picked.length || busy || !info) return;
+      busy = true; paint(); show($("rqProg"), true);
+      var files = picked.slice(), total = 0, sent = 0;
+      files.forEach(function (f) { total += f.size; });
+      api("POST", "/api/req/" + rid + "/transfers", { name: $("rqName").value, note: $("rqNote").value,
+        files: files.map(function (f) { return { name: f.name, size: f.size, chunk_size: info.chunk_size }; }) }).then(function (t) {
+        var jobs = [];
+        t.files.forEach(function (tf, i) {
+          var cs = tf.chunk_size || info.chunk_size, n = Math.max(1, Math.ceil(files[i].size / cs));
+          for (var c = 0; c < n; c++) jobs.push({ f: files[i], fid: tf.id, c: c, cs: cs });
+        });
+        function step(k) {
+          if (k >= jobs.length) return Promise.resolve();
+          var j = jobs[k], blob = j.f.slice(j.c * j.cs, Math.min(j.f.size, (j.c + 1) * j.cs));
+          return putReq(t, j, blob, 0).then(function () {
+            sent += blob.size; var pct = total ? Math.floor(sent * 100 / total) : 100;
+            $("rqBar").style.width = pct + "%"; $("rqPct").textContent = T("올리는 중 {pct}% ({size})", { pct: pct, size: size(sent) });
+            return step(k + 1);
+          });
+        }
+        return step(0).then(function () {
+          return fetch("/api/transfers/" + t.id + "/complete", { method: "POST", credentials: "same-origin", headers: { "X-SP-Up": t.up } })
+            .then(function (r) { if (!r.ok) throw new Error(T("마무리하지 못했어요. 다시 올려 주세요.")); });
+        });
+      }).then(function () {
+        picked = []; busy = false; paint(); show($("rqProg"), false); show($("rqPick"), false); show($("rqGo"), false); show($("rqDone"), true);
+      }).catch(function (e) { busy = false; paint(); show($("rqProg"), false); toast(e.message || T("올리지 못했어요")); });
+    };
+    function putReq(t, j, blob, tries) {
+      var url = "/api/transfers/" + t.id + "/files/" + j.fid + "/chunks/" + j.c;
+      var go = function (buf, sha) {
+        var h = { "X-SP-Up": t.up }; if (sha) h["X-Chunk-SHA256"] = sha;
+        return fetch(url, { method: "PUT", credentials: "same-origin", headers: h, body: buf }).then(function (r) {
+          if (r.ok) return;
+          return r.json().catch(function () { return {}; }).then(function (x) { var er = new Error(x.detail || T("올리지 못했어요 ({code})", { code: r.status })); er.status = r.status; throw er; });
+        });
+      };
+      var p = CAN_HASH ? readBuf(blob).then(function (buf) { return crypto.subtle.digest("SHA-256", buf).then(function (h) { return go(buf, hex(h)); }); }) : go(blob, "");
+      return p.catch(function (e) {
+        var retry = !e.status || e.status >= 500 || e.status === 422 || e.status === 429;
+        if (!retry || tries >= 6) throw e;
+        return new Promise(function (ok) { setTimeout(ok, Math.min(15000, 800 * Math.pow(2, tries))); }).then(function () { return putReq(t, j, blob, tries + 1); });
+      });
+    }
+  }
+  // ---------------------------------------------------------- 파일 요청 링크: 로그인 없이 누구나 나에게 파일을 올리는 주소
+  function openRequests() {
+    api("GET", "/api/requests").then(function (r) {
+      var rows = r.items.map(function (x) {
+        return '<li class="rq-row"><div class="rq-m"><b>' + esc(x.title || T("제목 없음")) + "</b><span>" + esc(until(x.expires)) + " · " +
+          T("{n}번 받음", { n: x.uploads }) + '</span></div><div class="rq-a"><button class="chip" data-c="' + esc(x.link) + '">' + T("링크 복사") + "</button>" +
+          (navigator.share ? '<button class="chip" data-s="' + esc(x.link) + '" data-t="' + esc(x.title || "") + '">' + T("공유하기") + "</button>" : "") +
+          '<button class="chip" data-x="' + esc(x.id) + '">' + T("마감") + "</button></div></li>";
+      }).join("");
+      openSheet("<h3>" + T("파일 요청 링크") + '</h3><p class="sub">' + T("이 링크를 받은 사람은 로그인 없이 나에게 파일을 올릴 수 있어요. 올라온 파일은 내 전송에 들어오고 알림이 와요.") + "</p>" +
+        '<form class="rq-new" id="rqNew"><input class="pw-in" id="rqT" maxlength="60" placeholder="' + esc(T("무엇을 받을지 (예: 행사 사진 보내 주세요)")) + '" aria-label="' + esc(T("요청 제목")) + '">' +
+        '<div class="seg mini" id="rqD" role="radiogroup" aria-label="' + esc(T("받는 기간")) + '"><button type="button" data-d="1">' + T("하루") + '</button><button type="button" data-d="7" class="on">' + T("7일") +
+        '</button><button type="button" data-d="30">' + T("30일") + '</button></div><button class="btn primary" type="submit">' + T("링크 만들기") + "</button></form>" +
+        (rows ? '<ul class="rq-list">' + rows + "</ul>" : '<p class="hint">' + T("아직 만든 링크가 없어요.") + "</p>"));
+      var days = 7;
+      $("rqD").onclick = function (e) { var b = closest(e.target, "button"); if (!b) return; days = +b.getAttribute("data-d"); [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); }); };
+      $("rqNew").onsubmit = function (e) {
+        e.preventDefault();
+        api("POST", "/api/requests", { title: $("rqT").value, days: days }).then(function (x) { copyPlain(x.link); toast(T("링크를 만들고 복사했어요"), "ok"); openRequests(); })
+          .catch(function (er) { toast(er.message); });
+      };
+      $("sheet").onclick = function (e) {
+        var b = closest(e.target, "button"); if (!b) return;
+        if (b.getAttribute("data-c")) { copyPlain(b.getAttribute("data-c")); toast(T("링크를 복사했어요"), "ok"); }
+        else if (b.getAttribute("data-s")) navigator.share({ title: "SendPic", text: T("여기로 파일을 올려 주세요") + (b.getAttribute("data-t") ? ": " + b.getAttribute("data-t") : ""), url: b.getAttribute("data-s") }).catch(function () { });
+        else if (b.getAttribute("data-x")) {
+          if (!confirm(T("이 링크를 마감할까요? 더는 올릴 수 없어요. 이미 받은 파일은 그대로예요."))) return;
+          api("DELETE", "/api/requests/" + b.getAttribute("data-x")).then(openRequests);
+        }
+      };
+    }).catch(function (e) { toast(e.message); });
+  }
+  // ---------------------------------------------------------- 터미널에서 보내기 (curl)
+  function openCli() {
+    api("GET", "/api/me/token").then(function (st) {
+      var mb = Math.floor(st.max_bytes / 1048576);
+      function render(tok) {
+        var cmd = 'curl -T 파일이름 -H "Authorization: Bearer ' + (tok || "토큰") + '" ' + BASE + "/api/cli/";
+        openSheet("<h3>" + T("터미널에서 보내기") + '</h3><p class="sub">' + T("서버·노트북 터미널에서 curl 한 줄로 보내고 번호·링크를 바로 받아요. 파일 1개 {mb}MB까지.", { mb: mb }) + "</p>" +
+          (tok ? '<p class="hint warn">' + T("토큰은 지금 한 번만 보여요. 안전한 곳에 적어 두세요.") + '</p><code class="sha" id="cliTok">' + esc(tok) + "</code>" : "") +
+          '<code class="sha cmd" id="cliCmd">' + esc(cmd) + "</code>" +
+          '<p class="hint mono">' + T("보관 시간 줄이기: 주소 끝에 ?hours=1") + "<br>" + T("JSON 으로 받기: -H \"Accept: application/json\"") + "</p>" +
+          '<div class="row">' + (tok ? '<button class="btn primary" id="cliCopy">' + T("명령 복사") + "</button>" : "") +
+          '<button class="btn ' + (tok ? "ghost" : "primary") + '" id="cliNew">' + (st.has || tok ? T("토큰 새로 받기") : T("토큰 받기")) + "</button>" +
+          (st.has || tok ? '<button class="btn ghost" id="cliOff">' + T("토큰 끊기") + "</button>" : "") + "</div>");
+        if ($("cliCopy")) $("cliCopy").onclick = function () { copyPlain(cmd); toast(T("복사했어요"), "ok"); };
+        $("cliNew").onclick = function () {
+          if ((st.has || tok) && !confirm(T("새 토큰을 받으면 예전 토큰은 더 쓸 수 없어요. 계속할까요?"))) return;
+          api("POST", "/api/me/token").then(function (r) { st.has = true; render(r.token); }).catch(function (e) { toast(e.message); });
+        };
+        if ($("cliOff")) $("cliOff").onclick = function () { api("DELETE", "/api/me/token").then(function () { st.has = false; render(""); toast(T("토큰을 끊었어요"), "ok"); }); };
+      }
+      render("");
+    }).catch(function (e) { toast(e.message); });
   }
   function openStore() {
     api("GET", "/api/storage").then(function (st) {

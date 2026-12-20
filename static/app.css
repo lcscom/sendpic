@@ -950,3 +950,54 @@ html.launch-on .top{padding-top:0}
 .launch-foot{margin-top:22px;justify-content:center;color:#6B7280}
 .launch-foot a{color:#6B7280}
 @media (max-width:639px){ .ltile:last-child:nth-child(even){grid-column:1 / -1;min-height:96px} .ltile{min-height:118px} }
+
+/* ================================================================ 기능 고도화 10 */
+/* 내 전송 통계 */
+.mine-stats{margin-bottom:12px;padding:16px 18px}
+.st-cells{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:10px}
+.st-cells div{display:flex;flex-direction:column;min-width:0}
+.st-cells b{font-size:20px;font-weight:760;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.st-cells span{font-size:12.5px;color:var(--ink-3)}
+.st-bar{height:8px;border-radius:99px;background:var(--tile);border:1px solid var(--tile-edge);overflow:hidden;margin-top:14px}
+.st-bar i{display:block;height:100%;background:var(--accent);border-radius:99px}
+.st-q{margin:6px 0 0;font-size:12.5px;color:var(--ink-3)}
+.mbadge.req{background:var(--accent-soft);color:var(--accent)}
+.mreply{display:block;margin-top:6px;font-size:13px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mreply::before{content:"💬 "}
+/* 받기: 지문·JPG */
+.shabtn{margin-left:6px;padding:1px 8px;border-radius:99px;border:1px solid var(--tile-edge);font-size:11.5px;color:var(--ink-3);vertical-align:1px}
+.shabtn:hover{color:var(--accent);border-color:var(--accent)}
+code.sha{display:block;margin:10px 0;padding:12px 14px;border-radius:var(--r-m);background:var(--tile);border:1px solid var(--tile-edge);
+  font:500 13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;-webkit-user-select:all;user-select:all}
+code.sha.cmd{white-space:pre-wrap}
+.hint.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.7}
+.hint.warn{color:var(--bad)}
+.fbtn.alt{margin-right:6px;background:var(--tile);color:var(--ink-2)}
+/* 답장 */
+.reply{margin-top:14px}
+.reply .sh{margin:0 0 10px}
+.reply-q{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.reply-f{display:flex;gap:8px}
+.reply-f .pw-in{flex:1;margin:0;min-width:0}
+.reply-f .btn{width:auto;padding:0 18px;margin:0}
+#sLog li.reply .lt{color:var(--ink)}
+/* 파일 요청 링크 */
+.rq-new{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.rq-new .seg{width:max-content}
+.rq-list{list-style:none;margin:10px 0 0;padding:0}
+.rq-row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--tile-edge)}
+.rq-m{display:flex;flex-direction:column;min-width:0}
+.rq-m b{font-weight:680;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rq-m span{font-size:12.5px;color:var(--ink-3)}
+.rq-a{display:flex;gap:6px;flex-wrap:wrap}
+.rq .rq-who{margin:0 0 4px;color:var(--accent);font-weight:680;font-size:14px}
+.rq .picker{margin:16px 0 10px}
+.rq-files{list-style:none;margin:0 0 10px;padding:0}
+.rq-files li{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--tile-edge)}
+.rq-files .fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.rq-files .fsub{font-size:12.5px;color:var(--ink-3)}
+.rq .pw-in{margin:0 0 10px}
+.rq-prog{margin:4px 0 12px}
+.rq-done{text-align:center;padding:18px 6px 4px}
+.rq-done b{display:block;font-size:20px;margin-bottom:6px;color:var(--ok)}
+.rq-done p{margin:0 0 14px;color:var(--ink-2)}

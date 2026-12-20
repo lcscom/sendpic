@@ -17,6 +17,7 @@ import base64
 import hashlib
 import hmac
 import io
+import tempfile
 import ipaddress
 import json
 import os
@@ -147,6 +148,10 @@ CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, kakao_id TEXT NO
 CREATE INDEX IF NOT EXISTS push_owner ON push_subs(kakao_id);
 CREATE TABLE IF NOT EXISTS stores(id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, conf TEXT NOT NULL,
     created INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT, created INTEGER NOT NULL,
+    expires INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, uploads INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS user_stats(kakao_id TEXT NOT NULL, month TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0, got INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kakao_id, month));
 CREATE INDEX IF NOT EXISTS files_tid ON files(tid);
 CREATE INDEX IF NOT EXISTS tr_owner ON transfers(owner);
 """)
@@ -171,6 +176,12 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("files", "rerr", "TEXT"),
                          ("files", "rnext", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "warned", "INTEGER NOT NULL DEFAULT 0"),  # 만료 임박 알림을 보냈는지
+                         ("transfers", "via_req", "TEXT"),                    # 파일 요청 링크로 받은 전송 (requests.id)
+                         ("transfers", "from_name", "TEXT"),                  # 요청 링크로 올린 사람이 적은 이름
+                         ("transfers", "one_device", "INTEGER NOT NULL DEFAULT 0"),  # 처음 연 한 기기에서만 받기
+                         ("transfers", "dev_lock", "TEXT"),
+                         ("files", "sha256", "TEXT NOT NULL DEFAULT ''"),     # 파일 지문 (받는 사람이 확인)
+                         ("users", "api_token", "TEXT"),                      # 터미널 보내기 토큰의 SHA-256
                          ("users", "blocked", "INTEGER NOT NULL DEFAULT 0"),   # 차단: 로그인·보내기 불가
                          ("users", "ad_free", "INTEGER NOT NULL DEFAULT 0"),
                          ("users", "picks", "INTEGER NOT NULL DEFAULT 0")):  # 광고 없음 (유료 플랜 대비)
@@ -391,7 +402,7 @@ async def lifespan(_app):
     async def offload_loop():
         while True:
             try:
-                n = await offload_once()
+                n = await hash_once() + await offload_once()
             except Exception as e:  # noqa
                 print("offload loop error:", e); n = 0
             await asyncio.sleep(2 if n else 15)
@@ -705,6 +716,8 @@ def gate(t, req: Request, want_ready=False):
     """받기 공통 검사: 비밀번호 해제 여부 + 바이러스 검사 결과"""
     if not unlocked(t, req.cookies):
         raise HTTPException(401, "비밀번호를 넣어야 받을 수 있어요.")
+    if not device_ok(t, req):
+        raise HTTPException(403, "이 전송은 처음 연 한 기기에서만 받을 수 있어요.")
     if CLAMD:
         if t["scan"] == "infected":
             raise HTTPException(403, "악성 파일이 발견되어 받을 수 없어요.")
@@ -892,12 +905,13 @@ def with_nonce(html: str, req) -> str:
     return _SCRIPT_TAG.sub(f'<script nonce="{n}"', html) if n else html
 
 
-def page(tid=None, req=None):
+def page(tid=None, req=None, upreq=None):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     conf = script_json({"base": BASE_URL, "pinTtl": PIN_TTL, "ttlDays": round(TTL_SEC / 86400), "bigBytes": BIG_BYTES, "bigHours": BIG_TTL // 3600, "ttlHours": TTL_SEC // 3600,
                        "premiumDays": round(PREMIUM_SEC / 86400), "extendCost": cfg("extend_cost"), "kakaoJs": KAKAO_JS_KEY,
                        "reasons": REPORT_REASONS, "vapid": vapid()["public"] if cfg("push_enabled") else "",
-                       "google": google_ready(), "kakao": bool(KAKAO_KEY) or DEV_INSECURE})
+                       "google": google_ready(), "kakao": bool(KAKAO_KEY) or DEV_INSECURE, "upreq": upreq or "",
+                       "heicJpg": HEIF_OK})
     # 카카오톡·메신저에 링크를 붙였을 때 보이는 카드 (파일 이름은 노출하지 않고 개수만)
     lang = req_lang(req)
     title, desc, url = "SendPic", tr(lang, "파일을 올리면 6자리 번호로 바로 받는 파일 전송"), BASE_URL + "/"
@@ -916,7 +930,7 @@ def page(tid=None, req=None):
           f'<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
           f'<meta name="twitter:card" content="summary_large_image">')
     html = tr_html(lang, html)
-    if not tid:   # 첫 화면: 흰 바탕 타일 런처로 시작 (스크립트가 돌기 전에도 깜빡임 없이)
+    if not tid and not upreq:   # 첫 화면: 흰 바탕 타일 런처로 시작 (스크립트가 돌기 전에도 깜빡임 없이)
         html = html.replace(f'<html lang="{lang}">', f'<html lang="{lang}" class="launch-on">', 1)
     html = html.replace("__CONFIG__", conf).replace("__V__", _ver()).replace("<!--OG-->", og)
     html = html.replace('<script>window.SP = ', lang_script(lang) + '<script>window.SP = ')
@@ -1310,10 +1324,10 @@ async def create_transfer(req: Request):
     pw_hash, pw_salt = password_of(body)
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note,store_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note,store_id,one_device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt, now if is_big(total) else None, note_of(body),
-       choose_store(u)))
-    bump("transfers"); bump("bytes", total)
+       choose_store(u), 1 if body.get("one_device") else 0))
+    bump("transfers"); bump("bytes", total); bump_user(u["kakao_id"], sent=1, bytes=total)
     out = insert_files(tid, files)
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "locked": bool(pw_hash),
            "max_downloads": max_dl, "chunk_size": CHUNK_SIZE, "files": out, "big": is_big(total)}
@@ -1426,10 +1440,10 @@ def create_text(u, body):
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
     pw_hash, pw_salt = password_of(body)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,kind,text,pw_hash,pw_salt,scan) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,kind,text,pw_hash,pw_salt,scan,one_device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "ready", len(text.encode()), max_dl, "text", text, pw_hash, pw_salt,
-       "clean" if CLAMD else ""))
-    bump("transfers"); bump("texts")
+       "clean" if CLAMD else "", 1 if body.get("one_device") else 0))
+    bump("transfers"); bump("texts"); bump_user(u["kakao_id"], sent=1, bytes=len(text.encode()))
     q("INSERT INTO files(tid,name,size,received,contig,chunk_size) VALUES(?,?,?,?,?,?)",
       (tid, "텍스트", len(text.encode()), len(text.encode()), len(text.encode()), CHUNK_SIZE))
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "max_downloads": max_dl,
@@ -1489,7 +1503,7 @@ def _advance(fid):
 @app.put("/api/transfers/{tid}/files/{fid}/chunks/{idx}")
 async def put_chunk(tid: str, fid: int, idx: int, req: Request):
     """여러 조각을 동시에 받는다 (S3 multipart / tus concatenation 방식). 같은 조각 재전송은 덮어쓰기."""
-    owned(tid, require_user(req))
+    up_auth(tid, req)
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     if not f:
         raise HTTPException(404, "파일을 찾을 수 없습니다.")
@@ -1519,13 +1533,13 @@ async def put_chunk(tid: str, fid: int, idx: int, req: Request):
 @app.get("/api/transfers/{tid}/files/{fid}/chunks")
 def list_chunks(tid: str, fid: int, req: Request):
     """이미 받은 조각 번호 (재시도·이어 올리기용)"""
-    owned(tid, require_user(req))
+    up_auth(tid, req)
     return {"chunks": [r["idx"] for r in q("SELECT idx FROM chunks WHERE fid=? ORDER BY idx", (fid,))]}
 
 
 @app.post("/api/transfers/{tid}/complete")
 async def complete(tid: str, req: Request):
-    owned(tid, require_user(req))
+    up_auth(tid, req)
     if q("SELECT id FROM files WHERE tid=? AND contig<>size", (tid,)):
         raise HTTPException(400, "아직 업로드되지 않은 파일이 있습니다.")
     q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
@@ -1534,6 +1548,8 @@ async def complete(tid: str, req: Request):
         task = asyncio.create_task(scan_transfer(tid))
         _bg_tasks.add(task)                      # 참조를 붙잡아 두어 작업이 중간에 사라지지 않게
         task.add_done_callback(_bg_tasks.discard)
+    ht = asyncio.create_task(hash_transfer(tid)); _bg_tasks.add(ht); ht.add_done_callback(_bg_tasks.discard)
+    await after_ready(tid)
     return {"ok": True, "scan": "pending" if CLAMD else None}
 
 
@@ -1616,7 +1632,10 @@ def my(req: Request):
                     "total": t["total"], "max_downloads": t["max_dl"], "count": len(fs),
                     "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0]),
                     # 내 전송 목록에 보일 사진 썸네일 (최대 3장, 다 올라온 사진·동영상만)
-                    "thumbs": [f["id"] for f in fs if t["kind"] == "files" and f["contig"] >= f["size"] and _thumbable(f)][:3]})
+                    "thumbs": [f["id"] for f in fs if t["kind"] == "files" and f["contig"] >= f["size"] and _thumbable(f)][:3],
+                    "replies": [dict(text=r["name"], device=r["device"], at=r["at"]) for r in
+                                q("SELECT name, device, at FROM events WHERE tid=? AND kind='reply' ORDER BY id DESC LIMIT 3", (t["id"],))],
+                    "from_name": t["from_name"], "via_req": bool(t["via_req"]), "one_device": bool(t["one_device"])})
     return nocache(JSONResponse({"items": out}))
 
 
@@ -1656,24 +1675,41 @@ async def redeem(req: Request):
 def info(tid: str, req: Request):
     t = live_transfer(tid)
     mine = is_owner(t, req.cookies)
+    new_dev = None
+    if t["one_device"] and not mine:   # 한 기기에서만: 이 기기 표식을 정하고 처음 연 기기로 묶음
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", req.cookies.get("sp_dev", "") or ""):
+            new_dev = secrets.token_urlsafe(18)
+            req._cookies = dict(req.cookies, sp_dev=new_dev)
+        if unlocked(t, req.cookies) and not device_ok(t, req):
+            raise HTTPException(403, "이 전송은 처음 연 한 기기에서만 받을 수 있어요.")
+        t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True)
     m = 0 if mine else t["max_dl"]     # 본인에게는 받기 횟수 제한·미리보기 제한 없음
     owner = q("SELECT nickname FROM users WHERE kakao_id=?", (t["owner"],), one=True)
     if not unlocked(t, req.cookies):   # 비밀번호 전: 파일 이름·크기는 보여주지 않음
-        return nocache(JSONResponse({"id": tid, "kind": t["kind"], "locked": True, "expires": t["expires"],
-                                     "sender": owner["nickname"] if owner else "",
-                                     "count": q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"]}))
+        r0 = nocache(JSONResponse({"id": tid, "kind": t["kind"], "locked": True, "expires": t["expires"],
+                                   "sender": owner["nickname"] if owner else "",
+                                   "count": q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"]}))
+        if new_dev:
+            set_cookie(r0, "sp_dev", new_dev, 400 * 86400)
+        return r0
     files = [dict(id=f["id"], name=f["name"], path=f["path"], size=f["size"], received=f["received"],
                   contig=f["contig"], left=(max(0, m - f["downloads"]) if m else None),
                   preview=(not m and t["kind"] == "files" and preview_type(f["name"]) or None),
                   thumb=bool(not m and t["kind"] == "files" and (media_kind(f["name"]) == "image" and f["name"].rsplit(".", 1)[-1].lower() in THUMB_EXT
                                                                  or media_kind(f["name"]) == "video" and FFMPEG)),
-                  media=(media_kind(f["name"]) if t["kind"] == "files" else None))
+                  media=(media_kind(f["name"]) if t["kind"] == "files" else None),
+                  sha256=(f["sha256"] if len(f["sha256"]) == 64 else None),
+                  jpg=bool(HEIF_OK and t["kind"] == "files" and f["name"].rsplit(".", 1)[-1].lower() in ("heic", "heif")))
              for f in q("SELECT * FROM files WHERE tid=? ORDER BY id", (tid,))]
-    return nocache(JSONResponse({"id": tid, "kind": t["kind"], "status": t["status"], "expires": t["expires"], "total": t["total"],
+    resp = nocache(JSONResponse({"id": tid, "kind": t["kind"], "status": t["status"], "expires": t["expires"], "total": t["total"],
                                  "max_downloads": m, "sender": owner["nickname"] if owner else "", "locked": False,
                                  "protected": bool(t["pw_hash"]), "scan": t["scan"] if CLAMD else None,
                                  "scan_detail": t["scan_detail"] if CLAMD and t["scan"] == "infected" else None,
-                                 "note": t["note"], "mine": mine, "files": files}))
+                                 "note": t["note"], "mine": mine, "files": files, "one_device": bool(t["one_device"]),
+                                 "from_name": t["from_name"] if mine else None}))
+    if new_dev:
+        set_cookie(resp, "sp_dev", new_dev, 400 * 86400)
+    return resp
 
 
 @app.post("/api/r/{tid}/unlock")
@@ -1797,6 +1833,11 @@ def _offload_one(f):
         return
     src = fpath(f["id"])
     kind = media_kind(f["name"])
+    try:   # 옮기기 전에 지문 (옮긴 뒤엔 서버에 사본이 없음)
+        if not (q("SELECT sha256 FROM files WHERE id=?", (f["id"],), one=True) or {"sha256": "x"})["sha256"]:
+            q("UPDATE files SET sha256=? WHERE id=?", (_sha_file(src), f["id"]))
+    except OSError:
+        pass
     try:
         if kind in ("image", "video") and _thumbable(f):
             for z in THUMB_SIZES:
@@ -1818,6 +1859,37 @@ def _offload_one(f):
         msg = storage.explain(e)
         q("UPDATE files SET rerr=?, rnext=? WHERE id=?", (msg, int(time.time()) + 600, f["id"]))
         print("offload error:", f["id"], msg)
+
+
+def _sha_file(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for b in iter(lambda: fh.read(4 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+async def hash_once(limit=2):
+    """다 올라온 파일의 SHA-256 지문 계산 (받는 사람이 받은 파일과 비교할 수 있게)"""
+    rows = q("""SELECT f.id FROM files f JOIN transfers t ON t.id=f.tid WHERE t.status='ready' AND t.kind='files'
+                AND f.sha256='' AND f.rstate='' AND f.contig>=f.size ORDER BY f.id LIMIT ?""", (limit,))
+    for f in rows:
+        try:
+            h = await asyncio.to_thread(_sha_file, fpath(f["id"]))
+            q("UPDATE files SET sha256=? WHERE id=? AND rstate=''", (h, f["id"]))
+        except OSError:
+            q("UPDATE files SET sha256='-' WHERE id=?", (f["id"],))
+    return len(rows)
+
+
+async def hash_transfer(tid):
+    """업로드가 끝나면 그 전송의 지문을 바로 계산 (루프를 기다리지 않음)"""
+    for f in q("SELECT id FROM files WHERE tid=? AND sha256='' AND rstate='' AND contig>=size", (tid,)):
+        try:
+            h = await asyncio.to_thread(_sha_file, fpath(f["id"]))
+            q("UPDATE files SET sha256=? WHERE id=? AND sha256=''", (h, f["id"]))
+        except OSError:
+            pass
 
 
 async def offload_once(limit=4):
@@ -2059,6 +2131,9 @@ async def log_event(tid, fid, kind, name, req_meta, state):
       (tid, fid, kind, name, device, who, state, now))
     await notify(tid, {"type": "dl", "tid": tid, "kind": kind, "name": name, "device": device, "state": state, "at": now})
     if state == "done":
+        o = q("SELECT owner FROM transfers WHERE id=?", (tid,), one=True)
+        if o:
+            bump_user(o["owner"], got=1)
         try:
             await push_owner(tid, kind, name, device)
         except Exception as e:   # 알림 실패가 받기를 막지 않게
@@ -2187,10 +2262,12 @@ def preview(tid: str, fid: int, req: Request):
 
 
 THUMB_EXT = {"jpg", "jpeg", "png", "gif", "webp", "bmp"}
-try:   # 아이폰 사진(HEIC)도 썸네일로 — pillow-heif 가 있으면
+HEIF_OK = False
+try:   # 아이폰 사진(HEIC)도 썸네일로 — pillow-heif 가 있으면 (JPG 로 바꿔 받기도)
     import pillow_heif
     pillow_heif.register_heif_opener()
     THUMB_EXT |= {"heic", "heif"}
+    HEIF_OK = True
 except Exception:  # noqa
     pass
 VIDEO_EXT = {"mp4", "m4v", "mov", "webm"}
@@ -2246,7 +2323,7 @@ async def thumbnail(tid: str, fid: int, req: Request, s: int = 240):
     t = live_transfer(tid)
     me_ = user_from_cookies(req.cookies)
     mine = bool(me_) and me_["kakao_id"] == t["owner"]      # 보낸 사람은 자기 사진을 늘 볼 수 있음 (내 전송 목록)
-    if not mine and (not unlocked(t, req.cookies) or t["max_dl"]):
+    if not mine and (not unlocked(t, req.cookies) or t["max_dl"] or not device_ok(t, req)):
         raise HTTPException(403)
     if CLAMD and t["scan"] == "infected":
         raise HTTPException(403)
@@ -2690,6 +2767,8 @@ def admin_security(req: Request):
         ("https", "ok" if BASE_URL.startswith("https://") else "warn", "HTTPS", BASE_URL),
         ("admin_pw", "ok" if st and st.get("strong") else ("warn" if st else "info"), "관리자 비밀번호",
          ("강함" if st.get("strong") else f"{st.get('len')}자 · 글자 종류 {st.get('kinds')}가지 — 12자 이상, 3종류 이상 권장") if st else "다음 로그인 때 세기를 확인해요"),
+        ("totp", "ok" if totp_on() else "warn", "관리자 2단계 인증",
+         "켜짐 — 비밀번호와 인증 앱 코드가 모두 필요" if totp_on() else "꺼짐 — 시스템 화면에서 인증 앱(OTP)을 연결하세요"),
         ("csp", "ok", "스크립트 보호(CSP)", "요청마다 nonce · strict-dynamic · 인라인 핸들러 차단"),
         ("update", "ok" if upd != "auto" or _signers_ok() else "warn", "자동 업데이트",
          {"off": "꺼짐 (수동)", "approve": "새 버전 확인만, 설치는 관리자 승인", "auto": "3분마다 자동 설치"}[upd] +
@@ -2712,10 +2791,21 @@ async def admin_login(req: Request):
     ip = ip_of(req.headers, req.client)
     check_blocked(ip)
     bot_gate(req, "admin_login")
-    pw = str((await req.json()).get("password") or "")
+    _body = await req.json()
+    pw, _body_otp = str(_body.get("password") or ""), str(_body.get("otp") or "")
     if not admin_pw_ok(pw):
         record_fail(ip)
         raise HTTPException(403, "비밀번호가 맞지 않아요.")
+    d = _totp_get()
+    if d.get("on"):
+        otp = _body_otp
+        if not otp:
+            raise HTTPException(401, "2단계 인증 코드를 넣으세요.", headers={"X-SP-OTP": "1"})
+        st = totp_check(d.get("secret", ""), otp, d.get("last", 0))
+        if not st:
+            record_fail(ip)
+            raise HTTPException(403, "인증 코드가 맞지 않아요.", headers={"X-SP-OTP": "1"})
+        d["last"] = st; _totp_put(d)
     _note_pw_strength(pw)
     resp = JSONResponse({"ok": True})
     set_cookie(resp, "sp_admin", make_cookie("admin:" + _admin_pw_version(), 12 * 3600), 12 * 3600)
@@ -3313,6 +3403,431 @@ async def admin_backup(req: Request):
                         background=BackgroundTask(lambda: dst.unlink(missing_ok=True)))
 
 
+# ================================================================ 기능 고도화 (요청함·터미널·2단계 인증·한 기기·HEIC·지문·통계·답장)
+def month_key(ts=None):
+    return time.strftime("%Y-%m", time.localtime(ts or time.time()))
+
+
+def bump_user(kid, **kw):
+    """사용자별 이번 달 통계 (전송이 만료돼 지워져도 남음)"""
+    if not kid or not kw:
+        return
+    cols = [k for k in kw if k in ("sent", "bytes", "got", "inbox")]
+    if not cols:
+        return
+    q(f"""INSERT INTO user_stats(kakao_id, month, {", ".join(cols)}) VALUES(?,?,{",".join("?" * len(cols))})
+          ON CONFLICT(kakao_id, month) DO UPDATE SET {", ".join(f"{c}={c}+excluded.{c}" for c in cols)}""",
+      (kid, month_key(), *[int(kw[c]) for c in cols]))
+
+
+async def push_user(kid, key, tag, url="/?tab=mine", **kw):
+    """사용자 폰에 알림 한 줄 (언어별로 번역)"""
+    if not cfg("push_enabled"):
+        return
+    subs = q("SELECT * FROM push_subs WHERE kakao_id=?", (kid,))
+    if not subs:
+        return
+    v, subject = vapid(), "mailto:" + (cfg("contact") or "admin@withpic.app") if "@" in (cfg("contact") or "@") else BASE_URL
+
+    def one(sub):
+        lang = sub["lang"] if sub["lang"] in LANGS else "ko"
+        return sub["endpoint"], webpush.send(dict(sub), {"title": "SendPic", "body": tr(lang, key, **kw), "tag": tag, "url": url}, v, subject)
+    for ep, code in await asyncio.gather(*[asyncio.to_thread(one, s_) for s_ in subs]):
+        if code in (404, 410):
+            q("DELETE FROM push_subs WHERE endpoint=?", (ep,))
+        bump("push_ok" if 200 <= code < 300 else "push_fail")
+
+
+def _clean_line(v, n):
+    v = re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e]", "", str(v or "")).strip()
+    return v[:n]
+
+
+# ---- 1) 파일 요청 링크: 로그인한 사람이 링크를 만들면, 누구나 로그인 없이 그 사람에게 파일을 올림
+REQ_MAX_ACTIVE = 20
+
+
+def up_token(tid):
+    return hmac.new(SECRET, ("up|" + tid).encode(), hashlib.sha256).hexdigest()[:40]
+
+
+def up_auth(tid, req: Request):
+    """업로드 권한: 보낸 사람 본인, 또는 요청 링크로 만든 전송의 업로드 토큰(올리는 중에만)"""
+    tok = req.headers.get("x-sp-up", "")
+    if tok:
+        t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True) if TID_RE.match(tid) else None
+        if t and t["via_req"] and t["status"] == "uploading" and hmac.compare_digest(tok, up_token(tid)):
+            return t
+        raise HTTPException(403, "업로드 권한이 없어요. 처음부터 다시 올려 주세요.")
+    return owned(tid, require_user(req))
+
+
+def live_request(rid):
+    r = q("SELECT * FROM requests WHERE id=?", (rid,), one=True) if TID_RE.match(rid or "") else None
+    if not r or not r["active"] or r["expires"] < time.time():
+        raise HTTPException(404, "없거나 마감된 파일 요청이에요.")
+    return r
+
+
+@app.post("/api/requests")
+async def make_request(req: Request):
+    u = require_user(req)
+    b = await req.json()
+    if q("SELECT COUNT(*) c FROM requests WHERE owner=? AND active=1 AND expires>?", (u["kakao_id"], int(time.time())), one=True)["c"] >= REQ_MAX_ACTIVE:
+        raise HTTPException(400, f"파일 요청은 동시에 {REQ_MAX_ACTIVE}개까지 열 수 있어요.")
+    days = max(1, min(int(b.get("days") or 7), 30))
+    rid, now = secrets.token_urlsafe(16), int(time.time())
+    title = _clean_line(b.get("title"), 60) or None
+    q("INSERT INTO requests(id,owner,title,created,expires) VALUES(?,?,?,?,?)", (rid, u["kakao_id"], title, now, now + days * 86400))
+    return {"id": rid, "link": f"{BASE_URL}/u/{rid}", "title": title, "expires": now + days * 86400}
+
+
+@app.get("/api/requests")
+def my_requests(req: Request):
+    u = require_user(req)
+    rows = q("SELECT * FROM requests WHERE owner=? AND active=1 AND expires>? ORDER BY created DESC", (u["kakao_id"], int(time.time())))
+    return nocache(JSONResponse({"items": [dict(id=r["id"], title=r["title"], link=f"{BASE_URL}/u/{r['id']}", expires=r["expires"],
+                                                uploads=r["uploads"], created=r["created"]) for r in rows]}))
+
+
+@app.delete("/api/requests/{rid}")
+def close_request(rid: str, req: Request):
+    u = require_user(req)
+    q("UPDATE requests SET active=0 WHERE id=? AND owner=?", (rid, u["kakao_id"]))
+    return {"ok": True}
+
+
+@app.get("/api/req/{rid}")
+def request_info(rid: str):
+    r = live_request(rid)
+    o = q("SELECT nickname, blocked FROM users WHERE kakao_id=?", (r["owner"],), one=True)
+    if not o or o["blocked"]:
+        raise HTTPException(404, "없거나 마감된 파일 요청이에요.")
+    return nocache(JSONResponse({"id": rid, "title": r["title"], "owner": o["nickname"], "expires": r["expires"],
+                                 "max_bytes": MAX_TRANSFER, "max_files": MAX_FILES, "chunk_size": CHUNK_SIZE}))
+
+
+@app.post("/api/req/{rid}/transfers")
+async def request_upload(rid: str, req: Request):
+    bot_gate(req, "request")
+    _diag_limit(req, "requp", 10, 3600)
+    r = live_request(rid)
+    owner = q("SELECT * FROM users WHERE kakao_id=?", (r["owner"],), one=True)
+    if not owner or owner["blocked"]:
+        raise HTTPException(404, "없거나 마감된 파일 요청이에요.")
+    b = await req.json()
+    files = b.get("files") or []
+    total = check_space(owner, files)
+    now = int(time.time())
+    ttl = min(TTL_SEC, BIG_TTL) if is_big(total) else TTL_SEC
+    tid = secrets.token_urlsafe(16)
+    q("""INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,big_since,note,store_id,via_req,from_name)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+      (tid, owner["kakao_id"], now, now + ttl, "uploading", total, 0, now if is_big(total) else None, note_of(b),
+       choose_store(owner), rid, _clean_line(b.get("name"), 30) or None))
+    bump("transfers"); bump("bytes", total)
+    return {"id": tid, "files": insert_files(tid, files), "chunk_size": CHUNK_SIZE, "up": up_token(tid)}
+
+
+async def after_ready(tid):
+    """전송이 다 올라온 뒤: 요청함으로 받은 것이면 요청한 사람에게 알림"""
+    t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True)
+    if not t or not t["via_req"]:
+        return
+    n = q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"]
+    q("UPDATE requests SET uploads=uploads+1 WHERE id=?", (t["via_req"],))
+    bump_user(t["owner"], inbox=1)
+    try:
+        if t["from_name"]:
+            await push_user(t["owner"], "{name}님이 파일 요청함에 {n}개를 올렸어요", tid, name=t["from_name"], n=n)
+        else:
+            await push_user(t["owner"], "누군가 파일 요청함에 {n}개를 올렸어요", tid, n=n)
+    except Exception as e:  # noqa
+        print("push error:", e)
+
+
+@app.get("/u/{rid}")
+def request_page(rid: str, req: Request):
+    return page(req=req, upreq=rid)
+
+
+# ---- 2) 터미널에서 보내기: 개인 토큰 + curl -T
+CLI_MAX = 95 * 1024 * 1024        # Cloudflare 터널의 요청 1건 한도(100MB) 아래
+
+
+def _tok_hash(t):
+    return hashlib.sha256(("sp-tok|" + t).encode()).hexdigest()
+
+
+@app.get("/api/me/token")
+def token_status(req: Request):
+    u = require_user(req)
+    return nocache(JSONResponse({"has": bool(u["api_token"]), "max_bytes": CLI_MAX}))
+
+
+@app.post("/api/me/token")
+def token_new(req: Request):
+    u = require_user(req)
+    tok = "sp_" + secrets.token_urlsafe(24)
+    q("UPDATE users SET api_token=? WHERE kakao_id=?", (_tok_hash(tok), u["kakao_id"]))
+    audit(u["kakao_id"], "터미널 토큰 발급")
+    return nocache(JSONResponse({"token": tok, "max_bytes": CLI_MAX}))
+
+
+@app.delete("/api/me/token")
+def token_del(req: Request):
+    u = require_user(req)
+    q("UPDATE users SET api_token=NULL WHERE kakao_id=?", (u["kakao_id"],))
+    return {"ok": True}
+
+
+@app.put("/api/cli/{name:path}")
+async def cli_upload(name: str, req: Request):
+    """curl -T 파일 -H "Authorization: Bearer 토큰" https://…/api/cli/ → 번호·링크를 글자로 돌려줌"""
+    auth = req.headers.get("authorization", "")
+    tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    u = q("SELECT * FROM users WHERE api_token=?", (_tok_hash(tok),), one=True) if tok.startswith("sp_") else None
+    if not u:
+        raise HTTPException(401, "토큰이 맞지 않아요. 계정 메뉴 > 터미널에서 보내기에서 새로 받으세요.")
+    if u["blocked"]:
+        raise HTTPException(403, "이용이 제한된 계정이에요. 문의처로 연락해 주세요.")
+    try:
+        size = int(req.headers.get("content-length", ""))
+    except ValueError:
+        raise HTTPException(411, "파일 크기(Content-Length)가 필요해요. curl -T 로 보내세요.")
+    if size <= 0 or size > CLI_MAX:
+        raise HTTPException(413, f"터미널에서는 파일 1개 {CLI_MAX // 1024**2}MB까지 보낼 수 있어요. 더 큰 파일은 웹에서 보내세요.")
+    rate_check(u)
+    fname = safe_name(urllib.parse.unquote(name.rsplit("/", 1)[-1]) or req.query_params.get("name") or "file")
+    total = check_space(u, [{"size": size}])
+    hours = req.query_params.get("hours")
+    ttl = max(600, min(int(float(hours) * 3600) if hours else TTL_SEC, TTL_SEC))
+    now, tid = int(time.time()), secrets.token_urlsafe(16)
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,store_id) VALUES(?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "uploading", total, 0, choose_store(u)))
+    fid = insert_files(tid, [{"name": fname, "size": size}])[0]["id"]
+    got, h = 0, hashlib.sha256()
+    try:
+        with open(fpath(fid), "r+b") as fh:
+            async for part in req.stream():
+                got += len(part)
+                if got > size:
+                    raise HTTPException(400, "보낸 크기가 Content-Length 와 달라요.")
+                h.update(part)
+                await asyncio.to_thread(fh.write, part)
+    except Exception:
+        delete_transfer(tid)
+        raise
+    if got != size:
+        delete_transfer(tid)
+        raise HTTPException(400, "파일이 끝까지 오지 않았어요. 다시 보내 주세요.")
+    q("UPDATE files SET contig=size, received=size, sha256=? WHERE id=?", (h.hexdigest(), fid))
+    q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
+    bump("transfers"); bump("bytes", total); bump_user(u["kakao_id"], sent=1, bytes=total)
+    if CLAMD:
+        q("UPDATE transfers SET scan='pending' WHERE id=?", (tid,))
+        task = asyncio.create_task(scan_transfer(tid)); _bg_tasks.add(task); task.add_done_callback(_bg_tasks.discard)
+    pin = issue_pin(tid)
+    link = f"{BASE_URL}/r/{tid}"
+    exp = time.strftime("%m-%d %H:%M", time.localtime(now + ttl))
+    if "json" in req.headers.get("accept", ""):
+        return {"id": tid, "link": link, "pin": pin["pin"], "pin_ttl": PIN_TTL, "expires": now + ttl, "sha256": h.hexdigest()}
+    lang = req_lang(req)
+    return Response(tr(lang, "보냈어요: {name}", name=fname) + "\n"
+                    + tr(lang, "번호 {pin} ({s}초 동안)", pin=pin["pin"], s=PIN_TTL) + "\n"
+                    + tr(lang, "링크 {link}", link=link) + "\n"
+                    + tr(lang, "{at}까지 보관", at=exp) + "\n", media_type="text/plain; charset=utf-8")
+
+
+# ---- 3) 관리자 2단계 인증 (TOTP, RFC 6238)
+import base64 as _b64  # noqa: E402
+import struct as _struct  # noqa: E402
+
+
+def totp_at(secret_b32, step):
+    key = _b64.b32decode(secret_b32 + "=" * (-len(secret_b32) % 8), casefold=True)
+    d = hmac.new(key, _struct.pack(">Q", step), hashlib.sha1).digest()
+    o = d[-1] & 15
+    return f"{(_struct.unpack('>I', d[o:o + 4])[0] & 0x7fffffff) % 1000000:06d}"
+
+
+def totp_check(secret_b32, code, last_step=0):
+    """맞으면 쓴 단계 번호, 아니면 0. 앞뒤 30초 허용, 이미 쓴 코드는 거절(재사용 방지)"""
+    code = re.sub(r"\D", "", str(code or ""))
+    if len(code) != 6 or not secret_b32:
+        return 0
+    now = int(time.time() // 30)
+    for st in (now, now - 1, now + 1):
+        if st > last_step and hmac.compare_digest(totp_at(secret_b32, st), code):
+            return st
+    return 0
+
+
+def _totp_get():
+    return _read_setting_json("_admin_totp") or {}
+
+
+def _totp_put(d):
+    with _lock:
+        _db.execute("INSERT INTO settings(key,value) VALUES('_admin_totp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(d),))
+        _db.commit()
+
+
+def totp_on():
+    return bool(_totp_get().get("on"))
+
+
+@app.get("/api/admin/totp")
+def admin_totp_status(req: Request):
+    require_admin(req)
+    return nocache(JSONResponse({"on": totp_on()}))
+
+
+@app.post("/api/admin/totp/setup")
+def admin_totp_setup(req: Request):
+    """새 비밀값을 만들어 보여 줌 (확인 코드를 넣기 전까지는 켜지지 않음)"""
+    require_admin(req)
+    d = _totp_get()
+    if d.get("on"):
+        raise HTTPException(400, "이미 켜져 있어요. 끈 뒤 다시 설정하세요.")
+    sec = _b64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+    d.update(pending=sec); _totp_put(d)
+    host = urllib.parse.urlsplit(BASE_URL).hostname or "sendpic"
+    uri = f"otpauth://totp/SendPic:{urllib.parse.quote('admin@' + host)}?secret={sec}&issuer=SendPic&digits=6&period=30"
+    buf = io.BytesIO()
+    segno.make(uri, error="m").save(buf, kind="svg", scale=5, border=2, dark="#0f172a", xmldecl=False)
+    return nocache(JSONResponse({"secret": sec, "uri": uri, "qr": buf.getvalue().decode()}))
+
+
+@app.post("/api/admin/totp/enable")
+async def admin_totp_enable(req: Request):
+    who = require_admin(req)
+    d = _totp_get()
+    st = totp_check(d.get("pending", ""), (await req.json()).get("code"))
+    if not st:
+        raise HTTPException(400, "인증 코드가 맞지 않아요. 앱에 보이는 6자리를 넣으세요.")
+    _totp_put({"on": True, "secret": d["pending"], "last": st})
+    audit(who, "관리자 2단계 인증 켜기")
+    return {"ok": True}
+
+
+@app.post("/api/admin/totp/disable")
+async def admin_totp_disable(req: Request):
+    who = require_admin(req)
+    d = _totp_get()
+    if d.get("on") and not totp_check(d.get("secret", ""), (await req.json()).get("code"), d.get("last", 0)):
+        raise HTTPException(400, "인증 코드가 맞지 않아요.")
+    _totp_put({})
+    audit(who, "관리자 2단계 인증 끄기")
+    return {"ok": True}
+
+
+# ---- 4) 한 기기에서만 받기
+def dev_hash(v):
+    return hashlib.sha256(("dev|" + v).encode()).hexdigest()[:24]
+
+
+def device_ok(t, req) -> bool:
+    if not t["one_device"] or is_owner(t, req.cookies):
+        return True
+    d = req.cookies.get("sp_dev", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", d or ""):
+        return False
+    if not t["dev_lock"]:
+        q("UPDATE transfers SET dev_lock=? WHERE id=? AND dev_lock IS NULL", (dev_hash(d), t["id"]))
+        t2 = q("SELECT dev_lock FROM transfers WHERE id=?", (t["id"],), one=True)
+        return t2["dev_lock"] == dev_hash(d)
+    return hmac.compare_digest(t["dev_lock"], dev_hash(d))
+
+
+# ---- 5) 아이폰 사진(HEIC) → JPG 로 받기
+@app.get("/d/{tid}/{fid}/jpg")
+async def dl_jpg(tid: str, fid: int, req: Request):
+    t = live_transfer(tid)
+    if t["kind"] != "files" or not HEIF_OK:
+        raise HTTPException(404)
+    gate(t, req)
+    f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
+    if not f or f["name"].rsplit(".", 1)[-1].lower() not in ("heic", "heif") or f["contig"] < f["size"]:
+        raise HTTPException(404)
+    if f["size"] > 80 * 1024 * 1024:
+        raise HTTPException(413, "사진이 너무 커서 바꿀 수 없어요. 원본으로 받으세요.")
+    first = not is_owner(t, req.cookies)
+    if first and t["max_dl"] and f["downloads"] >= t["max_dl"]:
+        raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
+
+    def conv():
+        from PIL import Image, ImageOps
+        rem = remote_of(t, f)
+        if rem:
+            with tempfile.NamedTemporaryFile(suffix=".heic") as tmp:
+                storage.download_file(rem[0], rem[1], tmp.name)
+                return conv_path(tmp.name)
+        return conv_path(fpath(fid))
+
+    def conv_path(path):
+        from PIL import Image, ImageOps
+        with Image.open(path) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=92, optimize=False)
+            return out.getvalue()
+    try:
+        data = await asyncio.to_thread(conv)
+    except Exception:
+        raise HTTPException(422, "이 사진은 JPG로 바꾸지 못했어요. 원본으로 받으세요.")
+    if first:
+        q("UPDATE files SET downloads=downloads+1 WHERE id=?", (fid,))
+        await log_event(tid, fid, "file", f["name"], meta_of(req), "done")
+    name = f["name"].rsplit(".", 1)[0] + ".jpg"
+    return nocache(Response(data, media_type="image/jpeg", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(name)}))
+
+
+# ---- 7) 내 전송 통계
+@app.get("/api/my/stats")
+def my_stats(req: Request):
+    u = require_user(req)
+    now = int(time.time())
+    m = q("SELECT * FROM user_stats WHERE kakao_id=? AND month=?", (u["kakao_id"], month_key()), one=True)
+    cur = q("""SELECT COUNT(*) n, COALESCE(SUM(total),0) b FROM transfers WHERE owner=? AND expires>?
+               AND (store_id IS NULL OR store_id NOT IN (SELECT id FROM stores WHERE owner=?))""",
+            (u["kakao_id"], now, u["kakao_id"]), one=True)
+    own = bool(active_store(u["kakao_id"]))
+    return nocache(JSONResponse({"month": month_key(), "sent": m["sent"] if m else 0, "bytes": m["bytes"] if m else 0,
+                                 "got": m["got"] if m else 0, "inbox": m["inbox"] if m else 0,
+                                 "active": q("SELECT COUNT(*) c FROM transfers WHERE owner=? AND expires>?", (u["kakao_id"], now), one=True)["c"],
+                                 "stored": cur["b"], "quota": None if own else USER_QUOTA, "own_store": own}))
+
+
+# ---- 10) 받은 사람의 한 줄 답장
+REPLY_MAX = 100
+
+
+@app.post("/api/r/{tid}/reply")
+async def reply(tid: str, req: Request):
+    t = live_transfer(tid)
+    gate(t, req)
+    if is_owner(t, req.cookies):
+        raise HTTPException(400, "내가 보낸 전송에는 답장할 수 없어요.")
+    bot_gate(req, "reply")
+    _diag_limit(req, "reply:" + tid, 3, 3600)
+    text = _clean_line((await req.json()).get("text"), REPLY_MAX + 1)
+    if not text:
+        raise HTTPException(400, "답장을 적어 주세요.")
+    if len(text) > REPLY_MAX:
+        raise HTTPException(400, f"답장은 {REPLY_MAX}자까지 쓸 수 있어요.")
+    device, who = meta_of(req)
+    now = int(time.time())
+    q("INSERT INTO events(tid,fid,kind,name,device,who,state,at) VALUES(?,?,?,?,?,?,?,?)", (tid, None, "reply", text, device, who, "done", now))
+    await notify(tid, {"type": "reply", "tid": tid, "text": text, "device": device, "at": now})
+    try:
+        await push_user(t["owner"], "{device}에서 답장: {text}", tid, device=device, text=text)
+    except Exception as e:  # noqa
+        print("push error:", e)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- 같은 망 직접 전송 (LocalSend 방식)
 # 브라우저는 UDP 멀티캐스트를 못 쓰므로, 같은 공인 IP(IPv6는 /64)를 '같은 망'으로 묶고
 # 서버는 WebRTC 시그널링(offer/answer/ice)과 LocalSend식 요청/수락 메시지만 중계한다.
@@ -3389,7 +3904,7 @@ async def ws_signal(ws: WebSocket):
         tid = ""
     if tid:
         _t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True)
-        if not _t or not unlocked(_t, ws.cookies) or (CLAMD and _t["scan"] == "infected"):
+        if not _t or not unlocked(_t, ws.cookies) or (CLAMD and _t["scan"] == "infected") or not device_ok(_t, ws):
             tid = ""   # 비밀번호를 풀지 않은 받는 사람에게는 직접 전송하지 않음
     # 주변 기기 목록에는 카카오 닉네임을 쓰지 않음 (같은 통신사 공인 IP 를 쓰는 낯선 사람에게 이름이 보이지 않게)
     fmt_, adj_, noun_ = ALIAS_WORDS.get(req_lang(ws), ALIAS_WORDS["en"])

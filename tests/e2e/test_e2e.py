@@ -444,3 +444,64 @@ def test_launcher_first_screen(base, browser):
         _check(p2, lang, f"런처 {lang}", allow_korean=("한국어",)); c2.close()
     c.close()
     assert not errs, errs
+
+
+def test_features10_ui(base, browser):
+    """파일 요청 링크(로그인 없이 올리기) → 요청한 사람 내 전송·통계·답장, 터미널 시트, QR 이미지, 한 기기 옵션"""
+    errs, csp = [], []
+
+    def watch(p):
+        p.on("pageerror", lambda e: errs.append(str(e)))
+        p.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text else None)
+    own = _ctx(browser, "ko-KR", "phone"); op = own.new_page(); watch(op)
+    op.goto(base + "/auth/kakao/login"); op.wait_for_selector("#sendReady:not(.hide)")
+    # 요청 링크 만들기
+    op.click("#acctBtn"); op.click("#mReq"); op.fill("#rqT", "행사 사진 보내 주세요"); op.click("#rqNew button[type=submit]")
+    op.wait_for_selector(".rq-row")
+    link = op.evaluate("document.querySelector('.rq-row [data-c]').getAttribute('data-c')")
+    assert "/u/" in link
+    # 로그인 없는 사람이 올림
+    guest = _ctx(browser, "ko-KR", "phone"); gp = guest.new_page(); watch(gp)
+    gp.goto(link); gp.wait_for_selector("#reqView:not(.hide)")
+    assert "행사 사진" in gp.locator("#rqTitle").inner_text() and not gp.locator("#launch").is_visible()
+    _axe(gp, "요청 링크 화면")
+    gp.set_input_files("#rqInput", [{"name": "photo1.png", "mimeType": "image/png", "buffer": _png("#22aa66")},
+                                     {"name": "memo.txt", "mimeType": "text/plain", "buffer": b"hello" * 200}])
+    gp.fill("#rqName", "김손님"); gp.click("#rqGo")
+    gp.wait_for_selector("#rqDone:not(.hide)", timeout=15000)
+    # 요청한 사람: 내 전송에 '김손님님이 올림', 통계 카드
+    op.goto(base + "/"); op.click('.ltile[data-go="mine"]'); op.wait_for_selector(".mcard")
+    assert op.locator(".mbadge.req").first.inner_text() == "김손님님이 올림"
+    op.wait_for_selector("#mineStats:not(.hide)")
+    assert "요청함으로 받음" in op.locator("#mineStats").inner_text()
+    # 받는 사람이 답장 → 보낸 사람 카드에 보임
+    tid = op.evaluate("document.querySelector('.mcard').getAttribute('data-id')")
+    rp = guest.new_page(); watch(rp); rp.goto(base + "/r/" + tid); rp.wait_for_selector("#rReply:not(.hide)")
+    rp.click("#rReplyQ button >> nth=0"); rp.wait_for_selector("#rReplyDone:has-text('보냈어요')")
+    # 파일 지문: 목록 보기에서 '지문' → SHA-256 시트
+    rp.reload(); rp.wait_for_selector("#rReply:not(.hide)")
+    if rp.locator('button[data-v="list"]').is_visible():
+        rp.click('button[data-v="list"]')
+    rp.wait_for_selector(".shabtn", timeout=10000)
+    rp.click(".shabtn >> nth=0"); rp.wait_for_selector("code.sha")
+    assert len(rp.locator("code.sha").inner_text().strip()) == 64
+    op.reload(); op.click('.ltile[data-go="mine"]'); op.wait_for_selector(".mreply")
+    assert "잘 받았어요" in op.locator(".mreply").first.inner_text()
+    # 터미널에서 보내기 시트: 토큰 받기 → curl 명령
+    op.click("#acctBtn"); op.click("#mCli"); op.click("#cliNew"); op.wait_for_selector("#cliTok")
+    tok = op.locator("#cliTok").inner_text()
+    assert tok.startswith("sp_") and tok in op.locator("#cliCmd").inner_text()
+    import urllib.request as _u
+    rq = _u.Request(base + "/api/cli/hello.txt", data=b"hi from curl", method="PUT", headers={"Authorization": "Bearer " + tok})
+    assert "/r/" in _u.urlopen(rq).read().decode()
+    # 한 기기에서만 + QR 이미지
+    op.goto(base + "/"); op.click('.ltile[data-go="send"]'); op.wait_for_selector("#sendReady:not(.hide)")
+    op.click("#oneSwitch"); assert op.locator("#oneNote").is_visible()
+    op.set_input_files("#fileInput", [{"name": "one.txt", "mimeType": "text/plain", "buffer": b"one device"}])
+    op.wait_for_selector("#sending:not(.hide)")
+    with op.expect_download() as dl:
+        op.click("#sImg")
+    assert dl.value.suggested_filename == "SendPic-QR.png"
+    own.close(); guest.close()
+    assert not errs, errs
+    assert not csp, csp

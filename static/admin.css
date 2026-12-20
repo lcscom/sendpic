@@ -209,3 +209,9 @@ pre.code{background:var(--tile);border:1px solid var(--tile-edge);border-radius:
 .liverow b{color:var(--ink);margin-left:-14px}
 .liverow em{font-style:normal;font-weight:760;color:var(--ink);font-variant-numeric:tabular-nums}
 .live-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px var(--ok-bg)}
+/* 2단계 인증 */
+.totp-setup{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin:10px 0}
+.totp-qr{width:180px;height:180px;background:#fff;border-radius:12px;padding:6px;border:1px solid var(--edge)}
+.totp-qr svg{width:100%;height:100%}
+.totp-setup p{margin:4px 0 8px;font-size:14px}
+code.sha{display:block;padding:10px 12px;border-radius:10px;background:var(--tile);border:1px solid var(--tile-edge);font:500 13px/1.6 ui-monospace,Menlo,Consolas,monospace;word-break:break-all}

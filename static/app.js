@@ -595,10 +595,13 @@
   };
   $("rAll").addEventListener("click", function (e) { if (this.classList.contains("off")) { e.preventDefault(); toast(T("받을 파일을 하나 이상 고르세요"), "warn"); } });
   // 파일 지문(SHA-256): 받은 파일이 보낸 파일과 같은지 직접 확인
+  $("lbSha").onclick = function () { var f = lbList[lbIdx]; if (!f) return; closeLb(); setTimeout(function () { shaSheet(f.id); }, 60); };
   $("rFiles").addEventListener("click", function (e) {
     var b = closest(e.target, ".shabtn"); if (!b || !recvData) return;
     e.preventDefault(); e.stopPropagation();
-    var id = +b.getAttribute("data-id");
+    shaSheet(+b.getAttribute("data-id"));
+  }, true);
+  function shaSheet(id) {
     recvData.files.forEach(function (f) {
       if (f.id !== id) return;
       openSheet("<h3>" + T("파일 지문 (SHA-256)") + '</h3><p class="sub">' + esc(f.name) + '</p><code class="sha">' + esc(f.sha256) + "</code>" +
@@ -607,7 +610,7 @@
         '<div class="row"><button class="btn primary" id="shaCopy">' + T("지문 복사") + "</button></div>");
       $("shaCopy").onclick = function () { copyPlain(f.sha256); toast(T("복사했어요"), "ok"); };
     });
-  }, true);
+  }
   $("rFiles").addEventListener("click", function (e) {
     var b = closest(e.target, ".pvbtn"); if (!b || !recvData) return;
     var id = +b.getAttribute("data-id");
@@ -756,6 +759,8 @@
     ck.textContent = on ? T("골랐어요") : T("고르기");
     $("lbPrev").disabled = lbIdx <= 0; $("lbNext").disabled = lbIdx >= lbList.length - 1;
     var dl = $("lbDl"); dl.href = "/d/" + RECV_TID + "/" + f.id; show(dl, f.left !== 0);
+    var jp = $("lbJpg"); jp.href = "/d/" + RECV_TID + "/" + f.id + "/jpg"; show(jp, !!(f.jpg && C.heicJpg && f.left !== 0));
+    show($("lbSha"), !!f.sha256);
     var canPv = !!f.preview && !recvData.max_downloads;
     show($("lbOrig"), f.media === "image" && canPv);
     if (!fresh && $("lbStage").getAttribute("data-id") === String(f.id)) return;
@@ -2384,6 +2389,7 @@
       var rows = r.items.map(function (x) {
         return '<li class="rq-row"><div class="rq-m"><b>' + esc(x.title || T("제목 없음")) + "</b><span>" + esc(until(x.expires)) + " · " +
           T("{n}번 받음", { n: x.uploads }) + '</span></div><div class="rq-a"><button class="chip" data-c="' + esc(x.link) + '">' + T("링크 복사") + "</button>" +
+          '<button class="chip" data-q="' + esc(x.link) + '" data-t="' + esc(x.title || "") + '">QR</button>' +
           (navigator.share ? '<button class="chip" data-s="' + esc(x.link) + '" data-t="' + esc(x.title || "") + '">' + T("공유하기") + "</button>" : "") +
           '<button class="chip" data-x="' + esc(x.id) + '">' + T("마감") + "</button></div></li>";
       }).join("");
@@ -2402,6 +2408,11 @@
       $("sheet").onclick = function (e) {
         var b = closest(e.target, "button"); if (!b) return;
         if (b.getAttribute("data-c")) { copyPlain(b.getAttribute("data-c")); toast(T("링크를 복사했어요"), "ok"); }
+        else if (b.getAttribute("data-q")) {   // 행사장·게시판에 붙여 두는 QR
+          openSheet("<h3>" + esc(b.getAttribute("data-t") || T("파일 요청 링크")) + '</h3><p class="sub">' + T("이 QR을 찍으면 로그인 없이 나에게 파일을 올릴 수 있어요.") +
+            '</p><img class="rq-qr" alt="QR" src="/api/qr.svg?d=' + encodeURIComponent(b.getAttribute("data-q")) + '"><div class="row"><button class="btn ghost" id="rqBack">' + T("돌아가기") + "</button></div>");
+          $("rqBack").onclick = openRequests;
+        }
         else if (b.getAttribute("data-s")) navigator.share({ title: "SendPic", text: T("여기로 파일을 올려 주세요") + (b.getAttribute("data-t") ? ": " + b.getAttribute("data-t") : ""), url: b.getAttribute("data-s") }).catch(function () { });
         else if (b.getAttribute("data-x")) {
           if (!confirm(T("이 링크를 마감할까요? 더는 올릴 수 없어요. 이미 받은 파일은 그대로예요."))) return;
@@ -2419,6 +2430,8 @@
         openSheet("<h3>" + T("터미널에서 보내기") + '</h3><p class="sub">' + T("서버·노트북 터미널에서 curl 한 줄로 보내고 번호·링크를 바로 받아요. 파일 1개 {mb}MB까지.", { mb: mb }) + "</p>" +
           (tok ? '<p class="hint warn">' + T("토큰은 지금 한 번만 보여요. 안전한 곳에 적어 두세요.") + '</p><code class="sha" id="cliTok">' + esc(tok) + "</code>" : "") +
           '<code class="sha cmd" id="cliCmd">' + esc(cmd) + "</code>" +
+          '<p class="hint">' + T("더 큰 파일·여러 파일은 스크립트로 조각내어 보내요 (끊겨도 조각마다 다시 시도).") + '</p><code class="sha cmd">' +
+          esc("curl -fsSL " + BASE + "/sendpic.sh -o sendpic && chmod +x sendpic\nSENDPIC_TOKEN=" + (tok || "토큰") + " ./sendpic 큰파일.zip 사진.jpg") + "</code>" +
           '<p class="hint mono">' + T("보관 시간 줄이기: 주소 끝에 ?hours=1") + "<br>" + T("JSON 으로 받기: -H \"Accept: application/json\"") + "</p>" +
           '<div class="row">' + (tok ? '<button class="btn primary" id="cliCopy">' + T("명령 복사") + "</button>" : "") +
           '<button class="btn ' + (tok ? "ghost" : "primary") + '" id="cliNew">' + (st.has || tok ? T("토큰 새로 받기") : T("토큰 받기")) + "</button>" +

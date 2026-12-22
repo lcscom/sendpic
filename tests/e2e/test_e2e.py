@@ -460,6 +460,9 @@ def test_features10_ui(base, browser):
     op.wait_for_selector(".rq-row")
     link = op.evaluate("document.querySelector('.rq-row [data-c]').getAttribute('data-c')")
     assert "/u/" in link
+    op.click(".rq-row [data-q]"); op.wait_for_selector("img.rq-qr")                      # 요청 링크 QR
+    assert op.evaluate("new Promise(function(ok){var i=document.querySelector('img.rq-qr'); if(i.complete) ok(i.naturalWidth>0); else {i.onload=function(){ok(true)}; i.onerror=function(){ok(false)}}})")
+    op.click("#rqBack"); op.wait_for_selector(".rq-row")
     # 로그인 없는 사람이 올림
     guest = _ctx(browser, "ko-KR", "phone"); gp = guest.new_page(); watch(gp)
     gp.goto(link); gp.wait_for_selector("#reqView:not(.hide)")
@@ -483,6 +486,11 @@ def test_features10_ui(base, browser):
     if rp.locator('button[data-v="list"]').is_visible():
         rp.click('button[data-v="list"]')
     rp.wait_for_selector(".shabtn", timeout=10000)
+    # 사진 크게 보기에서도 지문
+    if rp.locator('button[data-v="grid"]').is_visible():
+        rp.click('button[data-v="grid"]'); rp.click(".tile >> nth=0"); rp.wait_for_selector("#lb:not(.hide)")
+        rp.click("#lbSha"); rp.wait_for_selector("code.sha"); assert not rp.locator("#lb").is_visible()
+        rp.keyboard.press("Escape"); rp.reload(); rp.wait_for_selector("#rReply:not(.hide)"); rp.click('button[data-v="list"]')
     rp.click(".shabtn >> nth=0"); rp.wait_for_selector("code.sha")
     assert len(rp.locator("code.sha").inner_text().strip()) == 64
     op.reload(); op.click('.ltile[data-go="mine"]'); op.wait_for_selector(".mreply")

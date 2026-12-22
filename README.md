@@ -57,6 +57,7 @@
 | 옛 브라우저 호환 | `tools/css_compat.py` 가 Chrome 70(Android 8 WebView)·iOS 12~14 에서 깨지는 CSS(대체 없는 clamp/min/max, flex gap, inset, aspect-ratio, :focus-visible 묶음)를 CI 에서 막고, flex gap 대체 여백을 `@supports not (inset:0)` 블록으로 자동 생성(`--write`). `--simulate` 로 옛 브라우저가 보는 CSS 를 만들어 브라우저 테스트. `interactive-widget` 뷰포트 값은 크롬 계열에만 |
 | 파일 요청 링크 | 계정 메뉴 > 파일 요청 링크: 제목·기간(하루/7일/30일)으로 링크(`/u/…`)를 만들면, 받은 사람이 로그인 없이 나에게 파일을 올림. 올라오면 내 전송에 '○○님이 올림'으로 들어오고 알림. 업로드는 전송별 서명 토큰으로만, 다 올린 뒤에는 막힘. 마감 버튼 |
 | 터미널에서 보내기 | 계정 메뉴 > 터미널에서 보내기: 개인 토큰(한 번만 표시, SHA-256 으로 저장) → `curl -T 파일 -H "Authorization: Bearer 토큰" https://s.withpic.app/api/cli/` 한 줄로 번호·링크. 파일 1개 95MB까지(Cloudflare 요청 한도), `?hours=1`, JSON 응답 |
+| 터미널 큰 파일 | `curl -fsSL https://s.withpic.app/sendpic.sh -o sendpic && chmod +x sendpic` → `SENDPIC_TOKEN=sp_… ./sendpic [-H 시간] 파일…`: 여러 파일·95MB 넘는 파일을 조각으로 올리고(조각마다 6번 재시도) 번호·링크 출력. curl·dd 만 필요. 관리자 > 사용자에서 '토큰·요청 링크 끊기'(차단 시 자동) |
 | 관리자 2단계 인증 | 관리자 > 시스템 > 2단계 인증: 인증 앱(OTP, RFC 6238) QR 연결. 켜면 비밀번호 로그인에 6자리 코드 필요, 같은 코드 재사용 거절 |
 | 한 기기에서만 | 보내기 옵션: 링크가 퍼져도 처음 연 기기 1대에서만 받기(기기 쿠키 해시로 고정). 썸네일·미리보기·ZIP·직접 전송까지 적용, 보낸 사람 본인은 늘 가능 |
 | HEIC → JPG | 받기 목록에서 아이폰 사진(HEIC)을 'JPG'로 바로 받기 (서버 변환, 회전 보정) |

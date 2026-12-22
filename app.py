@@ -3018,12 +3018,14 @@ def admin_users(req: Request):
     now = int(time.time())
     rows = q("""SELECT u.*, (SELECT COUNT(*) FROM transfers t WHERE t.owner=u.kakao_id AND t.expires>?) n,
                        (SELECT COALESCE(SUM(total),0) FROM transfers t WHERE t.owner=u.kakao_id AND t.expires>?) bytes,
-                       (SELECT COUNT(*) FROM reports r WHERE r.owner=u.kakao_id) rep
-                FROM users u ORDER BY u.last_login DESC LIMIT 1000""", (now, now))
+                       (SELECT COUNT(*) FROM reports r WHERE r.owner=u.kakao_id) rep,
+                       (SELECT COUNT(*) FROM requests x WHERE x.owner=u.kakao_id AND x.active=1 AND x.expires>?) reqs
+                FROM users u ORDER BY u.last_login DESC LIMIT 1000""", (now, now, now))
     return nocache(JSONResponse({"items": [{"kakao_id": r["kakao_id"], "nickname": r["nickname"], "image": r["image"],
                                             "created": r["created"], "last_login": r["last_login"],
                                             "transfers": r["n"], "bytes": r["bytes"], "reports": r["rep"],
                                             "blocked": bool(r["blocked"]), "ad_free": bool(r["ad_free"]), "picks": r["picks"],
+                                            "token": bool(r["api_token"]), "requests": r["reqs"],
                                             "admin": r["kakao_id"] in ADMIN_IDS,
                                             "allowed": (not ALLOWED_IDS) or r["kakao_id"] in ALLOWED_IDS} for r in rows],
                                  "allowlist": bool(ALLOWED_IDS)}))
@@ -3038,6 +3040,13 @@ async def admin_user_update(kid: str, req: Request):
     me = user_from_cookies(req.cookies)
     if body.get("blocked") and who.startswith("kakao:") and me and me["kakao_id"] == kid:
         raise HTTPException(400, "자기 자신은 차단할 수 없어요.")
+    if body.get("revoke_access"):   # 터미널 토큰 끊기 + 열린 파일 요청 링크 모두 마감 (악용·분실 대응)
+        q("UPDATE users SET api_token=NULL WHERE kakao_id=?", (kid,))
+        q("UPDATE requests SET active=0 WHERE owner=?", (kid,))
+        audit(who, "토큰·요청 링크 끊기", kid)
+    if body.get("blocked"):         # 차단하면 토큰·요청 링크도 함께 끊음
+        q("UPDATE users SET api_token=NULL WHERE kakao_id=?", (kid,))
+        q("UPDATE requests SET active=0 WHERE owner=?", (kid,))
     for col in ("blocked", "ad_free"):
         if col in body:
             q(f"UPDATE users SET {col}=? WHERE kakao_id=?", (1 if body[col] else 0, kid))
@@ -3463,7 +3472,8 @@ def up_auth(tid, req: Request):
         if t and t["via_req"] and t["status"] == "uploading" and hmac.compare_digest(tok, up_token(tid)):
             return t
         raise HTTPException(403, "업로드 권한이 없어요. 처음부터 다시 올려 주세요.")
-    return owned(tid, require_user(req))
+    tu = token_user(req, must=False)      # 터미널(sendpic.sh): Bearer 토큰의 주인
+    return owned(tid, tu or require_user(req))
 
 
 def live_request(rid):
@@ -3585,16 +3595,85 @@ def token_del(req: Request):
     return {"ok": True}
 
 
-@app.put("/api/cli/{name:path}")
-async def cli_upload(name: str, req: Request):
-    """curl -T 파일 -H "Authorization: Bearer 토큰" https://…/api/cli/ → 번호·링크를 글자로 돌려줌"""
+def token_user(req: Request, must=True):
+    """Authorization: Bearer sp_… 토큰의 주인 (터미널 보내기 전용)"""
     auth = req.headers.get("authorization", "")
     tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     u = q("SELECT * FROM users WHERE api_token=?", (_tok_hash(tok),), one=True) if tok.startswith("sp_") else None
     if not u:
+        if not must:
+            return None
         raise HTTPException(401, "토큰이 맞지 않아요. 계정 메뉴 > 터미널에서 보내기에서 새로 받으세요.")
     if u["blocked"]:
         raise HTTPException(403, "이용이 제한된 계정이에요. 문의처로 연락해 주세요.")
+    return u
+
+
+def cli_result(req, tid, names, ttl_end, sha=None):
+    """터미널에 찍을 결과: 번호·링크·보관 기한 (Accept: application/json 이면 JSON)"""
+    pin = issue_pin(tid)
+    link = f"{BASE_URL}/r/{tid}"
+    if "json" in req.headers.get("accept", ""):
+        return {"id": tid, "link": link, "pin": pin["pin"], "pin_ttl": PIN_TTL, "expires": ttl_end, "sha256": sha}
+    lang = req_lang(req)
+    exp = time.strftime("%m-%d %H:%M", time.localtime(ttl_end))
+    return Response(tr(lang, "보냈어요: {name}", name=names) + "\n"
+                    + tr(lang, "번호 {pin} ({s}초 동안)", pin=pin["pin"], s=PIN_TTL) + "\n"
+                    + tr(lang, "링크 {link}", link=link) + "\n"
+                    + tr(lang, "{at}까지 보관", at=exp) + "\n", media_type="text/plain; charset=utf-8")
+
+
+# 큰 파일·여러 파일: sendpic.sh 가 begin → 조각 PUT(기존 업로드 주소, 이어 올리기) → finish 순서로 부름
+@app.get("/sendpic.sh")
+def cli_script():
+    body = (STATIC_DIR / "sendpic.sh").read_text(encoding="utf-8").replace("__BASE__", BASE_URL)
+    return Response(body, media_type="text/x-shellscript; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/cli/begin")
+async def cli_begin(req: Request):
+    """줄마다 '크기<TAB>이름' → 'T 전송ID 조각크기' 한 줄 + 파일마다 'F 파일ID 크기' (셸에서 읽기 쉬운 글자 형식)"""
+    u = token_user(req)
+    rate_check(u)
+    files = []
+    for line in (await req.body()).decode("utf-8", "replace").splitlines():
+        if "\t" not in line:
+            continue
+        sz, nm = line.split("\t", 1)
+        if not sz.strip().isdigit():
+            raise HTTPException(400, "파일 크기가 숫자가 아니에요.")
+        files.append({"name": nm.strip(), "size": int(sz)})
+    if not files:
+        raise HTTPException(400, "보낼 파일이 없어요.")
+    total = check_space(u, files)
+    hours = req.query_params.get("hours")
+    base_ttl = min(TTL_SEC, BIG_TTL) if is_big(total) else TTL_SEC
+    ttl = max(600, min(int(float(hours) * 3600) if hours else base_ttl, base_ttl))
+    now, tid = int(time.time()), secrets.token_urlsafe(16)
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,big_since,store_id) VALUES(?,?,?,?,?,?,?,?,?)",
+      (tid, u["kakao_id"], now, now + ttl, "uploading", total, 0, now if is_big(total) else None, choose_store(u)))
+    made = insert_files(tid, files)
+    bump("transfers"); bump("bytes", total); bump_user(u["kakao_id"], sent=1, bytes=total)
+    out = f"T {tid} {CHUNK_SIZE}\n" + "".join(f"F {m['id']} {f['size']}\n" for m, f in zip(made, files))
+    return Response(out, media_type="text/plain; charset=utf-8")
+
+
+@app.post("/api/cli/finish/{tid}")
+async def cli_finish(tid: str, req: Request):
+    u = token_user(req)
+    t = owned(tid, u)
+    r = await complete(tid, req)
+    if isinstance(r, dict) and not r.get("ok"):
+        return r
+    names = [f["name"] for f in q("SELECT name FROM files WHERE tid=? ORDER BY id", (tid,))]
+    label = names[0] if len(names) == 1 else tr(req_lang(req), "{name} 외 {n}개", name=names[0], n=len(names) - 1)
+    return cli_result(req, tid, label, t["expires"])
+
+
+@app.put("/api/cli/{name:path}")
+async def cli_upload(name: str, req: Request):
+    """curl -T 파일 -H "Authorization: Bearer 토큰" https://…/api/cli/ → 번호·링크를 글자로 돌려줌"""
+    u = token_user(req)
     try:
         size = int(req.headers.get("content-length", ""))
     except ValueError:
@@ -3631,16 +3710,7 @@ async def cli_upload(name: str, req: Request):
     if CLAMD:
         q("UPDATE transfers SET scan='pending' WHERE id=?", (tid,))
         task = asyncio.create_task(scan_transfer(tid)); _bg_tasks.add(task); task.add_done_callback(_bg_tasks.discard)
-    pin = issue_pin(tid)
-    link = f"{BASE_URL}/r/{tid}"
-    exp = time.strftime("%m-%d %H:%M", time.localtime(now + ttl))
-    if "json" in req.headers.get("accept", ""):
-        return {"id": tid, "link": link, "pin": pin["pin"], "pin_ttl": PIN_TTL, "expires": now + ttl, "sha256": h.hexdigest()}
-    lang = req_lang(req)
-    return Response(tr(lang, "보냈어요: {name}", name=fname) + "\n"
-                    + tr(lang, "번호 {pin} ({s}초 동안)", pin=pin["pin"], s=PIN_TTL) + "\n"
-                    + tr(lang, "링크 {link}", link=link) + "\n"
-                    + tr(lang, "{at}까지 보관", at=exp) + "\n", media_type="text/plain; charset=utf-8")
+    return cli_result(req, tid, fname, now + ttl, h.hexdigest())
 
 
 # ---- 3) 관리자 2단계 인증 (TOTP, RFC 6238)

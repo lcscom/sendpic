@@ -166,3 +166,34 @@ def test_reply(user, mod):
     assert mine["replies"][-1]["text"] == "잘 받았어요 👍"
     ev = user.get(f"/api/transfers/{t['id']}/events").json()["events"]
     assert any(e["kind"] == "reply" for e in ev)
+
+
+# ---------------------------------------------------------------- 터미널: 큰 파일·여러 파일 (조각 업로드) + 관리자 끊기
+def test_cli_chunked_and_admin_revoke(user, mod):
+    tok = user.post("/api/me/token").json()["token"]
+    H = {"Authorization": "Bearer " + tok}
+    cs = mod.CHUNK_SIZE
+    a, b = b"A" * (cs + 123), b"hello"
+    with _new(mod) as c:
+        assert c.post("/api/cli/begin", content="5\tx.txt\n").status_code == 401
+        plan = c.post("/api/cli/begin", content=f"{len(a)}\tbig.bin\n{len(b)}\tnote.txt\n", headers=H).text.split("\n")
+        _, tid, got_cs = plan[0].split(); fids = [int(l.split()[1]) for l in plan[1:] if l.startswith("F ")]
+        assert int(got_cs) == cs and len(fids) == 2
+        assert c.post(f"/api/cli/finish/{tid}", headers=H).status_code == 400          # 아직 다 안 올림
+        assert c.put(f"/api/transfers/{tid}/files/{fids[0]}/chunks/0", content=a[:cs], headers=H).status_code == 200
+        assert c.put(f"/api/transfers/{tid}/files/{fids[0]}/chunks/1", content=a[cs:], headers=H).status_code == 200
+        assert c.put(f"/api/transfers/{tid}/files/{fids[1]}/chunks/0", content=b, headers={"Authorization": "Bearer sp_nope"}).status_code == 401
+        assert c.put(f"/api/transfers/{tid}/files/{fids[1]}/chunks/0", content=b, headers=H).status_code == 200
+        r = c.post(f"/api/cli/finish/{tid}", headers=H)
+        assert r.status_code == 200 and "big.bin 외 1개" in r.text and f"/r/{tid}" in r.text
+        assert c.get(f"/d/{tid}/{fids[0]}").content == a
+        s = c.get("/sendpic.sh")
+        assert s.status_code == 200 and "__BASE__" not in s.text and "/api/cli/begin" in s.text
+        # 관리자가 끊으면 토큰·요청 링크 모두 무효
+        rid = user.post("/api/requests", json={"title": "x"}).json()["id"]
+        assert _admin(c).status_code == 200
+        me = [u for u in c.get("/api/admin/users").json()["items"] if u["token"]][0]
+        assert me["requests"] >= 1
+        assert c.patch(f"/api/admin/users/{me['kakao_id']}", json={"revoke_access": True}).status_code == 200
+        assert c.post("/api/cli/begin", content="5\tx.txt\n", headers=H).status_code == 401
+        assert c.get(f"/api/req/{rid}").status_code == 404

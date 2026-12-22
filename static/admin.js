@@ -466,17 +466,23 @@
       row: function (u) {
         return '<li>' + (u.image ? '<img class="av" src="' + esc(u.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="av"></span>') +
           '<div class="m"><div class="t">' + esc(u.nickname) + (u.admin ? '<span class="badge blue">관리자</span>' : "") + (u.blocked ? '<span class="badge red">차단</span>' : "") +
-          (u.ad_free ? '<span class="badge green">광고 없음</span>' : "") + '<span class="badge blue">' + num(u.picks) + "픽</span>" + (u.allowed ? "" : '<span class="badge">허용 목록 밖</span>') + (u.reports ? '<span class="badge red">신고 ' + u.reports + "</span>" : "") +
+          (u.ad_free ? '<span class="badge green">광고 없음</span>' : "") + '<span class="badge blue">' + num(u.picks) + "픽</span>" + (u.token ? '<span class="badge">터미널 토큰</span>' : "") + (u.requests ? '<span class="badge">요청 링크 ' + u.requests + "</span>" : "") + (u.allowed ? "" : '<span class="badge">허용 목록 밖</span>') + (u.reports ? '<span class="badge red">신고 ' + u.reports + "</span>" : "") +
           '</div><div class="s">' + esc(u.kakao_id) + " · 보관 " + u.transfers + "건 " + size(u.bytes) + " · 최근 로그인 " + ago(u.last_login) + " · 가입 " + dt(u.created).slice(0, 10) +
           '</div></div><div class="acts"><button class="chip" data-k="' + esc(u.kakao_id) + '" data-a="picks" data-n="' + esc(u.nickname) + '" data-p="' + u.picks + '">픽 지급</button>' +
           '<button class="chip" data-k="' + esc(u.kakao_id) + '" data-a="ad_free" data-v="' + (u.ad_free ? 0 : 1) + '">' + (u.ad_free ? "광고 다시 보이기" : "광고 없음") +
           '</button><button class="chip' + (u.blocked ? "" : " red") + '" data-k="' + esc(u.kakao_id) + '" data-a="blocked" data-v="' + (u.blocked ? 0 : 1) + '">' + (u.blocked ? "차단 풀기" : "차단") +
-          '</button>' + (u.transfers ? '<button class="chip red" data-k="' + esc(u.kakao_id) + '" data-a="purge" data-n="' + esc(u.nickname) + '" data-c="' + u.transfers + '">전송 모두 삭제</button>' : "") + "</div></li>";
+          '</button>' + (u.token || u.requests ? '<button class="chip" data-k="' + esc(u.kakao_id) + '" data-a="revoke" data-n="' + esc(u.nickname) + '">토큰·요청 링크 끊기</button>' : "") +
+          (u.transfers ? '<button class="chip red" data-k="' + esc(u.kakao_id) + '" data-a="purge" data-n="' + esc(u.nickname) + '" data-c="' + u.transfers + '">전송 모두 삭제</button>' : "") + "</div></li>";
       },
       click: function (e, reload) {
         var b = e.target.closest("[data-a]"); if (!b) return;
         var kid = b.getAttribute("data-k"), a = b.getAttribute("data-a"), body = {};
         var go = function () { api("PATCH", "/api/admin/users/" + kid, body).then(function () { toast("바꿨어요"); reload(); }).catch(function (er) { toast(er.message); }); };
+        if (a === "revoke") {
+          body.revoke_access = true;
+          confirmSheet(b.getAttribute("data-n") + "님의 토큰·요청 링크 끊기", "터미널 토큰을 못 쓰게 하고 열려 있는 파일 요청 링크를 모두 마감해요. 이미 받은 파일은 그대로예요.", "끊기").then(function (ok) { if (ok) go(); });
+          return;
+        }
         if (a === "picks") { grantPicks(kid, b.getAttribute("data-n"), +b.getAttribute("data-p"), reload); return; }
         if (a === "purge") {
           body.purge = true;

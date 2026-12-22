@@ -5,6 +5,9 @@ LANGS = ["ko", "en", "zh", "ja", "es"]
 
 # 서버가 보내는 사용자용 오류 메시지 (한국어 템플릿과 맞춰 응답 직전에 번역)
 SERVER_KEYS = [
+    '파일 크기가 숫자가 아니에요.',
+    '보낼 파일이 없어요.',
+    '{name} 외 {n}개',
     '업로드 권한이 없어요. 처음부터 다시 올려 주세요.',
     '없거나 마감된 파일 요청이에요.',
     '파일 요청은 동시에 {n}개까지 열 수 있어요.',
@@ -90,6 +93,12 @@ BLOCK_PARTS = [
 ]
 
 CATALOG = {
+    '더 큰 파일·여러 파일은 스크립트로 조각내어 보내요 (끊겨도 조각마다 다시 시도).': ('For bigger or multiple files, use the script: it uploads in chunks and retries each chunk.', '更大的文件或多个文件请用脚本分片发送（中断时逐片重试）。', '大きいファイルや複数ファイルはスクリプトで分割して送ります（切れても分割ごとに再試行）。', 'Para archivos más grandes o varios, usa el script: sube por partes y reintenta cada una.'),
+    '돌아가기': ('Back', '返回', '戻る', 'Volver'),
+    '이 QR을 찍으면 로그인 없이 나에게 파일을 올릴 수 있어요.': ('Scan this QR to upload files to me without logging in.', '扫描此二维码即可无需登录向我上传文件。', 'このQRを読み取ると、ログインなしで私にファイルを送れます。', 'Escanea este QR para subirme archivos sin iniciar sesión.'),
+    '파일 크기가 숫자가 아니에요.': ("The file size isn't a number.", '文件大小不是数字。', 'ファイルサイズが数値ではありません。', 'El tamaño del archivo no es un número.'),
+    '보낼 파일이 없어요.': ('There are no files to send.', '没有要发送的文件。', '送るファイルがありません。', 'No hay archivos que enviar.'),
+    '{name} 외 {n}개': ('{name} and {n} more', '{name} 等 {n} 个', '{name} ほか{n}件', '{name} y {n} más'),
     '30일': ('30 days', '30 天', '30日', '30 días'),
     '7일': ('7 days', '7 天', '7日', '7 días'),
     'JSON 으로 받기: -H "Accept: application/json"': ('Get JSON: -H "Accept: application/json"', '返回 JSON：-H "Accept: application/json"', 'JSONで受け取る：-H "Accept: application/json"', 'Recibir JSON: -H "Accept: application/json"'),

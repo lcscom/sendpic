@@ -1064,6 +1064,8 @@ html.kb .cells span{height:52px;font-size:26px}
 html.kb .pin-paste{padding:8px;margin:0 0 8px}
 html.kb .btn{min-height:44px;font-size:15px}
 
+.rq-qr{display:block;width:240px;height:240px;margin:14px auto;background:#fff;border-radius:16px;padding:8px}
+
 /* >>> flex-gap 대체 (tools/css_compat.py --write 가 만듦. 직접 고치지 마세요) */
 @supports not (inset:0){
 .foot-links>*{margin-right:10px;margin-bottom:10px}

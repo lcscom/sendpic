@@ -765,7 +765,7 @@
     var jp = $("lbJpg"); jp.href = "/d/" + RECV_TID + "/" + f.id + "/jpg"; show(jp, !!(f.jpg && C.heicJpg && f.left !== 0));
     show($("lbSha"), !!f.sha256);
     var canPv = !!f.preview && !recvData.max_downloads;
-    show($("lbOrig"), f.media === "image" && canPv);
+    show($("lbOrig"), f.media === "image" && canPv && !f.jpg);   // HEIC 원본은 대부분의 브라우저가 못 열어 JPG 로 안내
     if (!fresh && $("lbStage").getAttribute("data-id") === String(f.id)) return;
     var st = $("lbStage"); st.setAttribute("data-id", f.id);
     if (f.contig < f.size) st.innerHTML = '<p class="lb-msg">' + T("아직 올라오는 중이에요 ({pct}%)", { pct: Math.floor(f.contig * 100 / Math.max(1, f.size)) }) + "</p>";
@@ -2314,7 +2314,7 @@
   // ---------------------------------------------------------- 요청 링크로 온 사람의 올리기 화면 (로그인 없음)
   function reqBoot(rid) {
     show($("home"), false); show($("reqView"), true);
-    var picked = [], info = null, busy = false;
+    var picked = [], info = null, busy = false, resume = null;
     api("GET", "/api/req/" + rid).then(function (r) {
       info = r;
       $("rqWho").textContent = T("{name}님이 파일을 요청했어요", { name: r.owner });
@@ -2342,33 +2342,49 @@
     $("rqMore").onclick = function () { picked = []; paint(); show($("rqDone"), false); show($("rqPick"), true); show($("rqGo"), true); };
     $("rqGo").onclick = function () {
       if (!picked.length || busy || !info) return;
-      busy = true; paint(); show($("rqProg"), true);
-      var files = picked.slice(), total = 0, sent = 0;
+      busy = true; paint(); show($("rqProg"), true); keepAwake(true);
+      var files = picked.slice(), total = 0, sig = files.map(function (f) { return f.name + "|" + f.size + "|" + f.lastModified; }).join("\n");
       files.forEach(function (f) { total += f.size; });
-      api("POST", "/api/req/" + rid + "/transfers", { name: $("rqName").value, note: $("rqNote").value,
-        files: files.map(function (f) { return { name: f.name, size: f.size, chunk_size: info.chunk_size }; }) }).then(function (t) {
-        var jobs = [];
-        t.files.forEach(function (tf, i) {
-          var cs = tf.chunk_size || info.chunk_size, n = Math.max(1, Math.ceil(files[i].size / cs));
-          for (var c = 0; c < n; c++) jobs.push({ f: files[i], fid: tf.id, c: c, cs: cs });
-        });
-        function step(k) {
-          if (k >= jobs.length) return Promise.resolve();
-          var j = jobs[k], blob = j.f.slice(j.c * j.cs, Math.min(j.f.size, (j.c + 1) * j.cs));
-          return putReq(t, j, blob, 0).then(function () {
-            sent += blob.size; var pct = total ? Math.floor(sent * 100 / total) : 100;
-            $("rqBar").style.width = pct + "%"; $("rqPct").textContent = T("올리는 중 {pct}% ({size})", { pct: pct, size: size(sent) });
-            return step(k + 1);
+      // 끊겨서 다시 누르면 같은 전송에 남은 조각만 이어서 올림
+      var begin = resume && resume.sig === sig ? Promise.resolve(resume) :
+        api("POST", "/api/req/" + rid + "/transfers", { name: $("rqName").value, note: $("rqNote").value,
+          files: files.map(function (f) { return { name: f.name, size: f.size, chunk_size: info.chunk_size }; }) }).then(function (t) {
+          var jobs = [];
+          t.files.forEach(function (tf, i) {
+            var cs = tf.chunk_size || info.chunk_size, n = Math.ceil(files[i].size / cs);
+            for (var c = 0; c < n; c++) jobs.push({ f: files[i], fid: tf.id, c: c, cs: cs });
           });
-        }
-        return step(0).then(function () {
-          return fetch("/api/transfers/" + t.id + "/complete", { method: "POST", credentials: "same-origin", headers: { "X-SP-Up": t.up } })
-            .then(function (r) { if (!r.ok) throw new Error(T("마무리하지 못했어요. 다시 올려 주세요.")); });
+          resume = { sig: sig, t: t, jobs: jobs, sent: 0 };
+          return resume;
         });
+      begin.then(function (R) {
+        var next = 0, failed = null;
+        function draw() {
+          var pct = total ? Math.floor(R.sent * 100 / total) : 100;
+          $("rqBar").style.width = pct + "%"; $("rqPct").textContent = T("올리는 중 {pct}% ({size})", { pct: pct, size: size(R.sent) });
+        }
+        function lane() {
+          while (next < R.jobs.length && R.jobs[next].ok) next++;
+          if (failed || next >= R.jobs.length) return Promise.resolve();
+          var j = R.jobs[next++], blob = j.f.slice(j.c * j.cs, Math.min(j.f.size, (j.c + 1) * j.cs));
+          return putReq(R.t, j, blob, 0).then(function () { j.ok = true; R.sent += blob.size; draw(); return lane(); },
+            function (e) { failed = failed || e; });
+        }
+        draw();
+        return Promise.all([lane(), lane(), lane()]).then(function () {
+          if (failed) throw failed;
+          return fetch("/api/transfers/" + R.t.id + "/complete", { method: "POST", credentials: "same-origin", headers: { "X-SP-Up": R.t.up } });
+        }).then(function (r) { if (!r.ok) throw new Error(T("마무리하지 못했어요. 다시 올려 주세요.")); });
       }).then(function () {
-        picked = []; busy = false; paint(); show($("rqProg"), false); show($("rqPick"), false); show($("rqGo"), false); show($("rqDone"), true);
-      }).catch(function (e) { busy = false; paint(); show($("rqProg"), false); toast(e.message || T("올리지 못했어요")); });
+        resume = null; picked = []; busy = false; keepAwake(false); paint(); show($("rqProg"), false); show($("rqPick"), false); show($("rqGo"), false); show($("rqDone"), true);
+      }).catch(function (e) {
+        busy = false; keepAwake(false); paint(); show($("rqProg"), false);
+        if (e.status === 403 || e.status === 404) resume = null;      // 전송이 없어졌으면 처음부터
+        else if (resume && resume.sent) $("rqGo").textContent = T("이어서 올리기");
+        toast(e.message || T("올리지 못했어요"));
+      });
     };
+    window.addEventListener("beforeunload", function (e) { if (busy) { e.preventDefault(); e.returnValue = ""; } });
     function putReq(t, j, blob, tries) {
       var url = "/api/transfers/" + t.id + "/files/" + j.fid + "/chunks/" + j.c;
       var go = function (buf, sha) {

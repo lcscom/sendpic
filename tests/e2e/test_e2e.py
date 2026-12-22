@@ -567,6 +567,49 @@ def test_sendpic_sh_real_run(base, browser, tmp_path):
     c.close()
 
 
+def test_heic_jpg_button_and_resume_upload(base, browser):
+    """크게 보기의 JPG 버튼으로 실제로 받기 + 요청 링크 업로드가 끊긴 뒤 남은 조각만 이어 올리기"""
+    import io
+    import pillow_heif
+    from PIL import Image
+    pillow_heif.register_heif_opener()
+
+    def heic(color):
+        b = io.BytesIO(); Image.new("RGB", (80, 60), color).save(b, format="HEIF"); return b.getvalue()
+    c = _ctx(browser, "ko-KR", "phone"); pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    pg.set_input_files("#fileInput", [{"name": f"IMG_{i}.HEIC", "mimeType": "image/heic", "buffer": heic(col)} for i, col in enumerate(("#c33", "#3c3"))])
+    pg.wait_for_selector("#sending:not(.hide)"); pg.wait_for_timeout(1500)
+    tid = pg.evaluate("fetch('/api/my').then(function(r){return r.json()}).then(function(j){return j.items.filter(function(x){return x.first==='IMG_0.HEIC'})[0].id})")
+    pg.goto(base + "/r/" + tid); pg.wait_for_selector(".tile"); pg.click(".tile >> nth=0"); pg.wait_for_selector("#lbJpg:not(.hide)")
+    with pg.expect_download() as dl:
+        pg.click("#lbJpg")
+    assert dl.value.suggested_filename.endswith(".jpg")
+    with Image.open(dl.value.path()) as im:
+        assert im.format == "JPEG" and im.size == (80, 60)
+    # 요청 링크: 조각 몇 개가 거절되면 멈추고, 다시 누르면 남은 것만
+    rid = pg.evaluate("fetch('/api/requests',{method:'POST',headers:{'Content-Type':'application/json'},body:'{\"title\":\"r\"}'}).then(function(r){return r.json()}).then(function(j){return j.id})")
+    g = browser.new_context(viewport={"width": 375, "height": 740}, locale="ko-KR", service_workers="block"); gp = g.new_page()
+    st = {"block": True, "puts": 0, "made": 0}
+
+    def chunk(r):
+        st["puts"] += 1
+        if st["block"] and not r.request.url.endswith("/chunks/0"):
+            return r.fulfill(status=400, content_type="application/json", body='{"detail":"끊김"}')
+        r.continue_()
+    g.route("**/chunks/*", chunk)
+    gp.on("request", lambda r: st.__setitem__("made", st["made"] + 1) if r.url.endswith("/transfers") else None)
+    gp.goto(base + "/u/" + rid); gp.wait_for_function("document.getElementById('rqLimit').textContent")
+    gp.set_input_files("#rqInput", [{"name": "v.bin", "mimeType": "application/octet-stream", "buffer": os.urandom(20 * 1024 * 1024)}])
+    gp.click("#rqGo"); gp.wait_for_selector("#rqGo:has-text('이어서 올리기')", timeout=20000)
+    st["total"] = -(-20 * 1024 * 1024 // gp.evaluate("(r) => fetch('/api/req/'+r).then(function(x){return x.json()}).then(function(j){return j.chunk_size})", rid))
+    before = st["puts"]; st["block"] = False
+    gp.click("#rqGo"); gp.wait_for_selector("#rqDone:not(.hide)", timeout=20000)
+    assert st["made"] == 1 and 0 < st["puts"] - before <= st["total"] - 1, st        # 새 전송 없이, 이미 올린 조각은 빼고
+    c.close(); g.close()
+    assert not errs, errs
+
+
 def test_zz_leave_account(base, browser):
     """회원 탈퇴: 확인을 체크해야 눌리고, 탈퇴하면 로그아웃되고 파일이 사라짐. 개인정보처리방침에서도 바로 감"""
     c = _ctx(browser, "ko-KR", "phone"); pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))

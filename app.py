@@ -363,9 +363,37 @@ def auto_backup():
     if not name.exists():
         tmp = name.with_suffix(".tmp")
         backup_to(tmp)
+        c = sqlite3.connect(tmp)
+        ok = c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"      # 못 쓰는 백업을 남기지 않음
+        c.close()
+        if not ok:
+            tmp.unlink(missing_ok=True)
+            print("[sendpic] 경고: DB 백업이 무결성 검사를 통과하지 못했어요", flush=True)
+            return
         tmp.replace(name)
     for old in sorted(BACKUP_DIR.glob("sendpic-*.db"))[:-keep]:
         old.unlink(missing_ok=True)
+    offsite_backup(name, keep)
+
+
+def offsite_backup(path, keep) -> dict:
+    """공용 저장소(R2·S3)가 연결돼 있으면 백업을 암호화해 버킷에도 보관 — VM 이 통째로 사라져도 복구"""
+    c = store_conf(active_store(ADMIN_STORE))
+    if not c:
+        return {}
+    st = _read_setting_json("_offsite") or {}
+    if st.get("name") == path.name and st.get("ok") and st.get("bucket") == c["bucket"]:
+        return st
+    st = {"name": path.name, "bucket": c["bucket"], "at": int(time.time()), "ok": False, "error": ""}
+    try:
+        st["bytes"] = storage.put_backup(c, path, SECRET, keep)
+        st["ok"] = True
+    except Exception as e:  # noqa
+        st["error"] = storage.explain(e)
+        print("offsite backup error:", st["error"], flush=True)
+    with _lock:
+        _db.execute("INSERT INTO settings(key,value) VALUES('_offsite',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(st),))
+    return st
 
 
 def prune_logs():
@@ -667,7 +695,8 @@ def cleanup():
                (now, now - STALE_UPLOAD_SEC)):
         delete_transfer(t["id"])
     for t in q("""SELECT t.id FROM transfers t WHERE t.max_dl>0 AND t.status='ready'
-                  AND NOT EXISTS(SELECT 1 FROM files f WHERE f.tid=t.id AND f.downloads<t.max_dl)"""):
+                  AND NOT EXISTS(SELECT 1 FROM files f WHERE f.tid=t.id AND f.downloads<t.max_dl)
+                  AND NOT EXISTS(SELECT 1 FROM events e WHERE e.tid=t.id AND e.kind='file' AND e.at>?)""", (now - 900,)):   # 끊긴 사람이 이어받을 15분
         delete_transfer(t["id"])
     # 요청 링크로 올리다 만 전송은 6시간 뒤 정리 (주인의 보관 용량을 차지하지 않게)
     for t in q("SELECT id FROM transfers WHERE status='uploading' AND via_req IS NOT NULL AND created<?", (now - 6 * 3600,)):
@@ -2216,9 +2245,8 @@ async def open_text(tid: str, req: Request):
     f = q("SELECT * FROM files WHERE tid=?", (tid,), one=True)
     if is_owner(t, req.cookies):
         return nocache(JSONResponse({"text": t["text"]}))
-    if t["max_dl"] and f["downloads"] >= t["max_dl"]:
+    if not take_download(t, f["id"]):
         raise HTTPException(410, "열람 가능 횟수를 모두 사용했습니다.")
-    q("UPDATE files SET downloads=downloads+1 WHERE id=?", (f["id"],))
     await log_event(tid, f["id"], "text", "텍스트", meta_of(req), "done")
     return nocache(JSONResponse({"text": t["text"]}))
 
@@ -2383,6 +2411,21 @@ def first_request(req: Request) -> bool:
     return req.method == "GET" and (not r or r.replace(" ", "").startswith("bytes=0-"))
 
 
+def take_download(t, fid) -> bool:
+    """받기 1회 차감. 제한에 걸리면 False (확인과 차감을 한 문장으로 — 동시에 눌러도 한도를 넘지 않음)"""
+    with _lock:
+        return _db.execute("UPDATE files SET downloads=downloads+1 WHERE id=? AND (?=0 OR downloads<?)",
+                           (fid, t["max_dl"] or 0, t["max_dl"] or 0)).rowcount > 0
+
+
+def may_resume(t, fid, req) -> bool:
+    """이어받기(중간부터 Range)를 횟수에 안 세도 되는지: 이 파일을 이미 받기 시작한 사람만.
+    자격 = 처음 받을 때 준 서명 쿠키, 또는 같은 접속지의 받기 기록 (쿠키를 안 쓰는 다운로드 관리자)"""
+    if read_cookie(req.cookies.get("sp_dl", "")) == f"dl:{fid}":
+        return True
+    return bool(q("SELECT 1 FROM events WHERE tid=? AND fid=? AND kind='file' AND who=? LIMIT 1", (t["id"], fid, who_of(req)), one=True))
+
+
 async def _follow(fid, start=0, piece=1 << 20):
     """파일을 앞에서부터 읽되, 아직 안 올라온 부분은 올라올 때까지 기다리며 흘려보낸다.
     저장소로 옮긴 파일(서버 사본 없음)은 저장소에서 읽어 흘려보냄 (ZIP·프록시 받기)"""
@@ -2439,8 +2482,8 @@ async def dl_zip(tid: str, req: Request, ids: str = ""):
         if not rows:
             raise HTTPException(404, "고른 파일이 없습니다.")
     mine = is_owner(t, req.cookies)
-    if t["max_dl"] and not mine:   # 횟수를 다 쓴 파일은 ZIP에서도 빼서 제한 우회 방지
-        rows = [f for f in rows if f["downloads"] < t["max_dl"]]
+    if not mine:   # 고른 파일만 횟수 차감. ZIP 은 Range 를 지원하지 않아 요청마다 셈. 다 쓴 파일은 빼서 제한 우회 방지
+        rows = [f for f in rows if take_download(t, f["id"])]
         if not rows:
             raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
     seen, items = set(), []
@@ -2454,9 +2497,7 @@ async def dl_zip(tid: str, req: Request, ids: str = ""):
         seen.add(name)
         items.append((name, f["id"]))
     bg = None
-    if not mine and first_request(req):   # 고른 파일만 횟수 차감 (본인은 세지 않음)
-        q(f"UPDATE files SET downloads=downloads+1 WHERE id IN ({','.join('?' * len(rows))})",
-          tuple(f["id"] for f in rows))
+    if not mine:
         label = f"ZIP {len(rows)}개" + ("" if len(rows) == len(q("SELECT id FROM files WHERE tid=?", (tid,))) else " (골라 받기)")
         m = meta_of(req)
         await log_event(tid, None, "zip", label, m, "start")
@@ -2508,24 +2549,32 @@ async def dl_file(tid: str, fid: int, req: Request):
     f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
     if not f:
         raise HTTPException(404)
-    first = first_request(req) and not is_owner(t, req.cookies)   # 본인은 횟수·기록·알림에 안 셈
-    if first and t["max_dl"] and f["downloads"] >= t["max_dl"]:
+    rem = remote_of(t, f)
+    # Range 를 실제로 지키는 응답(서버 파일·저장소 주소)만 '이어받기'로 봄. 전체를 흘려보내는 응답은 늘 1회로 셈
+    ranged = (bool(rem) and not req.query_params.get("proxy")) or (not rem and f["contig"] >= f["size"])
+    first = not is_owner(t, req.cookies) and (first_request(req) or not ranged    # 본인은 횟수·기록·알림에 안 셈
+                                              or (bool(t["max_dl"]) and not may_resume(t, fid, req)))
+    if first and not take_download(t, fid):
         raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
     bg = None
+
+    def grant(resp):   # 횟수 제한이 있는 파일: 끊겨도 이어받을 수 있게 이 파일 주소에만 가는 표식
+        if first and t["max_dl"]:
+            resp.set_cookie("sp_dl", make_cookie(f"dl:{fid}", 86400), max_age=86400, httponly=True, samesite="lax",
+                            secure=BASE_URL.startswith("https"), path=f"/d/{tid}/{fid}")
+        return resp
     if first:
-        q("UPDATE files SET downloads=downloads+1 WHERE id=?", (fid,))
         m = meta_of(req)
         await log_event(tid, fid, "file", f["name"], m, "start")
         bg = BackgroundTask(log_event, tid, fid, "file", f["name"], m, "done")   # 끝까지 보낸 뒤에만 '다 받음'
-    rem = remote_of(t, f)
     if rem:
         if req.query_params.get("proxy"):
             return StreamingResponse(_follow(fid), media_type="application/octet-stream", background=bg,
                                      headers=_dl_headers(f["name"], f["size"]))
         url = await asyncio.to_thread(storage.presign, rem[0], rem[1], f["name"])
-        return nocache(RedirectResponse(url, status_code=302, background=bg))
+        return nocache(grant(RedirectResponse(url, status_code=302, background=bg)))
     if f["contig"] >= f["size"]:   # 다 올라온 파일: Range(이어받기·다운로드 관리자 분할 받기) 지원
-        return nocache(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream", background=bg))
+        return nocache(grant(FileResponse(fpath(fid), filename=f["name"], media_type="application/octet-stream", background=bg)))
     # 아직 올라오는 중: 크기를 미리 알려주고 올라오는 대로 흘려보냄 (업로드 끝날 때까지 기다리지 않음)
     return StreamingResponse(_follow(fid), media_type="application/octet-stream", background=bg,
                              headers=_dl_headers(f["name"], f["size"]))
@@ -2766,6 +2815,20 @@ def _note_pw_strength(pw):
         _db.commit()
 
 
+def _backup_health():
+    last = max((int(f.stat().st_mtime) for f in BACKUP_DIR.glob("sendpic-*.db")), default=0) if BACKUP_DIR.exists() else 0
+    off = _read_setting_json("_offsite") or {}
+    if int(cfg("backup_keep")) <= 0:
+        return "warn", "DB 백업", "자동 백업이 꺼져 있어요 (설정 > 운영)"
+    if last and time.time() - last > 2 * 86400:
+        return "bad", "DB 백업", "마지막 백업이 이틀 넘게 지났어요"
+    if not active_store(ADMIN_STORE):
+        return "warn", "DB 백업", "이 서버 안에만 있어요 — 연동에서 R2 를 연결하면 암호화해 밖에도 보관해요"
+    if not off.get("ok"):
+        return ("bad", "DB 백업", "외부 저장소로 보내지 못했어요: " + off["error"]) if off.get("error") else ("info", "DB 백업", "외부 저장소로 곧 처음 보내요")
+    return "ok", "DB 백업", "매일 서버와 외부 저장소(암호화)에 보관"
+
+
 @app.get("/api/admin/security")
 def admin_security(req: Request):
     """보안 점검: 배포 설정과 방어 장치가 제대로 켜져 있는지 한 화면에 (진단 보고서 F1~F7 대응)"""
@@ -2791,6 +2854,7 @@ def admin_security(req: Request):
         ("bot", ("ok" if turnstile_ready() else "warn") if cfg("bot_mode") != "off" else "warn", "봇 감지",
          ("꺼짐" if cfg("bot_mode") == "off" else ({"adaptive": "의심스러울 때만 사람 확인", "always": "민감한 요청마다 사람 확인"}[cfg("bot_mode")] +
           (" · Cloudflare Turnstile 연결됨" if turnstile_ready() else " · Turnstile 키 없음 — 자동화 도구 표식만 막아요 (연동에서 키 입력)")))),
+        ("backup", *_backup_health()),
         ("nearby", "ok" if cfg("nearby_max") > 0 else "info", "주변 기기 자동 묶기",
          f"같은 IP 기기 {cfg('nearby_max')}대 이하일 때만" if cfg("nearby_max") > 0 else "꺼짐"),
     ]
@@ -3402,7 +3466,30 @@ def admin_backups(req: Request):
         for f in sorted(BACKUP_DIR.glob("sendpic-*.db"), reverse=True):
             st = f.stat()
             items.append({"name": f.name, "bytes": st.st_size, "at": int(st.st_mtime)})
-    return nocache(JSONResponse({"items": items, "keep": cfg("backup_keep")}))
+    return nocache(JSONResponse({"items": items, "keep": cfg("backup_keep"), "store": bool(active_store(ADMIN_STORE)),
+                                 "offsite": _read_setting_json("_offsite") or None}))
+
+
+@app.post("/api/admin/backups/offsite")
+async def admin_offsite_now(req: Request):
+    """지금 DB 를 백업해 외부 저장소로 보냄"""
+    who = require_admin(req)
+    if not active_store(ADMIN_STORE):
+        raise HTTPException(400, "먼저 연동에서 공용 저장소(R2·S3)를 연결하세요.")
+    BACKUP_DIR.mkdir(exist_ok=True)
+    name = BACKUP_DIR / f"sendpic-{time.strftime('%Y%m%d')}.db"
+
+    def run():
+        tmp = name.with_suffix(".now")
+        backup_to(tmp); tmp.replace(name)
+        with _lock:
+            _db.execute("DELETE FROM settings WHERE key='_offsite'")
+        return offsite_backup(name, max(1, int(cfg("backup_keep"))))
+    st = await asyncio.to_thread(run)
+    audit(who, "외부 백업", name.name, "성공" if st.get("ok") else st.get("error", ""))
+    if not st.get("ok"):
+        raise HTTPException(502, "외부 백업에 실패했어요: " + st.get("error", ""))
+    return st
 
 
 @app.get("/api/admin/backups/{name}")
@@ -3910,7 +3997,7 @@ async def dl_jpg(tid: str, fid: int, req: Request):
     if f["size"] > 80 * 1024 * 1024:
         raise HTTPException(413, "사진이 너무 커서 바꿀 수 없어요. 원본으로 받으세요.")
     first = not is_owner(t, req.cookies)
-    if first and t["max_dl"] and f["downloads"] >= t["max_dl"]:
+    if first and not take_download(t, fid):    # 변환을 기다리는 동안 여러 번 눌러도 한도를 넘지 않게 먼저 차감
         raise HTTPException(410, "다운로드 가능 횟수를 모두 사용했습니다.")
 
     def conv():
@@ -3932,9 +4019,10 @@ async def dl_jpg(tid: str, fid: int, req: Request):
     try:
         data = await asyncio.to_thread(conv)
     except Exception:
+        if first:
+            q("UPDATE files SET downloads=MAX(downloads-1,0) WHERE id=?", (fid,))   # 못 받았으니 돌려줌
         raise HTTPException(422, "이 사진은 JPG로 바꾸지 못했어요. 원본으로 받으세요.")
     if first:
-        q("UPDATE files SET downloads=downloads+1 WHERE id=?", (fid,))
         await log_event(tid, fid, "file", f["name"], meta_of(req), "done")
     name = f["name"].rsplit(".", 1)[0] + ".jpg"
     return nocache(Response(data, media_type="image/jpeg", headers={

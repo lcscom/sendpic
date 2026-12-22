@@ -150,6 +150,41 @@ def delete_keys(conf: dict, keys):
         c.delete_objects(Bucket=conf["bucket"], Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
 
 
+# ---------------------------------------------------------------- DB 백업 (암호화해서 버킷에)
+def _bkey(secret: bytes) -> bytes:
+    return hashlib.sha256(b"sendpic-backup-v1|" + secret).digest()
+
+
+def seal_backup(data: bytes, secret: bytes) -> bytes:
+    import gzip
+    n = os.urandom(12)
+    return b"SPB1" + n + AESGCM(_bkey(secret)).encrypt(n, gzip.compress(data, 6), b"backup")
+
+
+def open_backup(blob: bytes, secret: bytes) -> bytes:
+    import gzip
+    if blob[:4] != b"SPB1":
+        raise ValueError("샌드픽 백업 파일이 아니에요")
+    return gzip.decompress(AESGCM(_bkey(secret)).decrypt(blob[4:16], blob[16:], b"backup"))
+
+
+def put_backup(conf: dict, path, secret: bytes, keep: int) -> int:
+    """암호화한 백업을 올리고 최근 keep 개만 남김. 올린 뒤 크기를 다시 확인"""
+    c, pre = client(conf), f"{conf.get('prefix') or 'sendpic'}/_backup/"
+    with open(path, "rb") as fh:
+        blob = seal_backup(fh.read(), secret)
+    key = pre + os.path.basename(str(path)) + ".enc"
+    c.put_object(Bucket=conf["bucket"], Key=key, Body=blob, ContentType="application/octet-stream")
+    if c.head_object(Bucket=conf["bucket"], Key=key)["ContentLength"] != len(blob):
+        raise RuntimeError("올린 백업의 크기가 달라요")
+    try:                         # 목록 권한이 없는 키면 정리만 건너뜀
+        have = sorted(o["Key"] for o in c.list_objects_v2(Bucket=conf["bucket"], Prefix=pre).get("Contents", []) if o["Key"].endswith(".db.enc"))
+        delete_keys(conf, have[:-keep])
+    except Exception as e:  # noqa
+        print("offsite prune:", explain(e))
+    return len(blob)
+
+
 def test(conf: dict) -> dict:
     """올리기 → 읽기 → 지우기를 실제로 해 봄"""
     key = f"{conf.get('prefix') or 'sendpic'}/_check/{int(time.time())}-{os.urandom(4).hex()}"

@@ -986,7 +986,16 @@
         '<button class="chip solid" id="pwSave" style="margin-top:10px">비밀번호 바꾸기</button></div>' +
         '<div class="card glass"><div class="card-h"><div><h2>DB 백업</h2><p class="sub" style="margin:0">사용자·전송 목록·설정·광고·신고·감사 로그가 담긴 SQLite 파일이에요. 올라온 파일 자체는 들어 있지 않아요. ' +
         "하루 한 번 자동으로 만들고 최근 " + num(bk.keep) + '개를 남겨요 (설정 &gt; 운영).</p></div>' +
-        '<a class="chip solid" href="/api/admin/backup" download>지금 백업 받기</a></div>' + bkList + "</div>";
+        '<a class="chip solid" href="/api/admin/backup" download>지금 백업 받기</a></div>' +
+        '<div class="kk-check" style="margin:4px 0 10px">' + (bk.store ? '<button class="chip" id="offNow">외부 저장소로 지금 보내기</button>' : "") + '<span id="offRes">' +
+        (!bk.store ? "공용 저장소(R2·S3)를 연결하면 백업을 암호화해 버킷에도 매일 보관해요." : !bk.offsite ? "아직 외부 저장소로 보낸 적이 없어요." :
+          bk.offsite.ok ? '<span class="status-ok">외부 보관됨</span> ' + esc(bk.offsite.name) + " · " + size(bk.offsite.bytes) + " · " + dt(bk.offsite.at) : '<span class="status-no">실패</span> ' + esc(bk.offsite.error)) +
+        '</span></div><p class="sub">외부 백업은 서버의 서명 키(<code>/etc/sendpic.env</code>의 SENDPIC_SECRET)로 암호화해요. 서버가 사라지면 이 키가 있어야 복구할 수 있으니 따로 적어 두세요.</p>' + bkList + "</div>";
+      if ($("offNow")) $("offNow").onclick = function () {
+        $("offNow").disabled = true; $("offRes").textContent = "보내는 중…";
+        api("POST", "/api/admin/backups/offsite").then(function () { toast("외부 저장소로 보냈어요"); route(true); })
+          .catch(function (e) { $("offNow").disabled = false; $("offRes").textContent = e.message; });
+      };
       $("pwSave").onclick = function () {
         var n1 = $("pwNew").value, n2 = $("pwNew2").value;
         if (n1.length < 8) { toast("새 비밀번호는 8자 이상이에요"); return; }

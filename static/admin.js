@@ -917,9 +917,9 @@
     api("GET", "/api/admin/totp").then(function (st) {
       el.innerHTML = '<div class="card-h"><h2>2단계 인증</h2>' + (st.on ? '<span class="status-ok">켜짐</span>' : '<span class="status-wait">꺼짐</span>') + "</div>" +
         '<p class="sub">비밀번호 로그인 때 Google Authenticator·Microsoft Authenticator 같은 인증 앱의 6자리 코드도 받아요. 비밀번호가 새어도 앱이 없으면 들어올 수 없어요. ' +
-        "(카카오·구글 관리자 로그인은 해당 계정의 보안을 따라요)</p>" +
+        "(카카오·구글 관리자 로그인은 해당 계정의 보안을 따라요)" + (st.on ? " 남은 복구 코드 <b>" + num(st.recovery_left) + "개</b>." + (st.recovery_left < 3 ? " 껐다가 다시 켜면 새로 받아요." : "") : "") + "</p>" +
         '<div id="totpBody"></div>' +
-        '<div class="kk-check">' + (st.on ? '<input class="inp" id="totpOff" inputmode="numeric" maxlength="6" placeholder="지금 코드" style="max-width:140px"><button class="chip" id="totpOffGo">끄기</button>'
+        '<div class="kk-check">' + (st.on ? '<input class="inp" id="totpOff" inputmode="numeric" maxlength="12" placeholder="코드" style="max-width:140px"><button class="chip" id="totpOffGo">끄기</button>'
           : '<button class="chip solid" id="totpSetup">인증 앱 연결하기</button>') + '<span id="totpRes"></span></div>';
       if ($("totpSetup")) $("totpSetup").onclick = function () {
         api("POST", "/api/admin/totp/setup").then(function (s) {
@@ -929,7 +929,12 @@
             '<p>② 앱에 나온 6자리를 넣고 켜기를 누르세요.</p><div class="kk-check"><input class="inp" id="totpCode" inputmode="numeric" maxlength="6" placeholder="6자리" style="max-width:140px">' +
             '<button class="chip solid" id="totpOn">켜기</button></div></div></div>';
           $("totpOn").onclick = function () {
-            api("POST", "/api/admin/totp/enable", { code: $("totpCode").value }).then(function () { toast("2단계 인증을 켰어요. 다음 로그인부터 코드가 필요해요."); route(true); })
+            api("POST", "/api/admin/totp/enable", { code: $("totpCode").value }).then(function (r) {
+              $("totpBody").innerHTML = "<p><b>2단계 인증을 켰어요.</b> 아래 복구 코드를 지금 적어 두세요. 다시 보여 주지 않아요. 폰을 잃어버렸을 때 인증 코드 대신 한 번씩 쓸 수 있어요.</p>" +
+                '<code class="sha" id="recCodes" style="white-space:pre-wrap">' + r.recovery.map(esc).join("\n") + '</code><div class="kk-check"><button class="chip" id="recCopy">복사</button><button class="chip solid" id="recDone">적어 뒀어요</button></div>';
+              $("recCopy").onclick = function () { navigator.clipboard.writeText(r.recovery.join("\n")).then(function () { toast("복사했어요"); }, function () { toast("직접 선택해서 복사하세요"); }); };
+              $("recDone").onclick = function () { route(true); };
+            })
               .catch(function (e) { $("totpRes").textContent = e.message; });
           };
           $("totpCode").focus();

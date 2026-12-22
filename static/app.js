@@ -227,7 +227,9 @@
           '<button role="menuitem" id="mStore">' + T("내 저장소") + "</button>" +
           '<button role="menuitem" id="mCli">' + T("터미널에서 보내기") + "</button>" +
           (me.admin ? '<a role="menuitem" href="/admin">' + T("관리") + "</a>" : "") +
-          '<button role="menuitem" id="logout">' + T("로그아웃") + "</button></div>";
+          '<button role="menuitem" id="logout">' + T("로그아웃") + "</button>" +
+          '<button role="menuitem" id="mLeave" class="m-quiet">' + T("회원 탈퇴") + "</button></div>";
+        $("mLeave").onclick = function () { acctMenu(false); openLeave(); };
         $("logout").onclick = function () { api("POST", "/auth/logout").then(function () { location.href = "/"; }); };
         $("pickChip").onclick = function () { openPicks(); };
         $("mPicks").onclick = function () { acctMenu(false); openPicks(); };
@@ -373,6 +375,7 @@
   }
   else if (location.hash === "#recv") setTab("recv");
   else if (location.hash === "#send") setTab("send");
+  else if (location.hash === "#leave") loadMe().then(function () { setTab("send"); if (me) openLeave(); });   // 개인정보처리방침에서 바로 (로그인 전이면 로그인 화면)
   else if (location.hash === "#mine") loadMe().then(function () { setTab(me ? "mine" : "send"); });
 
   // ---------------------------------------------------------- 받기: 번호 입력
@@ -2420,6 +2423,22 @@
         }
       };
     }).catch(function (e) { toast(e.message); });
+  }
+  // ---------------------------------------------------------- 회원 탈퇴
+  function openLeave() {
+    openSheet("<h3>" + T("회원 탈퇴") + '</h3><p class="sub">' + T("탈퇴하면 아래 내용이 바로 지워지고 되돌릴 수 없어요.") + '</p><ul class="leave-l"><li>' +
+      T("보낸 파일과 링크 모두 (받는 사람도 더는 받을 수 없어요)") + "</li><li>" + T("파일 요청 링크, 터미널 토큰, 내 저장소 연결") + "</li><li>" +
+      T("남은 픽 {n}개와 이용 통계, 계정 정보", { n: (me && me.picks) || 0 }) + '</li></ul><label class="leave-c"><input type="checkbox" id="lvCk"> <span>' + T("모두 지워지는 것을 확인했어요") + "</span></label>" +
+      '<div class="row"><button class="btn danger" id="lvGo" disabled>' + T("탈퇴하기") + '</button><button class="btn ghost" id="lvNo">' + T("취소") + "</button></div>");
+    $("lvCk").onchange = function () { $("lvGo").disabled = !this.checked; };
+    $("lvNo").onclick = closeSheet;
+    $("lvGo").onclick = function () {
+      $("lvGo").disabled = true;
+      api("POST", "/api/me/delete", { confirm: true }).then(function () {
+        try { localStorage.clear(); } catch (e) { }
+        openSheet("<h3>" + T("탈퇴했어요") + '</h3><p class="sub">' + T("그동안 이용해 주셔서 고마워요.") + '</p><div class="row"><a class="btn primary" href="/">' + T("처음으로") + "</a></div>");
+      }).catch(function (e) { $("lvGo").disabled = false; toast(e.message); });
+    };
   }
   // ---------------------------------------------------------- 터미널에서 보내기 (curl)
   function openCli() {

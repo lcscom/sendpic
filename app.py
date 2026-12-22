@@ -669,7 +669,14 @@ def cleanup():
     for t in q("""SELECT t.id FROM transfers t WHERE t.max_dl>0 AND t.status='ready'
                   AND NOT EXISTS(SELECT 1 FROM files f WHERE f.tid=t.id AND f.downloads<t.max_dl)"""):
         delete_transfer(t["id"])
+    # 요청 링크로 올리다 만 전송은 6시간 뒤 정리 (주인의 보관 용량을 차지하지 않게)
+    for t in q("SELECT id FROM transfers WHERE status='uploading' AND via_req IS NOT NULL AND created<?", (now - 6 * 3600,)):
+        delete_transfer(t["id"])
     q("DELETE FROM pins WHERE expires<?", (now,))
+    q("DELETE FROM requests WHERE expires<? OR (active=0 AND created<?)", (now - 30 * 86400, now - 30 * 86400))
+    # 탈퇴한 회원의 가명 기록: 픽(결제) 5년, 신고 1년
+    q("DELETE FROM pick_log WHERE kakao_id LIKE 'deleted:%' AND at<?", (now - 5 * 365 * 86400,))
+    q("DELETE FROM reports WHERE owner LIKE 'deleted:%' AND at<?", (now - 365 * 86400,))
     # 꺼진 저장소 설정 중 더 이상 쓰는 전송이 없는 것은 지움 (비밀 키를 오래 남기지 않음)
     q("DELETE FROM stores WHERE active=0 AND id NOT IN (SELECT store_id FROM transfers WHERE store_id IS NOT NULL)")
     for k in [k for k, v in _locks.items() if v[0] < now - 86400]:
@@ -1107,7 +1114,8 @@ def _http_json(url, data=None, headers=None):
 
 def _welcome(kid):
     n = int(cfg("welcome_picks"))
-    if n > 0 and not q("SELECT 1 FROM pick_log WHERE kakao_id=? AND reason='가입 축하'", (kid,), one=True):
+    # 탈퇴 뒤 다시 가입해도 가입 축하 픽은 한 번만 (탈퇴 회원 가명으로도 확인)
+    if n > 0 and not q("SELECT 1 FROM pick_log WHERE kakao_id IN (?,?) AND reason='가입 축하'", (kid, gone_id(kid)), one=True):
         add_picks(kid, n, "가입 축하")
 
 
@@ -2661,7 +2669,8 @@ def privacy(req: Request):
     lang = req_lang(req)
     html = tr_html(lang, (STATIC_DIR / "privacy.html").read_text(encoding="utf-8"))
     html = (html.replace("__CONTACT__", _esc(cfg("contact") or tr(lang, "관리자에게 문의")))
-                .replace("__PREMIUM_DAYS__", str(round(PREMIUM_SEC / 86400))).replace("__V__", _ver()))
+                .replace("__PREMIUM_DAYS__", str(round(PREMIUM_SEC / 86400)))
+                .replace("__BACKUP_DAYS__", str(int(cfg("backup_keep")))).replace("__V__", _ver()))
     resp = nocache(HTMLResponse(with_nonce(html, req)))
     resp.headers["Content-Language"] = lang
     return resp
@@ -2805,11 +2814,12 @@ async def admin_login(req: Request):
         otp = _body_otp
         if not otp:
             raise HTTPException(401, "2단계 인증 코드를 넣으세요.", headers={"X-SP-OTP": "1"})
-        st = totp_check(d.get("secret", ""), otp, d.get("last", 0))
-        if not st:
+        how = totp_use(d, otp)
+        if not how:
             record_fail(ip)
             raise HTTPException(403, "인증 코드가 맞지 않아요.", headers={"X-SP-OTP": "1"})
-        d["last"] = st; _totp_put(d)
+        if how == "rec":
+            audit("password", "복구 코드로 관리자 로그인", ip, f"남은 복구 코드 {len(d['rec'])}개")
     _note_pw_strength(pw)
     resp = JSONResponse({"ok": True})
     set_cookie(resp, "sp_admin", make_cookie("admin:" + _admin_pw_version(), 12 * 3600), 12 * 3600)
@@ -3524,7 +3534,7 @@ def request_info(rid: str):
 @app.post("/api/req/{rid}/transfers")
 async def request_upload(rid: str, req: Request):
     bot_gate(req, "request")
-    _diag_limit(req, "requp", 10, 3600)
+    _diag_limit(req, "requp", 60, 3600)      # 행사장처럼 한 공인 IP 를 여럿이 쓰는 곳도 막히지 않게
     r = live_request(rid)
     owner = q("SELECT * FROM users WHERE kakao_id=?", (r["owner"],), one=True)
     if not owner or owner["blocked"]:
@@ -3533,6 +3543,11 @@ async def request_upload(rid: str, req: Request):
     files = b.get("files") or []
     total = check_space(owner, files)
     now = int(time.time())
+    if not active_store(owner["kakao_id"]):   # 링크가 퍼져도 주인의 보관 한도를 절반 넘게 채우지 못하게
+        guest = q("SELECT COALESCE(SUM(total),0) s FROM transfers WHERE owner=? AND via_req IS NOT NULL AND expires>?",
+                  (owner["kakao_id"], now), one=True)["s"]
+        if guest + total > USER_QUOTA // 2:
+            raise HTTPException(413, "요청한 사람의 보관 공간이 부족해요. 요청한 사람에게 알려 주세요.")
     ttl = min(TTL_SEC, BIG_TTL) if is_big(total) else TTL_SEC
     tid = secrets.token_urlsafe(16)
     q("""INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,big_since,note,store_id,via_req,from_name)
@@ -3566,6 +3581,17 @@ def request_page(rid: str, req: Request):
 
 
 # ---- 2) 터미널에서 보내기: 개인 토큰 + curl -T
+def hours_ttl(req, base):
+    """?hours= 값 → 보관 초 (10분 ~ base). 숫자가 아니면 400"""
+    v = req.query_params.get("hours")
+    if not v:
+        return base
+    try:
+        return max(600, min(int(float(v) * 3600), base))
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "보관 시간(hours)은 숫자로 적어 주세요. 예: 2")
+
+
 CLI_MAX = 95 * 1024 * 1024        # Cloudflare 터널의 요청 1건 한도(100MB) 아래
 
 
@@ -3646,9 +3672,7 @@ async def cli_begin(req: Request):
     if not files:
         raise HTTPException(400, "보낼 파일이 없어요.")
     total = check_space(u, files)
-    hours = req.query_params.get("hours")
-    base_ttl = min(TTL_SEC, BIG_TTL) if is_big(total) else TTL_SEC
-    ttl = max(600, min(int(float(hours) * 3600) if hours else base_ttl, base_ttl))
+    ttl = hours_ttl(req, min(TTL_SEC, BIG_TTL) if is_big(total) else TTL_SEC)
     now, tid = int(time.time()), secrets.token_urlsafe(16)
     q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,big_since,store_id) VALUES(?,?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "uploading", total, 0, now if is_big(total) else None, choose_store(u)))
@@ -3683,8 +3707,7 @@ async def cli_upload(name: str, req: Request):
     rate_check(u)
     fname = safe_name(urllib.parse.unquote(name.rsplit("/", 1)[-1]) or req.query_params.get("name") or "file")
     total = check_space(u, [{"size": size}])
-    hours = req.query_params.get("hours")
-    ttl = max(600, min(int(float(hours) * 3600) if hours else TTL_SEC, TTL_SEC))
+    ttl = hours_ttl(req, TTL_SEC)
     now, tid = int(time.time()), secrets.token_urlsafe(16)
     q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,store_id) VALUES(?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "uploading", total, 0, choose_store(u)))
@@ -3713,6 +3736,40 @@ async def cli_upload(name: str, req: Request):
     return cli_result(req, tid, fname, now + ttl, h.hexdigest())
 
 
+# ---- 회원 탈퇴
+def gone_id(kid) -> str:
+    """탈퇴한 회원의 가명 (되돌릴 수 없는 HMAC). 픽 결제·신고 기록에만 남김"""
+    return "deleted:" + hmac.new(SECRET, ("gone|" + kid).encode(), hashlib.sha256).hexdigest()[:16]
+
+
+@app.post("/api/me/delete")
+async def delete_me(req: Request):
+    """회원 탈퇴: 보낸 파일·요청 링크·저장소 키·알림·통계·계정 정보를 바로 지움"""
+    u = require_user(req)
+    if (await req.json()).get("confirm") is not True:
+        raise HTTPException(400, "탈퇴 확인이 필요해요.")
+    kid, gone = u["kakao_id"], gone_id(u["kakao_id"])
+    q("UPDATE users SET api_token=NULL WHERE kakao_id=?", (kid,))     # 먼저 새 업로드부터 막음
+    q("DELETE FROM requests WHERE owner=?", (kid,))
+    for t in q("SELECT id FROM transfers WHERE owner=?", (kid,)):
+        delete_transfer(t["id"])
+    for r in q("SELECT id FROM stores WHERE owner=?", (kid,)):
+        _store_cache.pop(r["id"], None)
+    q("DELETE FROM stores WHERE owner=?", (kid,))
+    q("DELETE FROM push_subs WHERE kakao_id=?", (kid,))
+    q("DELETE FROM user_stats WHERE kakao_id=?", (kid,))
+    q("UPDATE pick_log SET kakao_id=? WHERE kakao_id=?", (gone, kid))
+    q("UPDATE reports SET owner=? WHERE owner=?", (gone, kid))
+    q("UPDATE audit SET target=? WHERE target=?", (gone, kid))
+    q("UPDATE audit SET actor=? WHERE actor IN (?,?)", (gone, kid, "kakao:" + kid))
+    q("DELETE FROM users WHERE kakao_id=?", (kid,))
+    audit(gone, "회원 탈퇴")
+    resp = JSONResponse({"ok": True})
+    for c in ("sp_sess", "sp_dev", "sp_human"):
+        resp.delete_cookie(c, path="/")
+    return resp
+
+
 # ---- 3) 관리자 2단계 인증 (TOTP, RFC 6238)
 import base64 as _b64  # noqa: E402
 import struct as _struct  # noqa: E402
@@ -3738,10 +3795,34 @@ def totp_check(secret_b32, code, last_step=0):
 
 
 def _totp_get():
-    return _read_setting_json("_admin_totp") or {}
+    d = _read_setting_json("_admin_totp") or {}
+    if "sealed" in d:
+        try:
+            return storage.unseal(d["sealed"], SECRET)
+        except Exception:      # 서명 키가 바뀌어 풀 수 없음 → 열어 주지 않고 잠근 채로 (tools/totp_off.py 로 해제)
+            return {"on": True, "secret": "", "rec": []}
+    return d                   # 예전 형식(평문)은 다음 저장 때 암호화됨
+
+
+def _rec_hash(code):
+    return hmac.new(SECRET, ("totp-rec|" + re.sub(r"\D", "", str(code or ""))).encode(), hashlib.sha256).hexdigest()
+
+
+def totp_use(d, code) -> str:
+    """인증 앱 코드나 복구 코드를 확인하고 '사용함'으로 저장. 'otp' | 'rec' | ''"""
+    st = totp_check(d.get("secret", ""), code, d.get("last", 0))
+    if st:
+        d["last"] = st; _totp_put(d)
+        return "otp"
+    digits = re.sub(r"\D", "", str(code or ""))
+    if len(digits) == 10 and _rec_hash(digits) in d.get("rec", []):
+        d["rec"] = [r for r in d["rec"] if r != _rec_hash(digits)]; _totp_put(d)
+        return "rec"
+    return ""
 
 
 def _totp_put(d):
+    d = {"sealed": storage.seal(d, SECRET)} if d else {}
     with _lock:
         _db.execute("INSERT INTO settings(key,value) VALUES('_admin_totp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(d),))
         _db.commit()
@@ -3754,7 +3835,8 @@ def totp_on():
 @app.get("/api/admin/totp")
 def admin_totp_status(req: Request):
     require_admin(req)
-    return nocache(JSONResponse({"on": totp_on()}))
+    d = _totp_get()
+    return nocache(JSONResponse({"on": bool(d.get("on")), "recovery_left": len(d.get("rec", []))}))
 
 
 @app.post("/api/admin/totp/setup")
@@ -3780,16 +3862,17 @@ async def admin_totp_enable(req: Request):
     st = totp_check(d.get("pending", ""), (await req.json()).get("code"))
     if not st:
         raise HTTPException(400, "인증 코드가 맞지 않아요. 앱에 보이는 6자리를 넣으세요.")
-    _totp_put({"on": True, "secret": d["pending"], "last": st})
+    codes = [f"{secrets.randbelow(10 ** 10):010d}" for _ in range(8)]
+    _totp_put({"on": True, "secret": d["pending"], "last": st, "rec": [_rec_hash(c) for c in codes]})
     audit(who, "관리자 2단계 인증 켜기")
-    return {"ok": True}
+    return nocache(JSONResponse({"ok": True, "recovery": [c[:5] + "-" + c[5:] for c in codes]}))
 
 
 @app.post("/api/admin/totp/disable")
 async def admin_totp_disable(req: Request):
     who = require_admin(req)
     d = _totp_get()
-    if d.get("on") and not totp_check(d.get("secret", ""), (await req.json()).get("code"), d.get("last", 0)):
+    if d.get("on") and not totp_use(d, (await req.json()).get("code")):
         raise HTTPException(400, "인증 코드가 맞지 않아요.")
     _totp_put({})
     audit(who, "관리자 2단계 인증 끄기")

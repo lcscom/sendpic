@@ -1066,6 +1066,14 @@ html.kb .btn{min-height:44px;font-size:15px}
 
 .rq-qr{display:block;width:240px;height:240px;margin:14px auto;background:#fff;border-radius:16px;padding:8px}
 
+/* 회원 탈퇴 */
+.menu .m-quiet{color:var(--ink-3);font-size:13px}
+.leave-l{margin:10px 0 14px;padding-left:20px;color:var(--ink-2);font-size:14px;line-height:1.7}
+.leave-c{display:block;padding:12px 14px;margin-bottom:12px;border-radius:var(--r-m);background:var(--tile);border:1px solid var(--tile-edge);font-size:14.5px}
+.leave-c input{width:18px;height:18px;margin:0 8px 0 0;vertical-align:-3px;accent-color:var(--accent)}
+.btn.danger{background:#C62F2F;color:#fff}
+.btn.danger[disabled]{opacity:.45}
+
 /* >>> flex-gap 대체 (tools/css_compat.py --write 가 만듦. 직접 고치지 마세요) */
 @supports not (inset:0){
 .foot-links>*{margin-right:10px;margin-bottom:10px}

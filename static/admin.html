@@ -20,7 +20,7 @@
     <p class="lead" id="loginMsg">관리자만 들어올 수 있어요.</p>
     <form id="pwForm" class="hide">
       <input class="pw-in" id="pw" type="password" autocomplete="current-password" placeholder="관리자 비밀번호" aria-label="관리자 비밀번호">
-      <input class="pw-in hide" id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="인증 앱의 6자리 코드" aria-label="2단계 인증 코드">
+      <input class="pw-in hide" id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="인증 앱 6자리 또는 복구 코드" aria-label="2단계 인증 코드">
       <button class="btn primary" type="submit">로그인</button>
     </form>
     <a class="btn kakao hide" id="kakaoLogin" href="/auth/kakao/login">카카오 관리자 계정으로 로그인</a>

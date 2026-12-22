@@ -533,3 +533,50 @@ def test_old_browser_css_layout(base, browser):
     assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
     c.close()
     assert not errs, errs
+
+
+def test_sendpic_sh_real_run(base, browser, tmp_path):
+    """터미널 스크립트를 실제로 실행: 여러 조각·한글 이름·빈 파일, 틀린 토큰은 이유 출력, 토큰이 명령줄(ps)에 안 보임"""
+    import hashlib, subprocess, time as _t, urllib.request as _u
+    c = _ctx(browser, "ko-KR", "phone"); pg = c.new_page()
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    tok = pg.evaluate("fetch('/api/me/token',{method:'POST'}).then(function(r){return r.json()}).then(function(j){return j.token})")
+    sh = tmp_path / "sendpic"; sh.write_bytes(_u.urlopen(base + "/sendpic.sh").read())
+    big = tmp_path / "큰 파일.bin"; big.write_bytes(os.urandom(20 * 1024 * 1024 + 7))
+    (tmp_path / "empty.txt").write_bytes(b"")
+    env = dict(os.environ, SENDPIC_TOKEN=tok, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    p = subprocess.Popen(["sh", str(sh), "-H", "1", str(big), str(tmp_path / "empty.txt")], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    seen = False
+    while p.poll() is None:
+        for d in os.listdir("/proc") if os.path.isdir("/proc") else []:
+            if d.isdigit():
+                try:
+                    seen = seen or tok.encode() in open(f"/proc/{d}/cmdline", "rb").read()
+                except OSError:
+                    pass
+        _t.sleep(0.02)
+    out, err = p.communicate()
+    assert p.returncode == 0, err
+    assert not seen, "토큰이 명령줄에 보임"
+    tid = out.split("/r/")[1].split()[0]
+    j = pg.evaluate("(t) => fetch('/api/r/'+t).then(function(r){return r.json()})", tid)
+    f = [x for x in j["files"] if x["name"] == "큰 파일.bin"][0]
+    assert hashlib.sha256(_u.urlopen(f"{base}/d/{tid}/{f['id']}").read()).digest() == hashlib.sha256(big.read_bytes()).digest()
+    bad = subprocess.run(["sh", str(sh), str(big)], env=dict(env, SENDPIC_TOKEN="sp_wrong"), capture_output=True, text=True)
+    assert bad.returncode == 1 and "401" in bad.stderr and "토큰" in bad.stderr, bad.stderr
+    c.close()
+
+
+def test_zz_leave_account(base, browser):
+    """회원 탈퇴: 확인을 체크해야 눌리고, 탈퇴하면 로그아웃되고 파일이 사라짐. 개인정보처리방침에서도 바로 감"""
+    c = _ctx(browser, "ko-KR", "phone"); pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    pg.goto(base + "/privacy"); pg.click('a[href="/#leave"]'); pg.wait_for_selector("#lvGo")
+    assert pg.locator("#lvGo").is_disabled()
+    _axe(pg, "탈퇴 시트")
+    if os.environ.get("SHOT"):
+        pg.wait_for_timeout(400); pg.screenshot(path=os.environ["SHOT"])
+    pg.check("#lvCk"); pg.click("#lvGo"); pg.wait_for_selector("text=탈퇴했어요")
+    assert pg.evaluate("fetch('/api/my').then(function(r){return r.status})") == 401
+    c.close()
+    assert not errs, errs

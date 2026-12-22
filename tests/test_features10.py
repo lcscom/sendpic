@@ -82,7 +82,10 @@ def test_admin_totp(mod):
         assert s["uri"].startswith("otpauth://totp/SendPic") and "<svg" in s["qr"]
         assert c.post("/api/admin/totp/enable", json={"code": "000000"}).status_code == 400
         now = int(time.time() // 30)
-        assert c.post("/api/admin/totp/enable", json={"code": mod.totp_at(s["secret"], now)}).json() == {"ok": True}
+        on = c.post("/api/admin/totp/enable", json={"code": mod.totp_at(s["secret"], now)}).json()
+        assert on["ok"] and len(on["recovery"]) == 8 and all(len(x) == 11 for x in on["recovery"])
+        raw = mod.q("SELECT value FROM settings WHERE key='_admin_totp'", one=True)["value"]
+        assert s["secret"] not in raw and "sealed" in raw                    # DB·백업에 비밀값이 평문으로 남지 않음
         sec = {x["id"]: x for x in c.get("/api/admin/security").json()["items"]}
         assert sec["totp"]["level"] == "ok"
     try:
@@ -94,6 +97,11 @@ def test_admin_totp(mod):
             nxt = mod.totp_at(s["secret"], now + 1)
             assert _admin(c, otp=nxt).status_code == 200
             assert _admin(c, otp=nxt).status_code == 403             # 같은 코드는 다시 못 씀
+            mod._fails.clear(); mod._locks.clear()
+            rec = on["recovery"][0]
+            assert _admin(c, otp=rec).status_code == 200              # 폰을 잃었을 때: 복구 코드 (한 번만)
+            assert c.get("/api/admin/totp").json() == {"on": True, "recovery_left": 7}
+            assert _admin(c, otp=rec).status_code == 403
             mod._fails.clear(); mod._locks.clear()
     finally:
         with _new(mod) as c:   # 끄기 (다른 테스트를 위해): 비밀번호 로그인만으로 들어갈 수 없으므로 DB 에서
@@ -197,3 +205,63 @@ def test_cli_chunked_and_admin_revoke(user, mod):
         assert c.patch(f"/api/admin/users/{me['kakao_id']}", json={"revoke_access": True}).status_code == 200
         assert c.post("/api/cli/begin", content="5\tx.txt\n", headers=H).status_code == 401
         assert c.get(f"/api/req/{rid}").status_code == 404
+
+
+def test_totp_off_tool(mod, tmp_path):
+    """앱과 복구 코드를 모두 잃었을 때 서버에서 해제"""
+    import sqlite3, subprocess, sys
+    from pathlib import Path
+    db = sqlite3.connect(tmp_path / "sendpic.db")
+    db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)"); db.execute("CREATE TABLE audit(at,actor,action)")
+    db.execute("INSERT INTO settings VALUES('_admin_totp','x')"); db.commit()
+    tool = Path(__file__).resolve().parents[1] / "tools/totp_off.py"
+    assert "껐어요" in subprocess.run([sys.executable, str(tool), str(tmp_path)], capture_output=True, text=True).stdout
+    assert db.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- 회원 탈퇴
+def test_delete_account(mod):
+    now = int(time.time())
+    kid = "leave-me"
+    mod.q("INSERT INTO users(kakao_id,nickname,image,created,last_login) VALUES(?,?,?,?,?)", (kid, "탈퇴자", "", now, now))
+    mod.add_picks(kid, 5, "가입 축하")
+    with _new(mod) as c, _new(mod) as other:
+        c.cookies.set("sp_sess", mod.make_cookie(kid, 3600))
+        tok = c.post("/api/me/token").json()["token"]
+        t = c.post("/api/transfers", json={"files": [{"name": "a.txt", "size": 3}]}).json(); upload_all(c, t, [b"abc"])
+        fid = t["files"][0]["id"]
+        rid = c.post("/api/requests", json={"title": "x"}).json()["id"]
+        assert c.post("/api/me/delete", json={}).status_code == 400          # 확인 없이는 안 지움
+        assert other.get(f"/d/{t['id']}/{fid}").status_code == 200
+        assert c.post("/api/me/delete", json={"confirm": True}).json() == {"ok": True}
+        assert other.get(f"/d/{t['id']}/{fid}").status_code == 404 and not mod.fpath(fid).exists()
+        assert other.get(f"/api/req/{rid}").status_code == 404
+        assert other.put("/api/cli/a", content=b"x", headers={"Authorization": "Bearer " + tok}).status_code == 401
+    for table, col in (("users", "kakao_id"), ("transfers", "owner"), ("requests", "owner"), ("stores", "owner"), ("push_subs", "kakao_id"),
+                       ("user_stats", "kakao_id"), ("pick_log", "kakao_id"), ("reports", "owner"), ("audit", "actor"), ("audit", "target")):
+        assert not mod.q(f"SELECT 1 FROM {table} WHERE {col} IN (?,?)", (kid, "kakao:" + kid)), table
+    g = mod.gone_id(kid)
+    assert mod.q("SELECT 1 FROM pick_log WHERE kakao_id=?", (g,))            # 픽 내역은 가명으로
+    mod.q("UPDATE pick_log SET at=? WHERE kakao_id=?", (now - 6 * 365 * 86400, g)); mod.cleanup()
+    assert not mod.q("SELECT 1 FROM pick_log WHERE kakao_id=?", (g,))        # 5년 뒤 삭제
+
+
+def test_request_link_limits(user, mod):
+    rid = user.post("/api/requests", json={"title": "한도"}).json()["id"]
+    with _new(mod) as g:
+        half = mod.USER_QUOTA // 2
+        r = g.post(f"/api/req/{rid}/transfers", json={"files": [{"name": "big", "size": half + 1}]})
+        assert r.status_code == 413                                          # 손님이 주인 용량의 절반을 넘지 못함
+        t = g.post(f"/api/req/{rid}/transfers", json={"files": [{"name": "a", "size": 10}]}).json()
+        mod.q("UPDATE transfers SET created=created-7*3600 WHERE id=?", (t["id"],)); mod.cleanup()
+        assert not mod.q("SELECT 1 FROM transfers WHERE id=?", (t["id"],))   # 올리다 만 것은 6시간 뒤 정리
+    user.delete(f"/api/requests/{rid}")
+
+
+def test_cli_hours_validation(user, mod):
+    H = {"Authorization": "Bearer " + user.post("/api/me/token").json()["token"]}
+    with _new(mod) as c:
+        for bad in ("abc", "nan", "inf"):
+            assert c.put(f"/api/cli/a?hours={bad}", content=b"x", headers=H).status_code == 400, bad
+            assert c.post(f"/api/cli/begin?hours={bad}", content="1\ta\n", headers=H).status_code == 400, bad
+    user.delete("/api/me/token")

@@ -439,6 +439,34 @@
   $("scanX").onclick = scanStop;
   pinInput.addEventListener("focus", paintCells);
   pinInput.addEventListener("blur", paintCells);
+  // 키보드가 올라와 화면이 낮아지면(app.css 의 낮은 화면 규칙) 받기 버튼이 화면 안에 오도록 내려 준다.
+  // WebView 는 뷰포트 자체가 줄어 CSS @media 가, 모바일 브라우저는 visualViewport 만 줄어 html.kb 가 맡는다.
+  var kbOn = false;
+  function revealPinGo() {
+    if (document.activeElement !== pinInput) return;
+    var b = $("pinGo"); if (!b) return;
+    var r = b.getBoundingClientRect(), h = window.innerHeight || document.documentElement.clientHeight;
+    if (r.bottom > h - 4) {
+      try { b.scrollIntoView({ block: "nearest" }); }
+      catch (e) { window.scrollTo(0, (window.pageYOffset || 0) + (r.bottom - h) + 12); }
+    }
+  }
+  function kbCheck() {
+    var vv = window.visualViewport;
+    var on = !!(vv && window.innerHeight - vv.height > 120);
+    if (on === kbOn) return;
+    kbOn = on;
+    if (on) { document.documentElement.classList.add("kb"); setTimeout(revealPinGo, 120); }
+    else document.documentElement.classList.remove("kb");
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", kbCheck);
+    window.visualViewport.addEventListener("scroll", kbCheck);
+  }
+  window.addEventListener("resize", function () { kbCheck(); setTimeout(revealPinGo, 60); });
+  pinInput.addEventListener("focus", function () {
+    setTimeout(function () { kbCheck(); revealPinGo(); }, 300);
+  });
   $("pinForm").addEventListener("submit", function (e) { e.preventDefault(); redeem(pinInput.value); });
   $("pinGo").onclick = function () { redeem(pinInput.value); };
   function redeem(pin) {

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#EEF1FA" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0B1024" media="(prefers-color-scheme: dark)">
 <meta name="format-detection" content="telephone=no">
@@ -29,38 +30,13 @@
   </header>
   <div class="notice hide" id="notice" role="status"><a id="noticeText"></a><button id="noticeX" aria-label="공지 닫기">닫기</button></div>
 
-  <!-- 첫 화면: 흰 바탕 타일 (테마와 상관없이 항상 깔끔하게) -->
-  <section id="launch" class="launch" aria-labelledby="launchTitle">
-    <h1 class="launch-t" id="launchTitle">무엇을 할까요?</h1>
-    <div class="ltiles">
-      <button class="ltile lbig" type="button" data-go="send"><span class="li"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 16V4M7 9l5-5 5 5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg></span><span class="ln">파일 보내기</span><span class="ls">고르는 즉시 6자리 번호와 QR이 나와요</span></button>
-      <button class="ltile" type="button" data-go="recv"><span class="li c2"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg></span><span class="ln">번호로 받기</span><span class="ls">로그인 없이 6자리만</span></button>
-      <button class="ltile" type="button" data-go="scan"><span class="li c3"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"/></svg></span><span class="ln">QR로 받기</span><span class="ls">카메라로 찍어서</span></button>
-      <button class="ltile" type="button" data-go="text"><span class="li c4"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 6h14M5 11h14M5 16h9"/></svg></span><span class="ln">텍스트·링크</span><span class="ls">메모나 주소 보내기</span></button>
-      <button class="ltile" type="button" data-go="near"><span class="li c5"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 9.5a13 13 0 0 1 18 0M6.5 13a8 8 0 0 1 11 0M10 16.5a3 3 0 0 1 4 0"/><circle cx="12" cy="19.5" r="1.2" fill="currentColor"/></svg></span><span class="ln">같은 Wi-Fi</span><span class="ls" id="lNear">주변 기기에 바로</span></button>
-      <button class="ltile" type="button" data-go="mine" id="lMine"><span class="li c6"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg></span><span class="ln" id="lMineN">로그인</span><span class="ls" id="lMineS">카카오·구글로 시작</span></button>
-    </div>
-    <p class="foot-links launch-foot"><a href="/privacy">개인정보처리방침</a><span class="lang-pick"></span></p>
-  </section>
-
-  <!-- 홈 -->
+  <!-- 홈: 한 화면. 로그인 전 = 로그인 + 번호 칸 / 로그인 후 = 파일·텍스트 + 내 전송 -->
   <main id="home" class="view home">
     <div class="col-main">
-      <nav class="tabs glass" role="tablist">
-        <button role="tab" class="tab" data-tab="send" aria-selected="true">보내기</button>
-        <button role="tab" class="tab" data-tab="recv" aria-selected="false">받기</button>
-        <button role="tab" class="tab hide" data-tab="mine" aria-selected="false" id="tabMine">내 전송</button>
-      </nav>
-
       <section class="pane" data-pane="send">
         <div id="sendLogin" class="hide panel glass hero">
-          <div class="demo" aria-hidden="true">
-            <div class="demo-top"><span>받을 번호</span><i class="demo-qr"></i></div>
-            <div class="demo-d" id="demoD"><b>4</b><b>8</b><b>2</b><b>9</b><b>1</b><b>7</b></div>
-            <div class="demo-f"><i></i></div>
-          </div>
-          <h1 class="title">파일을 고르면 6자리 번호가 바로 나와요</h1>
-          <p class="lead">받는 사람은 로그인 없이 번호만 넣으면 돼요. 같은 Wi-Fi면 기기끼리 바로 보내요.</p>
+          <h1 class="title">파일 보내기</h1>
+          <p class="lead">로그인하면 바로 올릴 수 있어요.</p>
           <a class="btn kakao" href="/auth/kakao/login">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c-5 0-9 3.1-9 7 0 2.5 1.7 4.7 4.2 6l-1 3.7c-.1.3.3.6.6.4l4.4-2.9h.8c5 0 9-3.1 9-7s-4-7.2-9-7.2z"/></svg>
             카카오로 시작하기
@@ -69,7 +45,6 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09C6.22 6.86 8.87 4.75 12 4.75z"/></svg>
             구글로 시작하기
           </a>
-          <button class="btn ghost" id="haveCode" type="button">받을 번호가 있어요</button>
         </div>
 
         <div id="sendReady" class="hide">
@@ -77,18 +52,23 @@
             <input type="file" id="fileInput" multiple>
             <span class="plus" aria-hidden="true"></span>
             <span class="picker-t">보낼 파일 고르기</span>
-            <span class="picker-s">고르는 즉시 번호가 나와요. 여러 개도 돼요.</span>
+            <span class="picker-s">고르면 바로 번호가 나와요</span>
             <span class="picker-k hide" id="pasteHint">붙여 넣기({key})나 끌어놓기로도 보낼 수 있어요</span>
           </label>
           <div class="alt">
             <button class="chip hide" id="camBtn">사진 찍어 보내기</button>
             <button class="chip hide" id="folderBtn">폴더 보내기</button>
-            <button class="chip" id="textBtn">텍스트·링크 보내기</button>
             <input type="file" id="folderInput" webkitdirectory multiple class="hide">
             <input type="file" id="camInput" accept="image/*" capture="environment" class="hide" tabindex="-1" aria-hidden="true">
           </div>
 
-          <div class="panel glass opts">
+          <form class="tsend panel glass" id="textForm">
+            <textarea id="homeText" rows="2" maxlength="100000" placeholder="텍스트나 링크를 적어 보내기" aria-label="보낼 텍스트나 링크"></textarea>
+            <button class="btn primary" id="homeTextGo" type="submit" disabled>보내기</button>
+          </form>
+
+          <button class="foldrow" id="optT" type="button" aria-expanded="false" aria-controls="optBox"><span>보내기 옵션</span><span class="fold-s" id="optSum"></span><i aria-hidden="true"></i></button>
+          <div class="panel glass opts hide" id="optBox">
             <div class="opt">
               <span class="opt-l">보관<button class="info" type="button" id="bigNoteT" aria-expanded="false" aria-controls="bigNote" aria-label="보관 규칙 보기">i</button></span>
               <div class="seg" data-name="ttl">
@@ -127,20 +107,18 @@
         </div>
       </section>
 
-      <section class="pane hide" data-pane="recv">
+      <button class="foldrow hide" id="recvT" type="button" aria-expanded="false" aria-controls="recvPane"><span>번호로 받기</span><i aria-hidden="true"></i></button>
+      <section class="pane hide" data-pane="recv" id="recvPane">
         <div class="panel glass">
-          <h1 class="title">받을 번호 6자리</h1>
-          <p class="lead" id="pinLead">보내는 사람 화면의 번호예요.</p>
+          <h2 class="title">번호로 받기</h2>
+          <p class="lead" id="pinLead">로그인 없이 받은 번호 6자리만 넣으세요.</p>
           <form id="pinForm" class="pin-entry" autocomplete="off">
             <div class="cells" id="cells" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span><span></span>
             </div>
             <input id="pinInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="받을 번호 6자리">
           </form>
-          <button class="pin-paste hide" id="pinPaste" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="4" width="10" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4V3h4v1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>복사한 번호 붙여넣기</button>
-          <button class="btn primary" id="pinGo" disabled>파일 받기</button>
-          <button class="btn ghost hide" id="scanBtn" type="button"><svg viewBox="0 0 20 20" aria-hidden="true" class="bi"><path d="M3 7V4.5A1.5 1.5 0 0 1 4.5 3H7M13 3h2.5A1.5 1.5 0 0 1 17 4.5V7M17 13v2.5a1.5 1.5 0 0 1-1.5 1.5H13M7 17H4.5A1.5 1.5 0 0 1 3 15.5V13M3 10h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>QR 찍어서 받기</button>
-          <p class="hint">QR이 보이면 휴대폰 카메라로 찍어도 바로 받아요.</p>
+          <div class="pin-alt"><button class="chip hide" id="pinPaste" type="button">붙여넣기</button><button class="chip hide" id="scanBtn" type="button">QR 찍기</button></div>
         </div>
         <div class="panel glass recent hide" id="recent">
           <div class="recent-h"><h2 class="sh">이 기기에서 받은 전송</h2><button class="lnk" id="recentClear">기록 지우기</button></div>
@@ -149,7 +127,18 @@
         </div>
       </section>
 
+      <div class="near panel glass hide" id="near">
+        <div class="near-h">
+          <h2>같은 Wi-Fi 기기에 바로 보내기</h2>
+          <span class="live"><i></i>실시간</span>
+        </div>
+        <div class="peers" id="peers"></div>
+        <p class="near-me" id="myAlias"></p>
+        <input type="file" id="peerFileInput" multiple class="hide">
+      </div>
+
       <section class="pane hide" data-pane="mine">
+        <div class="mine-h"><h2 class="sh">내 전송</h2><button class="lnk" id="mineAllT" type="button" aria-expanded="false">모두 보기</button></div>
         <div class="mine-stats panel glass hide" id="mineStats"></div>
         <div class="mine-tools hide" id="mineTools">
           <input class="pw-in mine-q" id="mineQ" type="search" placeholder="파일 이름으로 찾기" aria-label="파일 이름으로 찾기">
@@ -168,19 +157,6 @@
     </div>
 
     <aside class="col-side">
-      <div class="near panel glass">
-        <div class="near-h">
-          <h2>같은 Wi-Fi 기기</h2>
-          <span class="live"><i></i>실시간</span>
-        </div>
-        <div class="peers" id="peers"></div>
-        <div class="peers-empty" id="peersEmpty">
-          <div class="radar" aria-hidden="true"><i></i><i></i><i></i><span></span></div>
-          <p class="hint">같은 Wi-Fi나 같은 핫스팟의 다른 기기에서 s.withpic.app 을 열면 여기에 나타나요. 누르면 서버를 거치지 않고 바로 보내요.</p>
-        </div>
-        <p class="near-me" id="myAlias"></p>
-        <input type="file" id="peerFileInput" multiple class="hide">
-      </div>
       <div class="ad-slot hide" id="adHome" data-slot="home"></div>
       <p class="foot-links"><button class="lnk diag-open">연결 진단</button><a href="/privacy">개인정보처리방침</a><button class="lnk install-lnk hide" type="button">앱으로 설치</button><span class="lang-pick"></span></p>
     </aside>
@@ -233,6 +209,7 @@
         </div>
         <ul class="flist" id="sFiles"></ul>
       </div>
+      <button class="btn ghost hide" id="sAdd">+ 여기에 파일 더 추가</button>
       <div class="keep hide" id="sKeepBox">
         <div class="keep-t"><b id="sKeepWhen"></b><span id="sKeepSub"></span></div>
         <button class="btn primary" id="sKeep"></button>
@@ -247,7 +224,6 @@
         <ul class="log" id="sLog"></ul>
       </div>
       <div class="ad-slot hide" id="adSend" data-slot="send"></div>
-      <button class="btn ghost hide" id="sAdd">이 번호로 파일 더 보내기</button>
       <input type="file" id="addInput" multiple class="hide">
       <div class="foot-act">
         <button class="btn ghost" id="sHome">새로 보내기</button>

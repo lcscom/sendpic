@@ -159,7 +159,7 @@ def test_send_and_receive(base, browser, lang, size):
     except Exception:
         pass
     sp = _page(snd, errs)
-    sp.goto(base + "/"); sp.click('.ltile[data-go="send"]')
+    sp.goto(base + "/")
     sp.wait_for_selector("#home")
     assert sp.get_attribute("html", "lang") == lang
     assert sp.locator(".lang-sel:visible").first.input_value() == lang
@@ -193,8 +193,7 @@ def test_send_and_receive(base, browser, lang, size):
 
     # 3) 다른 기기(같은 언어)에서 번호로 받기
     rcv = _ctx(browser, lang, size); rp = _page(rcv, errs)
-    rp.goto(base + "/"); rp.click('.ltile[data-go="send"]')
-    rp.click('.tab[data-tab="recv"]')
+    rp.goto(base + "/")
     rp.wait_for_selector("#cells", state="visible")
     _check(rp, lang, f"{tag} 번호 넣기", allow_korean=("한국어",))
     rp.screenshot(path=str(SHOTS / f"{tag}_2b_pin.png"), full_page=True)
@@ -229,7 +228,7 @@ def test_send_and_receive(base, browser, lang, size):
     assert sorted(z.namelist()) == ["notes.bin", "photo0.png", "photo1.png", "photo2.png"]
 
     # 보낸 사람: 내 전송 카드 → 번호 받기 → 더 보기 메뉴
-    sp.goto(base + "/"); sp.click('.ltile[data-go="send"]'); sp.click('.tab[data-tab="mine"]'); sp.wait_for_selector(".mcard")
+    sp.goto(base + "/"); sp.wait_for_selector(".mcard")
     assert sp.locator(".mcard .mthumb img").count() >= 1
     sp.locator('.mcard [data-a="pin"]').first.click(); sp.wait_for_selector(".mcard.pinned .livepin b")
     assert re.fullmatch(r"\d{6}", sp.inner_text(".mcard.pinned .livepin b"))
@@ -242,8 +241,7 @@ def test_send_and_receive(base, browser, lang, size):
     sp.click("#shCloseM")
 
     # 받은 기기의 받기 탭에 '이 기기에서 받은 전송'으로 남음 → 누르면 번호 없이 다시 열림
-    rp.goto(base + "/"); rp.click('.ltile[data-go="send"]')
-    rp.click('.tab[data-tab="recv"]')
+    rp.goto(base + "/")
     rp.wait_for_selector("#recent:not(.hide)")
     assert rp.locator("#recentList li").count() == 1
     _check(rp, lang, f"{tag} 받은 전송", allow_korean=("한국어", "테스트"))
@@ -264,19 +262,17 @@ def test_paste_sends(base, browser):
     assert pg.is_visible("#pasteHint") and "Ctrl+V" in pg.inner_text("#pasteHint")
     pg.evaluate("""() => { const dt = new DataTransfer(); dt.setData('text/plain', 'hello from clipboard');
                          document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true})); }""")
-    pg.wait_for_selector("#taText")
-    assert pg.input_value("#taText") == "hello from clipboard"
-    pg.click("#taCancel")
+    assert pg.input_value("#homeText") == "hello from clipboard" and pg.is_enabled("#homeTextGo")
     pg.evaluate("""async () => { const b = await (await fetch('/static/icon-192.png')).blob();
                          const dt = new DataTransfer(); dt.items.add(new File([b], 'image.png', {type: 'image/png'}));
                          document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true})); }""")
     pg.wait_for_selector("#sending:not(.hide)")
     pg.wait_for_function("() => /paste-\\d{8}-\\d{6}\\.png/.test(document.querySelector('#sFiles').textContent)")
     # 입력 칸에 붙여 넣는 건 가로채지 않음
-    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]'); pg.click('.tab[data-tab="recv"]')
+    pg.goto(base + "/");
     pg.evaluate("""() => { const dt = new DataTransfer(); dt.setData('text/plain', '123');
                          document.querySelector('#pinInput').dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true})); }""")
-    assert not pg.is_visible("#taText")
+    assert pg.input_value("#homeText") == ""
     c.close()
     assert not errs, errs
 
@@ -285,7 +281,7 @@ def test_paste_sends(base, browser):
 def test_language_switch_and_privacy(base, browser, lang):
     errs = []
     c = _ctx(browser, "ko", "desktop"); pg = _page(c, errs)
-    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]')
+    pg.goto(base + "/")
     pg.locator(".lang-sel:visible").first.select_option(lang)
     pg.wait_for_function(f"() => document.documentElement.lang === '{lang}'")
     assert any(k["name"] == "sp_lang" and k["value"] == lang for k in c.cookies())
@@ -297,20 +293,18 @@ def test_language_switch_and_privacy(base, browser, lang):
 
 
 def test_hero_text_ticket_picks(base, browser):
-    """첫 화면 '받을 번호가 있어요' → 받기 탭, 텍스트 받기 링크 누르기, 티켓 '준비 완료', 픽 카드 '가장 저렴'"""
+    """첫 화면 = 로그인 + 번호 칸, 텍스트 받기 링크 누르기, 티켓 '준비 완료', 픽 카드 '가장 저렴'"""
     errs = []
     c = _ctx(browser, "ko", "phone"); pg = _page(c, errs)
-    pg.goto(base + "/"); pg.click('.ltile[data-go="send"]')
-    pg.wait_for_selector("#sendLogin:not(.hide) .demo")
+    pg.goto(base + "/")
+    pg.wait_for_selector("#sendLogin:not(.hide) .btn.kakao")
     _axe(pg, "첫 화면")
-    pg.click("#haveCode")
     pg.wait_for_selector("#cells", state="visible")
 
     sc = _ctx(browser, "ko", "phone")                    # 보내는 사람은 다른 기기 (같은 로그인이면 본인 받기라 '받음'에 안 셈)
     s = sc.new_page(); s.on("pageerror", lambda e: errs.append(str(e)))
     s.goto(base + "/auth/kakao/login"); s.wait_for_selector("#sendReady:not(.hide)")
-    s.click("#textBtn"); s.wait_for_selector("#taText")
-    s.fill("#taText", "회의 https://example.com/a?b=1, 끝"); s.click("#taSend")
+    s.fill("#homeText", "회의 https://example.com/a?b=1, 끝"); s.click("#homeTextGo")
     s.wait_for_selector("#sTk.ok")
     pin = re.sub(r"\D", "", s.inner_text("#sDigits"))
     pg.goto(base + "/" + pin)
@@ -322,7 +316,7 @@ def test_hero_text_ticket_picks(base, browser):
     # 받으면 보낸 쪽 티켓이 '받음'으로
     s.wait_for_selector("#sTk.got", timeout=10000)
 
-    s.goto(base + "/"); s.click('.ltile[data-go="send"]'); s.click("#pickChip"); s.wait_for_selector(".pick-pk .pkc")
+    s.goto(base + "/"); s.click("#pickChip"); s.wait_for_selector(".pick-pk .pkc")
     assert s.locator(".pkc.best .pk-badge").count() == 1
     c.close(); sc.close()
     assert not errs, errs
@@ -333,7 +327,7 @@ def test_shrink_memo(base, browser):
     errs = []
     c = _ctx(browser, "ko", "phone"); s = _page(c, errs)
     s.goto(base + "/auth/kakao/login"); s.wait_for_selector("#sendReady:not(.hide)")
-    s.click('.seg[data-name="photo"] button[data-v="2560"]')
+    s.click("#optT"); s.click('.seg[data-name="photo"] button[data-v="2560"]')
     s.fill("#noteInput", "주말 사진이에요")
     b = io.BytesIO(); Image.effect_noise((3200, 2400), 60).convert("RGB").save(b, "PNG"); big = b.getvalue()
     s.set_input_files("#fileInput", [{"name": "big.png", "mimeType": "image/png", "buffer": big}])
@@ -350,21 +344,25 @@ def test_shrink_memo(base, browser):
     with Image.open(io.BytesIO(r.request.get(f"{base}/d/{tid}/{f['id']}").body())) as im:
         assert max(im.size) == 2560
     # 테마 고르기는 없음 (기본 화면만)
-    r.goto(base + "/"); r.click('.ltile[data-go="send"]')
+    r.goto(base + "/")
     assert r.locator(".theme-sel").count() == 0 and r.evaluate("document.documentElement.getAttribute('data-theme')") is None
-    assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(242, 244, 248)"
+    assert r.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"
     c.close()
     assert not errs, errs
 
 
 def test_device_dark_and_admin_csp(base, browser):
-    """기본 화면: 기기 다크 모드를 따름(첫 화면만 흰 바탕), 접근성 통과. 관리자 화면도 CSP 아래에서 정상"""
+    """기본 화면: 받기 화면은 기기 다크 모드를 따름(홈은 항상 흰 바탕), 접근성 통과. 관리자 화면도 CSP 아래에서 정상"""
     c = browser.new_context(viewport={"width": 375, "height": 740}, locale="ko-KR", color_scheme="dark"); pg = c.new_page()
     errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
     csp = []; pg.on("console", lambda m: csp.append(m.text) if "Content Security Policy" in m.text or "Refused to" in m.text else None)
     pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
-    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"
-    _axe(pg, "다크 모드")
+    pg.fill("#homeText", "다크 확인"); pg.click("#homeTextGo"); pg.wait_for_selector("#sTk.ok")
+    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"     # 보내는 동안에도 흰 화면 그대로
+    link = pg.evaluate("fetch('/api/my').then(function(r){return r.json()}).then(function(r){return '/r/'+r.items[0].id})")
+    pg.goto(base + link); pg.wait_for_selector("#rTitle")
+    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"        # 받기 화면은 기기 설정대로
+    pg.wait_for_timeout(500); _axe(pg, "다크 모드")
     pg.goto(base + "/"); assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"
     assert pg.locator("#acctBtn").count() == 1
     pg.click("#acctBtn"); assert pg.locator("#mTheme").count() == 0
@@ -403,7 +401,7 @@ def test_bot_human_check_flow(base, browser):
         pg.on("console", lambda m: (logs.append(m.text), csp.append(m.text) if "Content Security Policy" in m.text else None))
         pg.on("requestfailed", lambda r: logs.append("FAILED " + r.url + " " + str(r.failure)))
         pg.on("response", lambda r: logs.append(f"{r.status} {r.url}") if "/api/" in r.url or "cloudflare" in r.url else None)
-        pg.goto(base + "/"); pg.click('.ltile[data-go="send"]'); pg.click('.tab[data-tab="recv"]'); pg.wait_for_selector("#cells", state="visible")
+        pg.goto(base + "/"); pg.wait_for_selector("#cells", state="visible")
         pg.locator("#pinInput").click(force=True); pg.keyboard.type("000000")    # 6자리면 바로 확인
         pg.wait_for_selector(".hc-bg", timeout=5000)                       # 확인 창
         assert pg.locator("#hcTitle").inner_text() == "사람인지 확인할게요"
@@ -424,25 +422,44 @@ def test_bot_human_check_flow(base, browser):
         c.close()
 
 
-def test_launcher_first_screen(base, browser):
-    """첫 화면: 다크 모드와 상관없이 흰 바탕 타일. 타일을 누르면 해당 화면(기기 설정대로)"""
-    c = browser.new_context(viewport={"width": 390, "height": 844}, locale="ko-KR", color_scheme="dark")
-    pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
-    pg.goto(base + "/")
-    assert pg.locator("#launch").is_visible() and not pg.locator("#home").is_visible()
+def test_one_page_home(base, browser):
+    """홈 한 화면: 로그인 전 = 로그인 + 번호 칸만, 로그인 후 = 파일·텍스트가 함께 + 내 전송에 바로 '파일 추가'. 항상 흰 바탕"""
+    errs = []
+    shot = lambda p, n: os.environ.get("SHOTS") and p.screenshot(path=os.path.join(os.environ["SHOTS"], n + ".png"))
+    c = browser.new_context(viewport={"width": 360, "height": 640}, locale="ko-KR", color_scheme="dark", has_touch=True)
+    pg = c.new_page(); pg.on("pageerror", lambda e: errs.append(str(e))); pg.on("dialog", lambda d: d.accept())
+    inview = lambda sel: pg.evaluate("function(s){var r=document.querySelector(s).getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight}", sel)
+    pg.goto(base + "/"); pg.wait_for_selector("#sendLogin:not(.hide)")
+    assert inview("#sendLogin .btn.kakao") and inview("#cells")                       # 스크롤 없이 둘 다
+    assert not pg.locator("#sendReady").is_visible() and not pg.locator("#recvT").is_visible() and not pg.locator("#mine").is_visible()
     assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(255, 255, 255)"
-    assert pg.locator(".ltile").count() == 6
-    _axe(pg, "첫 화면 런처")
-    pg.click('.ltile[data-go="recv"]')
-    pg.wait_for_selector("#cells", state="visible")
-    assert not pg.locator("#launch").is_visible()
-    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(10, 13, 26)"   # 기기 다크 모드
-    pg.goto(base + "/"); assert pg.locator("#launch").is_visible()           # 처음으로 오면 다시 런처
-    pg.click('.ltile[data-go="mine"]'); pg.wait_for_selector("#sendLogin:not(.hide)")   # 로그인 전 → 로그인 안내
-    for lang in ("en-US", "ja-JP"):
-        c2 = _ctx(browser, lang, "desktop"); p2 = c2.new_page(); p2.goto(base + "/")
-        _check(p2, lang, f"런처 {lang}", allow_korean=("한국어",)); c2.close()
+    _axe(pg, "홈 로그인 전"); shot(pg, "h1_out")
+    pg.click("#pinInput", force=True); pg.keyboard.type("000000"); pg.wait_for_selector("#toast:not(.hide)")   # 6자리면 버튼 없이 바로
+    # 로그인 → 파일·텍스트가 한 화면에, 메뉴 없음
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    assert pg.locator(".tab, .ltile").count() == 0
+    assert inview("#picker") and inview("#homeTextGo") and not pg.locator("#sendLogin").is_visible() and not pg.locator("#optBox").is_visible()
+    pg.click("#recvT"); assert pg.locator("#cells").is_visible(); pg.click("#recvT"); assert not pg.locator("#cells").is_visible()
+    # 텍스트 보내기
+    pg.fill("#homeText", "한 화면에서 바로"); pg.click("#homeTextGo"); pg.wait_for_selector("#sTk.ok"); shot(pg, "h3_sent")
+    pg.click("#sHome"); pg.wait_for_selector("#sendReady:not(.hide)")
+    pg.set_input_files("#fileInput", [{"name": "보고서.txt", "mimeType": "text/plain", "buffer": b"one"}])
+    pg.wait_for_selector("#sAdd:not(.hide)", timeout=15000); shot(pg, "h4_file"); pg.click("#sHome")
+    pg.wait_for_selector('.mcard:has-text("보고서.txt")'); _axe(pg, "홈 로그인 후"); shot(pg, "h2_in")
+    assert pg.locator(".mcard").count() <= 3
+    pg.evaluate("document.querySelector('.mcard').scrollIntoView()"); shot(pg, "h5_mine")
+    # 이미 보낸 전송 카드에서 바로 파일 추가 → 같은 전송에 2개
+    card = pg.locator('.mcard:has-text("보고서.txt")').first; tid = card.get_attribute("data-id")
+    with pg.expect_file_chooser() as fc:
+        card.locator('[data-a="add"]').click()
+    fc.value.set_files([{"name": "추가.txt", "mimeType": "text/plain", "buffer": b"two"}])
+    pg.wait_for_selector("#sAdd:not(.hide)", timeout=15000)
+    n = pg.evaluate("function(t){return fetch('/api/r/'+t).then(function(r){return r.json()}).then(function(d){return d.files.length})}", tid)
+    assert n == 2
     c.close()
+    for lang in ("en-US", "ja-JP"):
+        c2 = _ctx(browser, lang, "desktop"); p2 = c2.new_page(); p2.goto(base + "/"); p2.wait_for_selector("#sendLogin:not(.hide)")
+        _check(p2, lang, f"홈 {lang}", allow_korean=("한국어",)); c2.close()
     assert not errs, errs
 
 
@@ -466,14 +483,14 @@ def test_features10_ui(base, browser):
     # 로그인 없는 사람이 올림
     guest = _ctx(browser, "ko-KR", "phone"); gp = guest.new_page(); watch(gp)
     gp.goto(link); gp.wait_for_selector("#reqView:not(.hide)")
-    assert "행사 사진" in gp.locator("#rqTitle").inner_text() and not gp.locator("#launch").is_visible()
+    assert "행사 사진" in gp.locator("#rqTitle").inner_text()
     _axe(gp, "요청 링크 화면")
     gp.set_input_files("#rqInput", [{"name": "photo1.png", "mimeType": "image/png", "buffer": _png("#22aa66")},
                                      {"name": "memo.txt", "mimeType": "text/plain", "buffer": b"hello" * 200}])
     gp.fill("#rqName", "김손님"); gp.click("#rqGo")
     gp.wait_for_selector("#rqDone:not(.hide)", timeout=15000)
     # 요청한 사람: 내 전송에 '김손님님이 올림', 통계 카드
-    op.goto(base + "/"); op.click('.ltile[data-go="mine"]'); op.wait_for_selector(".mcard")
+    op.goto(base + "/"); op.click("#mineAllT"); op.wait_for_selector(".mcard")
     assert op.locator(".mbadge.req").first.inner_text() == "김손님님이 올림"
     op.wait_for_selector("#mineStats:not(.hide)")
     assert "요청함으로 받음" in op.locator("#mineStats").inner_text()
@@ -493,7 +510,7 @@ def test_features10_ui(base, browser):
         rp.keyboard.press("Escape"); rp.reload(); rp.wait_for_selector("#rReply:not(.hide)"); rp.click('button[data-v="list"]')
     rp.click(".shabtn >> nth=0"); rp.wait_for_selector("code.sha")
     assert len(rp.locator("code.sha").inner_text().strip()) == 64
-    op.reload(); op.click('.ltile[data-go="mine"]'); op.wait_for_selector(".mreply")
+    op.reload(); op.click("#mineAllT"); op.wait_for_selector(".mreply")
     assert "잘 받았어요" in op.locator(".mreply").first.inner_text()
     # 터미널에서 보내기 시트: 토큰 받기 → curl 명령
     op.click("#acctBtn"); op.click("#mCli"); op.click("#cliNew"); op.wait_for_selector("#cliTok")
@@ -503,8 +520,8 @@ def test_features10_ui(base, browser):
     rq = _u.Request(base + "/api/cli/hello.txt", data=b"hi from curl", method="PUT", headers={"Authorization": "Bearer " + tok})
     assert "/r/" in _u.urlopen(rq).read().decode()
     # 한 기기에서만 + QR 이미지
-    op.goto(base + "/"); op.click('.ltile[data-go="send"]'); op.wait_for_selector("#sendReady:not(.hide)")
-    op.click("#oneSwitch"); assert op.locator("#oneNote").is_visible()
+    op.goto(base + "/"); op.wait_for_selector("#sendReady:not(.hide)")
+    op.click("#optT"); op.click("#oneSwitch"); assert "한 기기에서만" in op.locator("#optSum").inner_text(); assert op.locator("#oneNote").is_visible()
     op.set_input_files("#fileInput", [{"name": "one.txt", "mimeType": "text/plain", "buffer": b"one device"}])
     op.wait_for_selector("#sending:not(.hide)")
     with op.expect_download() as dl:
@@ -622,7 +639,7 @@ def test_edit_after_send_ui(base, browser):
     assert not op.locator("#camBtn").is_visible()                       # 컴퓨터에서는 숨김
     ph = browser.new_context(user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Mobile/15E148 Safari/604.1",
                              viewport={"width": 375, "height": 667}, locale="ko-KR", storage_state=own.storage_state())
-    mp = ph.new_page(); mp.goto(base + "/"); mp.click('.ltile[data-go="send"]'); mp.wait_for_selector("#camBtn:not(.hide)")
+    mp = ph.new_page(); mp.goto(base + "/"); mp.wait_for_selector("#camBtn:not(.hide)")
     assert mp.get_attribute("#camInput", "capture") == "environment"
     shot(mp, "send")
     mp.set_input_files("#camInput", [{"name": "image.png", "mimeType": "image/png", "buffer": _png("#aa2266")}])
@@ -640,7 +657,7 @@ def test_edit_after_send_ui(base, browser):
     tid = make([["묶음.zip", list(buf.getvalue())], ["메모.txt", list(b"memo")]])
     extra = [make([["d%d.txt" % i, list(b"dd")]]) for i in range(2)]
     card = '.mcard[data-id="%s"]' % tid
-    op.goto(base + "/"); op.click('.ltile[data-go="mine"]'); op.wait_for_selector(card)
+    op.goto(base + "/"); op.click("#mineAllT"); op.wait_for_selector(card)
     # 설정 바꾸기: 비밀번호 + 횟수
     op.click(card + ' [data-a="more"]'); op.wait_for_selector('.mlist [data-a="edit"]'); shot(op, "more")
     op.click('.mlist [data-a="edit"]'); op.wait_for_selector("#edF"); _axe(op, "설정 바꾸기")

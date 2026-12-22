@@ -3,8 +3,6 @@
 (function () {
   "use strict";
   var C = window.SP || {}, BASE = C.base, PIN_TTL = C.pinTtl || 30;
-  // 첫 화면 런처(흰 바탕 타일)가 떠 있는 동안은 기기 다크 모드와 상관없이 밝게 — 타일을 누르면 기기 설정대로
-  var LAUNCH = document.documentElement.className.indexOf("launch-on") >= 0;
   var P2P_MAX = 1024 * 1024 * 1024;  // 직접 전송은 받는 기기 메모리에 모으므로 1GB까지
   var CHUNK = 8 * 1024 * 1024;        // 서버가 정해 주는 조각 크기의 기본값 (Cloudflare 100MB 제한 이하)
   var IS_MOBILE = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -165,18 +163,6 @@
 
   // ---------------------------------------------------------- 로그인 상태
   var me = null;
-  // 첫 화면 미리보기: 번호가 몇 초마다 바뀌는 작은 탑승권 (보이는 동안만, 동작 줄이기면 멈춤)
-  var demoIv = null;
-  function demoStart() {
-    if (demoIv || (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
-    demoIv = setInterval(function () {
-      var d = $("demoD");
-      if (!d || d.offsetParent === null) return;
-      var html = ""; for (var i = 0; i < 6; i++) html += "<b>" + Math.floor(Math.random() * 10) + "</b>";
-      d.className = "demo-d"; d.innerHTML = html; void d.offsetWidth; d.className = "demo-d fresh";
-    }, 4000);
-  }
-  $("haveCode").onclick = function () { setTab("recv"); };
   // 로그인 수단: 관리자가 켠 것만 (카카오·구글)
   show($("googleLogin"), !!C.google);
   if (C.kakao === false) show(document.querySelector("#sendLogin .btn.kakao"), false);
@@ -213,7 +199,6 @@
   function loadMe() {
     return api("GET", "/api/me").then(function (r) {
       me = r.user;
-      launchPaint();
       var acc = $("account");
       if (me) {
         var picksTxt = T("{n}픽", { n: me.picks || 0 }), nick = me.nickname || "";
@@ -239,48 +224,48 @@
         installRefresh();
         $("acctBtn").onclick = function (e) { e.stopPropagation(); acctMenu($("acctMenu").className.indexOf("hide") >= 0); };
       } else acc.innerHTML = "";
-      show($("sendLogin"), !me); show($("sendReady"), !!me); show($("tabMine"), !!me);
-      if (!me) demoStart();
-    }).catch(function () { show($("sendLogin"), true); });
+      homePaint(!!me);
+    }).catch(function () { homePaint(false); });
   }
 
   // ---------------------------------------------------------- 탭
-  function leaveLaunch() {
-    if (!LAUNCH) return;
-    LAUNCH = false;
-    document.documentElement.className = document.documentElement.className.replace(/\s*launch-on/, "");
-    forceLight(false);
-    try { window.scrollTo(0, 0); } catch (e) { }
+  // 홈은 한 화면: 로그인 전 = 로그인 + 번호 칸, 로그인 후 = 파일·텍스트 + (접힌) 번호로 받기 + 내 전송
+  function homePaint(on) {
+    show($("sendLogin"), !on); show($("sendReady"), on); show($("recvT"), on);
+    recvOpen(!on || $("recvT").getAttribute("aria-expanded") === "true");
+    renderPeers(); optSum();
+    if (on) loadMine(); else show(MINE, false);
   }
+  var MINE = document.querySelector('.pane[data-pane="mine"]');
+  function recvOpen(on) {
+    show($("recvPane"), on);
+    $("recvT").setAttribute("aria-expanded", on ? "true" : "false");
+    if (on) recentPaint();
+  }
+  $("recvT").onclick = function () {
+    var on = this.getAttribute("aria-expanded") !== "true";
+    recvOpen(on); if (on) $("pinInput").focus();
+  };
+  function goTo(el) { setTimeout(function () { if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 60); }
   function setTab(name) {
-    leaveLaunch();
-    var tabs = document.querySelectorAll(".tab"), panes = document.querySelectorAll(".pane"), i;
-    for (i = 0; i < tabs.length; i++) tabs[i].setAttribute("aria-selected", tabs[i].getAttribute("data-tab") === name ? "true" : "false");
-    for (i = 0; i < panes.length; i++) show(panes[i], panes[i].getAttribute("data-pane") === name);
-    if (name === "recv") { recentPaint(); setTimeout(function () { $("pinInput").focus(); }, 50); }
-    if (name === "mine") loadMine();
+    if (name === "recv") { recvOpen(true); setTimeout(function () { $("pinInput").focus(); }, 50); }
+    else if (name === "mine") { mineOpen(true); goTo(MINE); }
   }
-  document.querySelector(".tabs").addEventListener("click", function (e) {
-    var b = closest(e.target, ".tab"); if (b) setTab(b.getAttribute("data-tab"));
-  });
-  // 런처 타일
-  $("launch").addEventListener("click", function (e) {
-    var b = closest(e.target, ".ltile"); if (!b) return;
-    var go = b.getAttribute("data-go");
-    if (go === "send") setTab("send");
-    else if (go === "recv") setTab("recv");
-    else if (go === "scan") { setTab("recv"); if ($("scanBtn").className.indexOf("hide") < 0) $("scanBtn").click(); }
-    else if (go === "text") { setTab("send"); if (me) $("textBtn").click(); }
-    else if (go === "near") {
-      setTab("send");
-      setTimeout(function () { var n = document.querySelector(".near"); if (n && n.scrollIntoView) n.scrollIntoView({ block: "start", behavior: "smooth" }); }, 60);
-    } else if (go === "mine") setTab(me ? "mine" : "send");
-  });
-  function launchPaint() {
-    if (!$("lMineN")) return;
-    $("lMineN").textContent = me ? T("내 전송") : T("로그인");
-    $("lMineS").textContent = me ? T("보낸 파일 관리") : T("카카오·구글로 시작");
+  // 보내기 옵션: 평소에는 접어 두고, 바꾼 것만 한 줄로 보여 줌
+  function optOpen(on) { show($("optBox"), on); $("optT").setAttribute("aria-expanded", on ? "true" : "false"); }
+  $("optT").onclick = function () { optOpen(this.getAttribute("aria-expanded") !== "true"); };
+  function optSum() {
+    var a = [], f = function (n) { var b = document.querySelector('#optBox .seg[data-name="' + n + '"] .on'); return b ? b.textContent : ""; };
+    a.push(T("{t} 보관", { t: f("ttl") }));
+    if (opts.dl) a.push(T("{n}번", { n: opts.dl }));
+    if (opts.photo) a.push(f("photo"));
+    if ($("pwSwitch").getAttribute("aria-checked") === "true") a.push(T("비밀번호"));
+    if (oneOpt()) a.push(T("한 기기에서만"));
+    if (noteOpt()) a.push(T("메모"));
+    $("optSum").textContent = a.join(", ");
   }
+  $("optBox").addEventListener("click", optSum);
+  $("noteInput").addEventListener("input", optSum);
 
   // 옵션 세그먼트
   var opts = { ttl: 604800, dl: 0 };
@@ -299,7 +284,7 @@
   function pwOpt() {
     if ($("pwSwitch").getAttribute("aria-checked") !== "true") return "";
     var v = $("pwInput").value;
-    if (v.length < 4) { toast(T("비밀번호를 4자 이상 넣으세요"), "warn"); $("pwInput").focus(); return false; }
+    if (v.length < 4) { toast(T("비밀번호를 4자 이상 넣으세요"), "warn"); optOpen(true); $("pwInput").focus(); return false; }
     return v;
   }
   var segs = document.querySelectorAll(".seg");
@@ -336,22 +321,7 @@
     bot: T("자동화 도구로 보이는 요청은 받지 않아요."),
     share: T("공유한 항목을 받지 못했어요. SendPic을 한 번 연 뒤 다시 공유하세요.")
   };
-  $("pinLead").textContent = T("보내는 사람 화면의 번호예요. {s}초마다 바뀌니 지금 보이는 번호를 넣으세요.", { s: PIN_TTL });
 
-  // 화면 밝기: 기기 설정(밝게/어둡게)을 따름. 첫 화면 런처가 떠 있는 동안만 밝게 고정
-  // (prefers-color-scheme:dark 규칙의 미디어 조건을 바꿔 적용)
-  function forceLight(on) {
-    var mq = on ? "not all" : "(prefers-color-scheme: dark)";
-    for (var i = 0; i < document.styleSheets.length; i++) {
-      var rules; try { rules = document.styleSheets[i].cssRules; } catch (e) { continue; }
-      for (var j = 0; rules && j < rules.length; j++) {
-        var r = rules[j];
-        if (r.media && (r.__dark || /prefers-color-scheme:\s*dark/.test(r.media.mediaText))) { r.__dark = true; r.media.mediaText = mq; }
-      }
-    }
-    document.documentElement.style.colorScheme = on ? "light" : "";
-  }
-  if (LAUNCH) forceLight(true);
   try { localStorage.removeItem("sp_theme"); sessionStorage.removeItem("sp_theme_rand"); } catch (e) { }   // 예전 테마 선택 정리
   // 언어 고르기 (이름은 각 언어로 — 번역하지 않음)
   var LANG_NAMES = [["ko", "한국어"], ["en", "English"], ["zh", "简体中文"], ["ja", "日本語"], ["es", "Español"]];
@@ -362,6 +332,7 @@
     sel.onchange = function () { setLang(sel.value); };
     box.appendChild(sel);
   });
+  optSum();
   loadMe().then(function () { if (me && /[?&]tab=mine/.test(location.search)) { setTab("mine"); history.replaceState(null, "", "/"); } });
   if (RECV_TID) { show($("home"), false); show($("receive"), true); loadReceive(); }
   else if (C.upreq) reqBoot(C.upreq);
@@ -374,7 +345,6 @@
     toast(msg, "warn"); history.replaceState(null, "", "/");
   }
   else if (location.hash === "#recv") setTab("recv");
-  else if (location.hash === "#send") setTab("send");
   else if (location.hash === "#leave") loadMe().then(function () { setTab("send"); if (me) openLeave(); });   // 개인정보처리방침에서 바로 (로그인 전이면 로그인 화면)
   else if (location.hash === "#mine") loadMe().then(function () { setTab(me ? "mine" : "send"); });
 
@@ -386,7 +356,6 @@
       cells[i].textContent = v.charAt(i);
       cells[i].className = focused && i === Math.min(v.length, 5) ? "cur" : "";
     }
-    $("pinGo").disabled = v.length !== 6;
   }
   pinInput.addEventListener("input", function () {
     var v = pinInput.value.replace(/\D/g, "").slice(0, 6);
@@ -442,12 +411,12 @@
   $("scanX").onclick = scanStop;
   pinInput.addEventListener("focus", paintCells);
   pinInput.addEventListener("blur", paintCells);
-  // 키보드가 올라와 화면이 낮아지면(app.css 의 낮은 화면 규칙) 받기 버튼이 화면 안에 오도록 내려 준다.
+  // 키보드가 올라와 화면이 낮아지면(app.css 의 낮은 화면 규칙) 번호 칸이 화면 안에 오도록 내려 준다.
   // WebView 는 뷰포트 자체가 줄어 CSS @media 가, 모바일 브라우저는 visualViewport 만 줄어 html.kb 가 맡는다.
   var kbOn = false;
-  function revealPinGo() {
+  function revealPin() {
     if (document.activeElement !== pinInput) return;
-    var b = $("pinGo"); if (!b) return;
+    var b = $("cells");
     var r = b.getBoundingClientRect(), h = window.innerHeight || document.documentElement.clientHeight;
     if (r.bottom > h - 4) {
       try { b.scrollIntoView({ block: "nearest" }); }
@@ -459,27 +428,26 @@
     var on = !!(vv && window.innerHeight - vv.height > 120);
     if (on === kbOn) return;
     kbOn = on;
-    if (on) { document.documentElement.classList.add("kb"); setTimeout(revealPinGo, 120); }
+    if (on) { document.documentElement.classList.add("kb"); setTimeout(revealPin, 120); }
     else document.documentElement.classList.remove("kb");
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", kbCheck);
     window.visualViewport.addEventListener("scroll", kbCheck);
   }
-  window.addEventListener("resize", function () { kbCheck(); setTimeout(revealPinGo, 60); });
+  window.addEventListener("resize", function () { kbCheck(); setTimeout(revealPin, 60); });
   pinInput.addEventListener("focus", function () {
-    setTimeout(function () { kbCheck(); revealPinGo(); }, 300);
+    setTimeout(function () { kbCheck(); revealPin(); }, 300);
   });
   $("pinForm").addEventListener("submit", function (e) { e.preventDefault(); redeem(pinInput.value); });
-  $("pinGo").onclick = function () { redeem(pinInput.value); };
   function redeem(pin) {
     if (pin.length !== 6 || redeeming) return;
-    redeeming = true; $("pinGo").disabled = true; $("pinGo").textContent = T("확인 중");
+    redeeming = true; var lead = $("pinLead"), leadT = lead.textContent; lead.textContent = T("확인 중");
     api("POST", "/api/redeem", { pin: pin }).then(function (r) { location.href = "/r/" + r.id; })
       .catch(function (e) {
         toast(e.status === 404 ? ERRS.pin : e.message);
         $("cells").classList.add("err"); pinInput.value = ""; pinInput.focus(); paintCells();
-      }).then(function () { redeeming = false; $("pinGo").textContent = T("파일 받기"); });
+      }).then(function () { redeeming = false; lead.textContent = leadT; });
   }
   paintCells();
   // QR 링크(/123456)에서 사람 확인이 필요해 넘어온 경우: 번호를 채우고 바로 받기 (확인 창은 api 가 띄움)
@@ -1040,7 +1008,7 @@
         if (nm !== f.name) { try { f = new File([f], nm, { type: f.type, lastModified: Date.now() }); } catch (x) { } }
         return { file: f, path: "" };
       }));
-    } else openTextSheet(text);
+    } else homeText(text);
   });
   if (!IS_MOBILE) {
     $("pasteHint").textContent = T("붙여 넣기({key})나 끌어놓기로도 보낼 수 있어요", { key: /Mac/.test(navigator.platform) ? "⌘V" : "Ctrl+V" });
@@ -1110,7 +1078,6 @@
     });
   }
   function startSend(items) {
-    leaveLaunch();
     // 같은 파일을 두 번 고른 경우(같은 이름·크기·수정 시각·경로) 한 번만 보냄
     var seen = {}, dup = 0;
     items = items.filter(function (x) {
@@ -1169,31 +1136,29 @@
   });
 
   // 텍스트·링크 보내기 (airbridge 클립보드 공유를 번호 방식으로)
-  function openTextSheet(prefill) {
-    openSheet("<h3>" + T("텍스트·링크 보내기") + '</h3><p class="sub">' + T("받는 사람은 번호를 넣으면 바로 보고 복사할 수 있어요.") + "</p>" +
-      '<textarea class="ta" id="taText" rows="6" maxlength="100000" placeholder="' + T("보낼 내용을 붙여 넣으세요") + '"></textarea>' +
-      '<div class="row"><button class="btn ghost" id="taCancel">' + T("취소") + '</button><button class="btn primary" id="taSend">' + T("보내기") + "</button></div>");
-    var ta = $("taText"); ta.value = prefill || ""; setTimeout(function () { ta.focus(); }, 60);
-    $("taCancel").onclick = closeSheet;
-    $("taSend").onclick = function () {
-      var text = ta.value;
-      if (!text.trim()) { toast(T("보낼 내용을 입력하세요"), "warn"); return; }
-      var pw = pwOpt(); if (pw === false) return;
-      api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw, one_device: oneOpt() }).then(function (r) {
-        closeSheet();
-        S = { id: r.id, link: r.link, expires: r.expires, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
-        show($("sLock"), !!r.locked); show($("sAdd"), false); show($("sBig"), false); showKeep(r);
-        $("sLog").innerHTML = ""; show($("sLogPanel"), false); wsSend({ type: "watch", tid: r.id });
-        show($("home"), false); show($("sending"), true); window.scrollTo(0, 0); pushInit();
-        setPin(r);
-        sendProgress(T("텍스트를 보냈어요. 받는 사람이 번호를 넣으면 바로 봐요."), 100, "done");
-        $("sSpeed").textContent = T("{n}자", { n: text.length.toLocaleString() });
-        $("sFiles").innerHTML = '<li><span class="ext k-txt">txt</span><div class="fmeta"><div class="fname">' + esc(text.slice(0, 80)) + "</div></div></li>";
-        show($("sSum"), false); $("sFiles").className = "flist";
-      }).catch(function (e) { toast(e.message); });
-    };
+  function homeText(t) { var ta = $("homeText"); ta.value = t; ta.dispatchEvent(new Event("input")); ta.focus(); }
+  $("homeText").addEventListener("input", function () {
+    $("homeTextGo").disabled = !this.value.trim();
+    this.style.height = "auto"; this.style.height = Math.min(this.scrollHeight + 2, 240) + "px";     // 쓰는 만큼 늘어남
+  });
+  $("homeText").addEventListener("keydown", function (e) { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && this.value.trim()) { e.preventDefault(); sendText(this.value); } });
+  $("textForm").onsubmit = function (e) { e.preventDefault(); if ($("homeText").value.trim()) sendText($("homeText").value); };
+  function sendText(text) {
+    var pw = pwOpt(); if (pw === false) return;
+    $("homeTextGo").disabled = true;
+    api("POST", "/api/transfers", { text: text, ttl: opts.ttl, max_downloads: opts.dl, password: pw, one_device: oneOpt() }).then(function (r) {
+      $("homeText").value = "";
+      S = { id: r.id, link: r.link, expires: r.expires, files: [], total: 0, text: true, done: true, live: {}, doneB: [] };
+      show($("sLock"), !!r.locked); show($("sAdd"), false); show($("sBig"), false); showKeep(r);
+      $("sLog").innerHTML = ""; show($("sLogPanel"), false); wsSend({ type: "watch", tid: r.id });
+      show($("home"), false); show($("sending"), true); window.scrollTo(0, 0); pushInit();
+      setPin(r);
+      sendProgress(T("텍스트를 보냈어요. 받는 사람이 번호를 넣으면 바로 봐요."), 100, "done");
+      $("sSpeed").textContent = T("{n}자", { n: text.length.toLocaleString() });
+      $("sFiles").innerHTML = '<li><span class="ext k-txt">txt</span><div class="fmeta"><div class="fname">' + esc(text.slice(0, 80)) + "</div></div></li>";
+      show($("sSum"), false); $("sFiles").className = "flist";
+    }).catch(function (e) { $("homeTextGo").disabled = false; toast(e.message); });
   }
-  $("textBtn").onclick = function () { openTextSheet(""); };
   function fileSent(i) {
     var n = S.doneB[i];
     for (var k in S.live) if (S.live[k].i === i) n += S.live[k].loaded;
@@ -1575,25 +1540,25 @@
       show(el, true);
     }).catch(function () { });
   }
+  var MINE_FEW = 3, mineAll = false;
+  function mineOpen(on) {
+    mineAll = on; $("mineAllT").textContent = on ? T("접기") : T("모두 보기"); $("mineAllT").setAttribute("aria-expanded", on ? "true" : "false");
+    if (!on) mineSelect(false);
+    loadMine();
+  }
+  $("mineAllT").onclick = function () { mineOpen(!mineAll); };
   function loadMine() {
-    loadStats();
+    if (mineAll) loadStats(); else show($("mineStats"), false);
     api("GET", "/api/my").then(function (r) {
       var ul = $("mine");
-      if (!r.items.length) {
-        show($("mineTools"), false); mineSelect(false);
-        ul.innerHTML = '<li class="empty"><svg class="empty-i" viewBox="0 0 96 72" aria-hidden="true"><rect x="10" y="14" width="64" height="44" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity=".35"/>' +
-          '<rect x="22" y="6" width="64" height="44" rx="10" fill="var(--glass-strong)" stroke="var(--accent)" stroke-opacity=".45"/><path d="M44 34l10-14 10 14" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<path d="M54 20v18" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg><p>' + T("아직 보낸 파일이 없어요. 보내기에서 파일을 고르면 여기에 쌓여요.") +
-          '</p><button class="btn primary" id="emptyGo">' + T("파일 보내기") + "</button></li>";
-        $("emptyGo").onclick = function () { setTab("send"); };
-        return;
-      }
+      show(MINE, r.items.length > 0);
+      if (!r.items.length) { mineSelect(false); ul.innerHTML = ""; return; }
       mineItems = {};
-      show($("mineTools"), r.items.length > 1);
+      show($("mineTools"), mineAll && r.items.length > 1);
       show($("mineQ"), r.items.length > 3); show($("mineF"), r.items.length > 3);
       if (r.items.length < 2 && mineSel) mineSelect(false);
       var qv = ($("mineQ").value || "").trim().toLowerCase();
-      var list = r.items.filter(function (t) {
+      var list = !mineAll ? r.items.slice(0, MINE_FEW) : r.items.filter(function (t) {
         if (mineFilter === "none" && t.downloads > 0) return false;
         if (mineFilter === "got" && !t.downloads) return false;
         return !qv || (t.first || "").toLowerCase().indexOf(qv) >= 0 || (t.kind === "text" && T("텍스트").toLowerCase().indexOf(qv) >= 0);
@@ -1621,8 +1586,7 @@
           esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</div>" +
           '<div class="ms">' + (t.kind === "text" ? "" : size(t.total) + " · ") + (ready ? esc(until(t.expires)) : "") + "</div>" +
           '<div class="ms">' + dl + (t.last_at ? " · " + T("최근 {device} {time}", { device: esc(T(t.last_device)), time: hm(t.last_at) }) : "") + "</div>" + badge + "</div>" +
-          '<div class="mact">' + (ready ? '<button class="chip acc" data-a="pin">' + T("번호 받기") + "</button>" +
-            '<a class="more dl" href="/r/' + t.id + '" aria-label="' + esc(T("내려받기")) + '" title="' + esc(T("내려받기")) + '"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9M6.2 9 10 12.8 13.8 9M4 16h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></a>' : "") +
+          '<div class="mact">' + (ready ? '<button class="chip acc" data-a="pin">' + T("번호 받기") + "</button>" + (t.kind === "files" ? '<button class="chip" data-a="add">+ ' + T("파일 추가") + "</button>" : "") : "") +
           '<button class="more" data-a="more" aria-label="' + esc(T("더 보기")) + '"><i></i><i></i><i></i></button></div>' +
           '<div class="livepin" aria-live="polite"></div></li>';
       }).join("");
@@ -1729,7 +1693,7 @@
     openSheet("<h3>" + esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</h3>" +
       '<div class="mlist">' + (ready ? '<a class="mi" href="/r/' + id + '">' + T("내려받기") + "</a>" + btn("copy", T("링크 복사")) +
         '<div class="mshare">' + btn("sh-kakao", T("카카오톡"), "kk") + btn("sh-mail", T("이메일")) + (IS_MOBILE ? btn("sh-sms", T("문자")) : "") + "</div>" + (t.big || t.premium ? "" : btn("ext", T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost })))
-        + (t.kind === "files" ? btn("add", T("파일 추가")) : "") : "") + (t.kind === "files" && t.count > 1 ? btn("files", T("파일 빼기")) : "") +
+        : "") + (t.kind === "files" && t.count > 1 ? btn("files", T("파일 빼기")) : "") +
         (ready ? btn("edit", T("설정 바꾸기")) + btn("relink", T("새 링크로 바꾸기")) + btn("log", T("받은 기록")) : "") + btn("del", T("삭제"), "rm") + "</div>" +
       '<div class="row"><button class="btn ghost" id="shCloseM">' + T("닫기") + "</button></div>");
     $("shCloseM").onclick = closeSheet;
@@ -1975,15 +1939,8 @@
       return '<button class="peer' + (p.canSend ? " can" : "") + '" data-id="' + p.id + '"><span class="av">' + (mob ? ICONS.phone : ICONS.desk) +
         '</span><span class="nm">' + esc(p.alias) + '</span><span class="dv">' + esc(p.device) + "</span></button>";
     }).join("");
-    show($("peersEmpty"), !peers.length);
-    if ($("lNear")) $("lNear").textContent = peers.length ? T("주변 기기 {n}대", { n: peers.length }) : T("주변 기기에 바로");
-    // 공유 IP(회사망·통신사)라 목록을 숨긴 경우 이유를 알려 줌
-    var hint = $("peersEmpty").querySelector(".hint");
-    if (!hint.__orig) hint.__orig = hint.textContent;
-    hint.textContent = peerState === "crowded" ? T("이 인터넷은 여러 사람이 함께 쓰는 주소라 주변 기기를 보여 주지 않아요. 번호나 QR로 보내세요.")
-      : peerState === "off" ? T("주변 기기 찾기가 꺼져 있어요. 번호나 QR로 보내세요.") : hint.__orig;
+    show($("near"), !!me && peers.length > 0);          // 같은 Wi-Fi 에 기기가 있을 때만 나타남
   }
-  var peerState = "on";
   var targetPeer = null;
   $("peers").addEventListener("click", function (e) {
     var b = closest(e.target, ".peer"); if (!b) return;
@@ -2101,7 +2058,7 @@
       return;
     }
     if (m.type === "hello") { $("myAlias").textContent = T("이 기기: {name}", { name: m.alias }); return; }
-    if (m.type === "peers") { peers = m.peers; peerState = m.state || "on"; renderPeers(); return; }
+    if (m.type === "peers") { peers = m.peers; renderPeers(); return; }
     if (m.type === "error") { toast(m.message); return; }
     if (m.type === "waiting") {  // 번호로 들어온 받는 사람 → 같은 Wi-Fi·핫스팟이면 바로, 아니어도 직접 연결을 시도하고 안 되면 서버로
       // 서버 업로드가 끝나기 전에만 (끝난 뒤엔 서버에서 바로 받으면 됨)
@@ -2339,7 +2296,7 @@
       takeShared().then(function (v) {
         if (!v) return;
         if (v.files && v.files.length) startSend(plainItems(v.files));
-        else if (v.text) openTextSheet(v.text);
+        else if (v.text) homeText(v.text);
       });
     });
   }

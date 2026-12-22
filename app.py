@@ -978,8 +978,16 @@ def page(tid=None, req=None, upreq=None):
     ua = req.headers.get("user-agent", "") if req is not None else ""
     if "Chrome/" in ua or "Chromium/" in ua:
         html = html.replace('viewport-fit=cover">', 'viewport-fit=cover, interactive-widget=resizes-content">', 1)
-    if not tid and not upreq:   # 첫 화면: 흰 바탕 타일 런처로 시작 (스크립트가 돌기 전에도 깜빡임 없이)
+    if not tid and not upreq:   # 홈: 항상 흰 바탕. 로그인 여부에 맞는 칸을 처음부터 보여 줌 (스크립트가 돌기 전에도 깜빡임 없이)
+        show_ids = ['id="sendReady" class="'] if req is not None and user_from_cookies(req.cookies) else [
+            'id="sendLogin" class="', '<section class="pane hide" data-pane="recv']
+        for m in show_ids:
+            html = html.replace(m + "hide", m, 1) if m.endswith('"') else html.replace(m, m.replace("pane hide", "pane"), 1)
         html = html.replace(f'<html lang="{lang}">', f'<html lang="{lang}" class="launch-on">', 1)
+        # 삼성 인터넷·크롬의 강제 다크가 색을 뒤집지 않게: 이 화면은 밝은 화면만
+        html = html.replace('content="light dark"', 'content="only light"', 1)
+        html = re.sub(r'<meta name="theme-color"[^>]*>\n', "", html, count=1).replace(
+            '<meta name="theme-color" content="#0B1024" media="(prefers-color-scheme: dark)">', '<meta name="theme-color" content="#FFFFFF">', 1)
     html = html.replace("__CONFIG__", conf).replace("__V__", _ver()).replace("<!--OG-->", og)
     html = html.replace('<script>window.SP = ', lang_script(lang) + '<script>window.SP = ')
     resp = nocache(HTMLResponse(with_nonce(html, req)))

@@ -13,6 +13,8 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - name: 번역 사전 검사 (빠진 번역·자리표시자 불일치)
         run: python tools/i18n_keys.py --check
+      - name: 옛 브라우저 CSS 호환 (Chrome 70·iOS 12~14)
+        run: python tools/css_compat.py --check
       - run: pytest -q
       - name: JS 문법 검사
         run: node --check static/app.js && node --check static/sw.js && node --check static/i18n.js && node --check static/admin.js

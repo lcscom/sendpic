@@ -505,3 +505,23 @@ def test_features10_ui(base, browser):
     own.close(); guest.close()
     assert not errs, errs
     assert not csp, csp
+
+
+def test_old_browser_css_layout(base, browser):
+    """옛 브라우저가 보는 CSS(gap·clamp 없음 + 대체 규칙)로도 버튼이 서로 붙거나 화면 밖으로 나가지 않음"""
+    import subprocess, sys as _sys
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    sim = subprocess.run([_sys.executable, "tools/css_compat.py", "--simulate", "static/app.css"], cwd=root, capture_output=True, text=True).stdout
+    c = browser.new_context(viewport={"width": 360, "height": 640}, locale="ko-KR", service_workers="block")
+    c.route("**/static/app.css*", lambda r: r.fulfill(status=200, content_type="text/css", body=sim))
+    pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    pg.set_input_files("#fileInput", [{"name": "a.txt", "mimeType": "text/plain", "buffer": b"old browser"}])
+    pg.wait_for_selector("#sending:not(.hide)"); pg.wait_for_selector("#sCopy")
+    gaps = pg.evaluate("""() => { var b = [].filter.call(document.querySelectorAll('#sCopy, #sKakaoT, #sMail, #sImg'), function (e) { return e.offsetParent; })
+        .map(function (e) { return e.getBoundingClientRect(); }).sort(function (a, c) { return a.top - c.top || a.left - c.left; });
+        var out = []; for (var i = 1; i < b.length; i++) out.push(Math.abs(b[i].top - b[i-1].top) < 4 ? b[i].left - b[i-1].right : b[i].top - b[i-1].bottom); return out; }""")
+    assert gaps and min(gaps) >= 4, gaps
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    c.close()
+    assert not errs, errs

@@ -930,6 +930,10 @@ def page(tid=None, req=None, upreq=None):
           f'<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
           f'<meta name="twitter:card" content="summary_large_image">')
     html = tr_html(lang, html)
+    # 키보드가 올라오면 화면 높이를 줄이는 뷰포트 값: 크롬·안드로이드 WebView 만 아는 값이라 그쪽에만 (사파리는 콘솔 경고)
+    ua = req.headers.get("user-agent", "") if req is not None else ""
+    if "Chrome/" in ua or "Chromium/" in ua:
+        html = html.replace('viewport-fit=cover">', 'viewport-fit=cover, interactive-widget=resizes-content">', 1)
     if not tid and not upreq:   # 첫 화면: 흰 바탕 타일 런처로 시작 (스크립트가 돌기 전에도 깜빡임 없이)
         html = html.replace(f'<html lang="{lang}">', f'<html lang="{lang}" class="launch-on">', 1)
     html = html.replace("__CONFIG__", conf).replace("__V__", _ver()).replace("<!--OG-->", og)

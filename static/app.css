@@ -1074,6 +1074,22 @@ html.kb .btn{min-height:44px;font-size:15px}
 .btn.danger{background:#C62F2F;color:#fff}
 .btn.danger[disabled]{opacity:.45}
 
+/* 내 전송: 여러 개 선택, 설정 바꾸기 */
+.mine-selbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;margin-bottom:12px;font-size:14px;font-weight:650}
+.mine-selbar span{flex:1;min-width:80px}
+.chip.danger{color:var(--bad)}
+.chip:disabled{opacity:.45}
+.mine .mcard .ck{margin-top:14px}
+.mine.selecting .mact{display:none}
+.ed .opt:first-child{border-top:0}
+.rq-guide{white-space:pre-line;padding:10px 14px;border-radius:var(--r-m);background:var(--accent-soft);color:var(--ink);font-size:14.5px;line-height:1.5}
+.rq-ck{display:flex;align-items:center;min-height:32px;font-size:14.5px;color:var(--ink-2)}
+.rq-ck input{width:20px;height:20px;margin:0 10px 0 0}
+.zp{list-style:none;padding:0;max-height:46vh;overflow:auto;-webkit-overflow-scrolling:touch;margin:8px 0}
+.zp li{display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--edge-2);font-size:14px}
+.zp li span{min-width:0;word-break:break-all}
+.zp li i{flex:0 0 auto;margin-left:12px;font-style:normal;color:var(--ink-3)}
+
 /* >>> flex-gap 대체 (tools/css_compat.py --write 가 만듦. 직접 고치지 마세요) */
 @supports not (inset:0){
 .foot-links>*{margin-right:10px;margin-bottom:10px}
@@ -1101,6 +1117,7 @@ html.kb .btn{min-height:44px;font-size:15px}
 .rq-row>*{margin-right:10px;margin-bottom:10px}
 .rq-a>*{margin-right:6px;margin-bottom:6px}
 .rq-files li>*+*{margin-left:10px}
+.mine-selbar>*{margin-right:8px;margin-bottom:8px}
 .selbar-r{margin-left:auto}
 .lp-s{margin-left:auto}
 }

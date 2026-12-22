@@ -568,7 +568,20 @@
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(function () { toast(T("복사했어요"), "ok"); }, function () { copyText(t); });
     else copyText(t);
   }
+  // 압축 파일: 받기 전에 안에 든 파일 목록만 보기
+  function isZip(f) { return /\.zip$/i.test(f.name) && f.contig >= f.size; }
+  function openZip(f) {
+    openSheet("<h3>" + esc(f.name) + '</h3><p class="sub" id="zpS">' + T("불러오는 중") + '</p><ul class="zp" id="zpL"></ul><div class="row"><button class="btn ghost" id="zpX">' + T("닫기") + "</button></div>");
+    $("zpX").onclick = closeSheet;
+    api("GET", "/api/r/" + RECV_TID + "/files/" + f.id + "/zip").then(function (z) {
+      if (!$("zpL")) return;
+      $("zpS").textContent = T("파일 {n}개, 풀면 {size}", { n: z.count, size: size(z.total) }) + (z.locked ? ". " + T("암호가 걸린 압축 파일이에요.") : "");
+      $("zpL").innerHTML = z.items.map(function (x) { return "<li><span>" + esc(x.name) + "</span><i>" + size(x.size) + "</i></li>"; }).join("") +
+        (z.count > z.items.length ? "<li><span>" + T("그 밖에 {n}개 더 있어요", { n: z.count - z.items.length }) + "</span></li>" : "");
+    }).catch(function (e) { if ($("zpS")) $("zpS").textContent = e.message; });
+  }
   function openPreview(f) {
+    if (isZip(f)) return openZip(f);
     var url = "/p/" + RECV_TID + "/" + f.id, dl = '<a class="btn primary" href="/d/' + RECV_TID + "/" + f.id + '" download>' + T("받기 ({size})", { size: size(f.size) }) + "</a>", body = "";
     if (f.preview === "pdf") { window.open(url, "_blank"); return; }
     if (f.preview === "image") body = '<img class="pv-img" src="' + url + '" alt="">';
@@ -907,7 +920,7 @@
       var dir = f.path && f.path.lastIndexOf("/") > 0 ? f.path.slice(0, f.path.lastIndexOf("/")) + ", " : "";
       var sub = dir + size(f.size) + (done ? "" : ", " + T("올리는 중 {pct}%", { pct: pct })) + (got ? ", " + T("이 기기에 받음") : "") +
         (f.left != null && !gone ? ", " + T("{n}번 남음", { n: f.left }) : "");
-      var canPv = f.preview && f.contig >= f.size;
+      var canPv = (f.preview && f.contig >= f.size) || isZip(f);
       var act = gone ? '<span class="fstate">' + T("다 받음") + "</span>"
         : (f.jpg && C.heicJpg && done ? '<a class="fbtn alt" href="/d/' + RECV_TID + "/" + f.id + '/jpg" download title="' + esc(T("아이폰 사진(HEIC)을 어디서나 열리는 JPG로 바꿔 받아요")) + '">JPG</a>' : "") +
           '<a class="fbtn' + (got ? " again" : "") + '" href="/d/' + RECV_TID + "/" + f.id + '" download>' + (got ? T("다시 받기") : T("받기")) + "</a>";
@@ -1037,6 +1050,9 @@
   var folderInput = $("folderInput");
   if ("webkitdirectory" in folderInput && !IS_MOBILE) show($("folderBtn"), true);   // 휴대폰 브라우저는 폴더 선택 미지원
   $("folderBtn").onclick = function () { folderInput.click(); };
+  if (IS_MOBILE) show($("camBtn"), true);                  // 휴대폰: 카메라를 바로 열어 찍은 사진을 보냄
+  $("camBtn").onclick = function () { $("camInput").click(); };
+  $("camInput").addEventListener("change", function () { if (this.files.length) startSend(plainItems(this.files)); this.value = ""; });
   folderInput.addEventListener("change", function () { if (folderInput.files.length) startSend(plainItems(folderInput.files)); folderInput.value = ""; });
 
   var S = null;
@@ -1564,6 +1580,7 @@
     api("GET", "/api/my").then(function (r) {
       var ul = $("mine");
       if (!r.items.length) {
+        show($("mineTools"), false); mineSelect(false);
         ul.innerHTML = '<li class="empty"><svg class="empty-i" viewBox="0 0 96 72" aria-hidden="true"><rect x="10" y="14" width="64" height="44" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity=".35"/>' +
           '<rect x="22" y="6" width="64" height="44" rx="10" fill="var(--glass-strong)" stroke="var(--accent)" stroke-opacity=".45"/><path d="M44 34l10-14 10 14" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
           '<path d="M54 20v18" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg><p>' + T("아직 보낸 파일이 없어요. 보내기에서 파일을 고르면 여기에 쌓여요.") +
@@ -1572,7 +1589,9 @@
         return;
       }
       mineItems = {};
-      show($("mineTools"), r.items.length > 3);
+      show($("mineTools"), r.items.length > 1);
+      show($("mineQ"), r.items.length > 3); show($("mineF"), r.items.length > 3);
+      if (r.items.length < 2 && mineSel) mineSelect(false);
       var qv = ($("mineQ").value || "").trim().toLowerCase();
       var list = r.items.filter(function (t) {
         if (mineFilter === "none" && t.downloads > 0) return false;
@@ -1580,6 +1599,8 @@
         return !qv || (t.first || "").toLowerCase().indexOf(qv) >= 0 || (t.kind === "text" && T("텍스트").toLowerCase().indexOf(qv) >= 0);
       });
       r.items.forEach(function (t) { mineItems[t.id] = t; });
+      mineShown = list.map(function (t) { return t.id; });
+      if (mineSel) { Object.keys(mineSel).forEach(function (k) { if (mineShown.indexOf(k) < 0) delete mineSel[k]; }); selPaint(); }
       if (!list.length) { ul.innerHTML = '<li class="empty"><p>' + T("조건에 맞는 전송이 없어요.") + "</p></li>"; return; }
       ul.innerHTML = list.map(function (t) {
         mineItems[t.id] = t;
@@ -1592,8 +1613,11 @@
           : t.big ? '<span class="mbadge warn">' + T("하루 안에 삭제") + "</span>" : "") +
           (t.via_req ? '<span class="mbadge req">' + esc(T("{name}님이 올림", { name: t.from_name || T("누군가") })) + "</span>" : "") +
           (t.one_device ? '<span class="mbadge">' + T("한 기기에서만") + "</span>" : "") +
+          (t.locked ? '<span class="mbadge">' + T("비밀번호") + "</span>" : "") +
           (t.replies && t.replies.length ? '<span class="mreply">' + esc(t.replies[0].text) + "</span>" : "");
-        return '<li class="mcard" data-id="' + t.id + '">' + thumb + '<div class="mbody"><div class="mt">' +
+        var name = t.kind === "text" ? T("텍스트") : t.first;
+        return '<li class="mcard" data-id="' + t.id + '">' + (mineSel ? '<button class="ck' + (mineSel[t.id] ? " on" : "") + '" type="button" role="checkbox" aria-checked="' +
+          (mineSel[t.id] ? "true" : "false") + '" aria-label="' + esc(T("{name} 고르기", { name: name })) + '" data-a="sel"></button>' : "") + thumb + '<div class="mbody"><div class="mt">' +
           esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</div>" +
           '<div class="ms">' + (t.kind === "text" ? "" : size(t.total) + " · ") + (ready ? esc(until(t.expires)) : "") + "</div>" +
           '<div class="ms">' + dl + (t.last_at ? " · " + T("최근 {device} {time}", { device: esc(T(t.last_device)), time: hm(t.last_at) }) : "") + "</div>" + badge + "</div>" +
@@ -1604,7 +1628,94 @@
       }).join("");
     }).catch(function () { });
   }
-  var mineItems = {}, mineFilter = "all", mineQT = null;
+  var mineItems = {}, mineFilter = "all", mineQT = null, mineSel = null, mineShown = [];
+  // 여러 개 골라 한꺼번에 삭제
+  function mineSelect(on) {
+    mineSel = on ? {} : null;
+    $("mineSelBtn").textContent = on ? T("선택 끝내기") : T("선택");
+    $("mineSelBtn").setAttribute("aria-pressed", on ? "true" : "false");
+    $("mine").classList.toggle("selecting", !!on);
+    show($("mineSelBar"), !!on);
+    if (on) selPaint();
+  }
+  function selPaint() {
+    var n = Object.keys(mineSel).length;
+    $("mineSelN").textContent = T("{n}개 선택", { n: n });
+    $("mineSelDel").disabled = !n;
+    $("mineSelAll").textContent = n && n === mineShown.length ? T("전체 해제") : T("전체 선택");
+    [].forEach.call($("mine").querySelectorAll(".ck"), function (c) {
+      var on = !!mineSel[closest(c, "li").getAttribute("data-id")];
+      c.classList.toggle("on", on); c.setAttribute("aria-checked", on ? "true" : "false");
+    });
+  }
+  $("mineSelBtn").onclick = function () { mineSelect(!mineSel); loadMine(); };
+  $("mineSelAll").onclick = function () {
+    var all = Object.keys(mineSel).length === mineShown.length; mineSel = {};
+    if (!all) mineShown.forEach(function (id) { mineSel[id] = 1; });
+    selPaint();
+  };
+  $("mineSelDel").onclick = function () {
+    var ids = Object.keys(mineSel);
+    if (!ids.length || !confirm(T("고른 {n}개 전송을 삭제할까요? 받는 사람도 더는 받을 수 없어요.", { n: ids.length }))) return;
+    api("POST", "/api/transfers/delete", { ids: ids }).then(function (r) {
+      toast(T("{n}개를 삭제했어요", { n: r.deleted }), "ok"); mineSelect(false); loadMine();
+    }).catch(function (e) { toast(e.message); });
+  };
+  // 보낸 뒤 설정 바꾸기
+  function openEdit(id) {
+    var t = mineItems[id], dl = t.max_downloads, opts = [0, 1, 5, 10];
+    if (opts.indexOf(dl) < 0) opts.push(dl);
+    function sw(k, on, label) { return '<button class="switch" type="button" id="' + k + '" role="switch" aria-checked="' + (on ? "true" : "false") + '" aria-label="' + esc(label) + '"><i></i></button>'; }
+    openSheet("<h3>" + T("설정 바꾸기") + '</h3><p class="sub">' + T("링크는 그대로예요. 바꾸면 바로 적용돼요.") + '</p><form class="ed" id="edF">' +
+      '<div class="opt"><span class="opt-l">' + T("비밀번호") + "</span>" + sw("edPwS", t.locked, T("비밀번호로 잠그기")) +
+      '<input class="pw-in' + (t.locked ? "" : " hide") + '" id="edPw" type="password" autocomplete="new-password" maxlength="64" placeholder="' + esc(t.locked ? T("바꿀 때만 새 비밀번호 (4자 이상)") : T("받는 사람이 넣을 비밀번호 (4자 이상)")) + '" aria-label="' + esc(T("비밀번호")) + '"></div>' +
+      '<div class="opt"><span class="opt-l">' + T("받기 횟수") + '</span><div class="seg mini" id="edDl">' + opts.map(function (n) {
+        return '<button type="button" data-v="' + n + '"' + (n === dl ? ' class="on"' : "") + ">" + (n ? T("{n}번", { n: n }) : T("제한 없음")) + "</button>"; }).join("") + "</div></div>" +
+      '<div class="opt"><span class="opt-l">' + T("한 기기에서만") + "</span>" + sw("edOne", t.one_device, T("처음 연 한 기기에서만 받게 하기")) +
+      (t.one_device && t.device_used ? '<button class="lnk" type="button" id="edDev">' + T("다른 기기로 바꿔 주기") + "</button>" : "") + "</div>" +
+      (t.kind === "files" ? '<div class="opt opt-memo"><label class="opt-l" for="edNote">' + T("메모") + '</label><textarea class="pw-in note-in" id="edNote" rows="2" maxlength="200">' + esc(t.note || "") + "</textarea></div>" : "") +
+      '<div class="row"><button class="btn primary" type="submit">' + T("저장") + '</button><button class="btn ghost" type="button" id="edX">' + T("닫기") + "</button></div></form>");
+    function flip(k, fn) { $(k).onclick = function () { var on = this.getAttribute("aria-checked") !== "true"; this.setAttribute("aria-checked", on ? "true" : "false"); if (fn) fn(on); }; }
+    function on(k) { return $(k).getAttribute("aria-checked") === "true"; }
+    flip("edPwS", function (v) { show($("edPw"), v); if (v) $("edPw").focus(); }); flip("edOne");
+    $("edX").onclick = closeSheet;
+    $("edDl").onclick = function (e) { var b = closest(e.target, "button"); if (!b) return; dl = +b.getAttribute("data-v"); [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); }); };
+    function save(body) {
+      return api("PATCH", "/api/transfers/" + id, body).then(function () { closeSheet(); toast(T("바꿨어요"), "ok"); loadMine(); }).catch(function (er) { toast(er.message); });
+    }
+    if ($("edDev")) $("edDev").onclick = function () {
+      if (confirm(T("지금 묶인 기기를 풀까요? 다음에 링크를 여는 기기 한 대가 새로 묶여요."))) save({ reset_device: true });
+    };
+    $("edF").onsubmit = function (e) {
+      e.preventDefault();
+      var b = {}, pw = $("edPw").value;
+      if (on("edPwS")) {
+        if (pw) b.password = pw; else if (!t.locked) { toast(T("비밀번호를 넣어 주세요.")); $("edPw").focus(); return; }
+      } else if (t.locked) b.password = "";
+      if (dl !== t.max_downloads) b.max_downloads = dl;
+      if (on("edOne") !== t.one_device) b.one_device = on("edOne");
+      if ($("edNote") && $("edNote").value !== (t.note || "")) b.note = $("edNote").value;
+      if (!Object.keys(b).length) return closeSheet();
+      save(b);
+    };
+  }
+  // 보낸 전송에서 파일 하나씩 빼기
+  function openFiles(id) {
+    api("GET", "/api/r/" + id).then(function (r) {
+      openSheet("<h3>" + T("파일 빼기") + '</h3><p class="sub">' + T("뺀 파일은 바로 지워지고, 링크와 나머지 파일은 그대로예요.") + '</p><ul class="rq-files" id="mfL">' + r.files.map(function (f) {
+        return "<li>" + extTag(f.name) + '<span class="fname">' + esc(f.name) + '</span><span class="fsub">' + size(f.size) + "</span>" +
+          (r.files.length > 1 ? '<button class="lnk" data-i="' + f.id + '" data-n="' + esc(f.name) + '" type="button">' + T("빼기") + "</button>" : "") + "</li>";
+      }).join("") + '</ul><div class="row"><button class="btn ghost" id="mfX">' + T("닫기") + "</button></div>");
+      $("mfX").onclick = closeSheet;
+      $("mfL").onclick = function (e) {
+        var b = closest(e.target, "button"); if (!b) return;
+        if (!confirm(T("{name} 파일을 뺄까요? 되돌릴 수 없어요.", { name: b.getAttribute("data-n") }))) return;
+        b.disabled = true;
+        api("DELETE", "/api/transfers/" + id + "/files/" + b.getAttribute("data-i")).then(function () { toast(T("파일을 뺐어요"), "ok"); loadMine(); openFiles(id); })
+          .catch(function (er) { b.disabled = false; toast(er.message); });
+      };
+    }).catch(function (e) { toast(e.message); });
+  }
   $("mineQ").addEventListener("input", function () { clearTimeout(mineQT); mineQT = setTimeout(loadMine, 200); });
   $("mineF").addEventListener("click", function (e) {
     var b = closest(e.target, "button"); if (!b) return;
@@ -1618,12 +1729,13 @@
     openSheet("<h3>" + esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</h3>" +
       '<div class="mlist">' + (ready ? '<a class="mi" href="/r/' + id + '">' + T("내려받기") + "</a>" + btn("copy", T("링크 복사")) +
         '<div class="mshare">' + btn("sh-kakao", T("카카오톡"), "kk") + btn("sh-mail", T("이메일")) + (IS_MOBILE ? btn("sh-sms", T("문자")) : "") + "</div>" + (t.big || t.premium ? "" : btn("ext", T("{days}일 보관 · {n}픽", { days: C.premiumDays, n: C.extendCost })))
-        + (t.kind === "files" ? btn("add", T("파일 추가")) : "") + btn("log", T("받은 기록")) : "") + btn("del", T("삭제"), "rm") + "</div>" +
+        + (t.kind === "files" ? btn("add", T("파일 추가")) : "") : "") + (t.kind === "files" && t.count > 1 ? btn("files", T("파일 빼기")) : "") +
+        (ready ? btn("edit", T("설정 바꾸기")) + btn("relink", T("새 링크로 바꾸기")) + btn("log", T("받은 기록")) : "") + btn("del", T("삭제"), "rm") + "</div>" +
       '<div class="row"><button class="btn ghost" id="shCloseM">' + T("닫기") + "</button></div>");
     $("shCloseM").onclick = closeSheet;
     $("sheet").querySelector(".mlist").onclick = function (e) {
       var b = closest(e.target, "button"); if (!b) return;
-      var a = b.getAttribute("data-a"); if (a !== "log") closeSheet();
+      var a = b.getAttribute("data-a"); if (a !== "log" && a !== "edit" && a !== "files") closeSheet();
       mineAct(a, id, li);
     };
   }
@@ -1631,6 +1743,7 @@
     var b = closest(e.target, "button"); if (!b) return;
     var li = closest(b, "li"), id = li.getAttribute("data-id"), a = b.getAttribute("data-a");
     if (a === "more") return mineMore(li, id);
+    if (a === "sel") { if (mineSel[id]) delete mineSel[id]; else mineSel[id] = 1; return selPaint(); }
     mineAct(a, id, li);
   });
   function mineAct(a, id, li) {
@@ -1639,6 +1752,13 @@
       return shareTo(a.slice(3), shareInfo(t.kind === "text" ? T("텍스트") : T("파일 {n}개", { n: t.count || 1 }), until(t.expires), BASE + "/r/" + id));
     }
     if (a === "copy") copyText(BASE + "/r/" + id);
+    if (a === "edit") return openEdit(id);
+    if (a === "files") return openFiles(id);
+    if (a === "relink") {
+      if (!confirm(T("새 링크를 만들까요? 예전 링크와 번호는 바로 못 쓰게 돼요."))) return;
+      return api("POST", "/api/transfers/" + id + "/relink", {}).then(function (r) { copyText(r.link); toast(T("새 링크를 만들고 복사했어요"), "ok"); loadMine(); })
+        .catch(function (er) { toast(er.message); });
+    }
     if (a === "add") { addTarget = id; $("addInput").click(); }
     if (a === "ext") keepLonger(id, function () { loadMine(); });
     if (a === "log") api("GET", "/api/transfers/" + id + "/events").then(function (r) {
@@ -2319,7 +2439,10 @@
       info = r;
       $("rqWho").textContent = T("{name}님이 파일을 요청했어요", { name: r.owner });
       $("rqTitle").textContent = r.title || T("파일 보내기");
-      $("rqLimit").textContent = T("한 번에 {n}개, {size}까지", { n: r.max_files, size: size(r.max_bytes) });
+      $("rqLimit").textContent = (r.accept === "photo" ? T("사진·동영상만") + ", " : r.accept === "doc" ? T("문서만") + ", " : "") + T("한 번에 {n}개, {size}까지", { n: r.max_files, size: size(r.max_bytes) });
+      if (r.accept) $("rqInput").setAttribute("accept", r.accept === "photo" ? "image/*,video/*" : "." + r.exts.join(",."));
+      if (r.guide) { $("rqGuide").textContent = r.guide; show($("rqGuide"), true); }
+      if (r.need_name) { $("rqName").placeholder = T("내 이름 (꼭 적어 주세요)"); $("rqName").required = true; }
     }).catch(function (e) {
       $("rqTitle").textContent = T("받을 수 없는 링크예요"); $("rqWho").textContent = e.message;
       show($("rqPick"), false); show($("rqGo"), false); show($("rqName"), false); show($("rqNote"), false);
@@ -2333,15 +2456,19 @@
       $("rqGo").textContent = picked.length ? T("{n}개 올리기 ({size})", { n: picked.length, size: size(tot) }) : T("올리기");
     }
     $("rqInput").onchange = function () {
+      var skipped = 0;
       [].forEach.call(this.files, function (f) {
+        if (info && info.accept && info.exts.indexOf(ext(f.name).toLowerCase()) < 0) { skipped++; return; }
         if (!picked.some(function (p) { return p.name === f.name && p.size === f.size && p.lastModified === f.lastModified; })) picked.push(f);
       });
+      if (skipped) toast(info.accept === "photo" ? T("사진·동영상만 받는 링크예요.") : T("문서만 받는 링크예요."));
       this.value = ""; paint();
     };
     $("rqFiles").onclick = function (e) { var b = closest(e.target, "button"); if (!b || busy) return; picked.splice(+b.getAttribute("data-i"), 1); paint(); };
     $("rqMore").onclick = function () { picked = []; paint(); show($("rqDone"), false); show($("rqPick"), true); show($("rqGo"), true); };
     $("rqGo").onclick = function () {
       if (!picked.length || busy || !info) return;
+      if (info.need_name && !$("rqName").value.trim()) { toast(T("이름을 적어 주세요.")); $("rqName").focus(); return; }
       busy = true; paint(); show($("rqProg"), true); keepAwake(true);
       var files = picked.slice(), total = 0, sig = files.map(function (f) { return f.name + "|" + f.size + "|" + f.lastModified; }).join("\n");
       files.forEach(function (f) { total += f.size; });
@@ -2407,7 +2534,7 @@
     api("GET", "/api/requests").then(function (r) {
       var rows = r.items.map(function (x) {
         return '<li class="rq-row"><div class="rq-m"><b>' + esc(x.title || T("제목 없음")) + "</b><span>" + esc(until(x.expires)) + " · " +
-          T("{n}번 받음", { n: x.uploads }) + '</span></div><div class="rq-a"><button class="chip" data-c="' + esc(x.link) + '">' + T("링크 복사") + "</button>" +
+          T("{n}번 받음", { n: x.uploads }) + (x.accept ? " · " + (x.accept === "photo" ? T("사진·동영상") : T("문서")) : "") + '</span></div><div class="rq-a"><button class="chip" data-c="' + esc(x.link) + '">' + T("링크 복사") + "</button>" +
           '<button class="chip" data-q="' + esc(x.link) + '" data-t="' + esc(x.title || "") + '">QR</button>' +
           (navigator.share ? '<button class="chip" data-s="' + esc(x.link) + '" data-t="' + esc(x.title || "") + '">' + T("공유하기") + "</button>" : "") +
           '<button class="chip" data-x="' + esc(x.id) + '">' + T("마감") + "</button></div></li>";
@@ -2415,13 +2542,18 @@
       openSheet("<h3>" + T("파일 요청 링크") + '</h3><p class="sub">' + T("이 링크를 받은 사람은 로그인 없이 나에게 파일을 올릴 수 있어요. 올라온 파일은 내 전송에 들어오고 알림이 와요.") + "</p>" +
         '<form class="rq-new" id="rqNew"><input class="pw-in" id="rqT" maxlength="60" placeholder="' + esc(T("무엇을 받을지 (예: 행사 사진 보내 주세요)")) + '" aria-label="' + esc(T("요청 제목")) + '">' +
         '<div class="seg mini" id="rqD" role="radiogroup" aria-label="' + esc(T("받는 기간")) + '"><button type="button" data-d="1">' + T("하루") + '</button><button type="button" data-d="7" class="on">' + T("7일") +
-        '</button><button type="button" data-d="30">' + T("30일") + '</button></div><button class="btn primary" type="submit">' + T("링크 만들기") + "</button></form>" +
+        '</button><button type="button" data-d="30">' + T("30일") + '</button></div>' +
+        '<div class="seg mini" id="rqK" role="radiogroup" aria-label="' + esc(T("받을 파일 종류")) + '"><button type="button" data-k="" class="on">' + T("모든 파일") + '</button><button type="button" data-k="photo">' + T("사진·동영상") +
+        '</button><button type="button" data-k="doc">' + T("문서") + "</button></div>" +
+        '<textarea class="pw-in note-in" id="rqG" rows="2" maxlength="200" placeholder="' + esc(T("안내 문구 (선택, 예: 원본으로 올려 주세요)")) + '" aria-label="' + esc(T("안내 문구")) + '"></textarea>' +
+        '<label class="rq-ck"><input type="checkbox" id="rqN"> ' + T("올리는 사람 이름을 꼭 받기") + '</label><button class="btn primary" type="submit">' + T("링크 만들기") + "</button></form>" +
         (rows ? '<ul class="rq-list">' + rows + "</ul>" : '<p class="hint">' + T("아직 만든 링크가 없어요.") + "</p>"));
-      var days = 7;
+      var days = 7, kind = "";
+      $("rqK").onclick = function (e) { var b = closest(e.target, "button"); if (!b) return; kind = b.getAttribute("data-k"); [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); }); };
       $("rqD").onclick = function (e) { var b = closest(e.target, "button"); if (!b) return; days = +b.getAttribute("data-d"); [].forEach.call(this.children, function (x) { x.classList.toggle("on", x === b); }); };
       $("rqNew").onsubmit = function (e) {
         e.preventDefault();
-        api("POST", "/api/requests", { title: $("rqT").value, days: days }).then(function (x) { copyPlain(x.link); toast(T("링크를 만들고 복사했어요"), "ok"); openRequests(); })
+        api("POST", "/api/requests", { title: $("rqT").value, days: days, accept: kind, need_name: $("rqN").checked, guide: $("rqG").value }).then(function (x) { copyPlain(x.link); toast(T("링크를 만들고 복사했어요"), "ok"); openRequests(); })
           .catch(function (er) { toast(er.message); });
       };
       $("sheet").onclick = function (e) {

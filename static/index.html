@@ -81,9 +81,11 @@
             <span class="picker-k hide" id="pasteHint">붙여 넣기({key})나 끌어놓기로도 보낼 수 있어요</span>
           </label>
           <div class="alt">
+            <button class="chip hide" id="camBtn">사진 찍어 보내기</button>
             <button class="chip hide" id="folderBtn">폴더 보내기</button>
             <button class="chip" id="textBtn">텍스트·링크 보내기</button>
             <input type="file" id="folderInput" webkitdirectory multiple class="hide">
+            <input type="file" id="camInput" accept="image/*" capture="environment" class="hide" tabindex="-1" aria-hidden="true">
           </div>
 
           <div class="panel glass opts">
@@ -154,6 +156,12 @@
           <div class="seg mini" id="mineF" role="tablist" aria-label="보기 범위">
             <button data-f="all" class="on" role="tab">전체</button><button data-f="none" role="tab">안 받음</button><button data-f="got" role="tab">받음</button>
           </div>
+          <button class="chip" id="mineSelBtn" type="button" aria-pressed="false">선택</button>
+        </div>
+        <div class="mine-selbar panel glass hide" id="mineSelBar">
+          <span id="mineSelN" aria-live="polite"></span>
+          <button class="chip" id="mineSelAll" type="button">전체 선택</button>
+          <button class="chip danger" id="mineSelDel" type="button" disabled>삭제</button>
         </div>
         <ul class="mine panel glass" id="mine"></ul>
       </section>
@@ -262,6 +270,7 @@
         <span class="picker-t">올릴 파일 고르기</span>
         <span class="picker-s" id="rqLimit"></span>
       </label>
+      <p class="rq-guide hide" id="rqGuide"></p>
       <ul class="rq-files" id="rqFiles"></ul>
       <input class="pw-in" id="rqName" maxlength="30" placeholder="내 이름 (선택)" aria-label="내 이름">
       <textarea class="pw-in note-in" id="rqNote" rows="2" maxlength="200" placeholder="남길 말 (선택)" aria-label="남길 말"></textarea>

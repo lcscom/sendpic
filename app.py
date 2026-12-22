@@ -176,6 +176,9 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("files", "rerr", "TEXT"),
                          ("files", "rnext", "INTEGER NOT NULL DEFAULT 0"),
                          ("transfers", "warned", "INTEGER NOT NULL DEFAULT 0"),  # 만료 임박 알림을 보냈는지
+                         ("requests", "accept", "TEXT NOT NULL DEFAULT ''"),   # 요청 링크: '' 전부 | photo | doc
+                         ("requests", "need_name", "INTEGER NOT NULL DEFAULT 0"),
+                         ("requests", "guide", "TEXT"),
                          ("transfers", "via_req", "TEXT"),                    # 파일 요청 링크로 받은 전송 (requests.id)
                          ("transfers", "from_name", "TEXT"),                  # 요청 링크로 올린 사람이 적은 이름
                          ("transfers", "one_device", "INTEGER NOT NULL DEFAULT 0"),  # 처음 연 한 기기에서만 받기
@@ -745,7 +748,12 @@ def unlocked(t, cookies) -> bool:
         return True
     if is_owner(t, cookies):
         return True
-    return read_cookie(cookies.get("spu_" + t["id"], "")) == t["id"]
+    return read_cookie(cookies.get("spu_" + t["id"], "")) == unlock_tag(t)
+
+
+def unlock_tag(t) -> str:
+    """잠금 해제 쿠키 값: 비밀번호를 바꾸면(salt 가 바뀜) 예전에 푼 사람도 다시 넣어야 함"""
+    return t["id"] + ":" + (t["pw_salt"] or "")[:12]
 
 
 def gate(t, req: Request, want_ready=False):
@@ -1652,6 +1660,134 @@ def new_pin(tid: str, req: Request):
     return nocache(JSONResponse(issue_pin(tid)))
 
 
+@app.patch("/api/transfers/{tid}")
+async def edit_transfer(tid: str, req: Request):
+    """보낸 뒤 설정 바꾸기: 비밀번호·받기 횟수·한 기기·메모. 보낸 항목만 바꿈"""
+    t = owned(tid, require_user(req))
+    if t["expires"] < time.time():
+        raise HTTPException(404, "없거나 만료된 전송입니다.")
+    b = await req.json()
+    sets, args = [], []
+    if "password" in b:                      # "" 이면 비밀번호 없앰
+        h, salt = password_of(b)
+        sets += ["pw_hash=?", "pw_salt=?"]; args += [h, salt]
+    if "max_downloads" in b:
+        n = max(0, min(int(b.get("max_downloads") or 0), 100))
+        used = q("SELECT MAX(downloads) m FROM files WHERE tid=?", (tid,), one=True)["m"] or 0
+        if n and n <= used:
+            raise HTTPException(400, f"이미 {used}번 받아 갔어요. 그보다 큰 횟수로 정하거나 제한을 없애세요.")
+        sets.append("max_dl=?"); args.append(n)
+    if "one_device" in b:
+        on = 1 if b["one_device"] else 0
+        sets.append("one_device=?"); args.append(on)
+        if on != t["one_device"]:
+            sets.append("dev_lock=NULL")
+    if b.get("reset_device"):                # 받는 사람이 기기를 바꿨을 때: 다음에 여는 기기로 다시 묶음
+        sets.append("dev_lock=NULL")
+    if "note" in b and t["kind"] == "files":
+        sets.append("note=?"); args.append(note_of(b))
+    if sets:
+        q(f"UPDATE transfers SET {', '.join(dict.fromkeys(sets))} WHERE id=?", (*args, tid))
+    return {"ok": True}
+
+
+@app.post("/api/transfers/{tid}/relink")
+async def relink(tid: str, req: Request):
+    """새 링크 발급: 예전 링크·번호는 바로 못 쓰게 됨 (파일을 다시 올리지 않음)"""
+    t = owned(tid, require_user(req))
+    if t["status"] != "ready" or t["expires"] < time.time():
+        raise HTTPException(400, "다 올라온 전송만 새 링크를 만들 수 있어요.")
+    new = secrets.token_urlsafe(16)
+    with _lock:
+        _db.execute("BEGIN IMMEDIATE")
+        try:
+            _db.execute("UPDATE transfers SET id=?, dev_lock=NULL WHERE id=?", (new, tid))
+            for tb in ("files", "events", "reports"):
+                _db.execute(f"UPDATE {tb} SET tid=? WHERE tid=?", (new, tid))
+            _db.execute("DELETE FROM pins WHERE tid=?", (tid,))
+            _db.execute("COMMIT")
+        except Exception:
+            _db.execute("ROLLBACK")
+            raise
+    return {"id": new, "link": f"{BASE_URL}/r/{new}"}
+
+
+@app.delete("/api/transfers/{tid}/files/{fid}")
+async def remove_file(tid: str, fid: int, req: Request):
+    """보낸 전송에서 파일 하나만 빼기 (링크·번호는 그대로)"""
+    t = owned(tid, require_user(req))
+    fs = q("SELECT * FROM files WHERE tid=?", (tid,))
+    f = next((x for x in fs if x["id"] == fid), None)
+    if not f or t["kind"] != "files":
+        raise HTTPException(404)
+    if len(fs) == 1:
+        raise HTTPException(400, "마지막 파일이에요. 전송을 삭제하세요.")
+    q("DELETE FROM files WHERE id=?", (fid,))
+    q("DELETE FROM chunks WHERE fid=?", (fid,))
+    q("UPDATE transfers SET total=MAX(total-?,0) WHERE id=?", (f["size"], tid))
+    if t["store_id"] and f["rkey"]:
+        remote_delete(t["store_id"], [f["rkey"]])
+    for p in [fpath(fid)] + [thumb_path(fid, z) for z in THUMB_SIZES]:
+        p.unlink(missing_ok=True)
+    if t["status"] == "uploading" and all(x["contig"] >= x["size"] for x in fs if x["id"] != fid):
+        await complete(tid, req)             # 멈춘 파일을 빼서 나머지가 다 올라온 상태면 전송 완료
+    return {"ok": True, "left": len(fs) - 1}
+
+
+@app.post("/api/transfers/delete")
+async def remove_many(req: Request):
+    """여러 전송 한꺼번에 삭제 (내 것만)"""
+    u = require_user(req)
+    ids = [str(x) for x in ((await req.json()).get("ids") or [])][:100]
+    n = 0
+    for tid in ids:
+        t = q("SELECT owner FROM transfers WHERE id=?", (tid,), one=True)
+        if t and t["owner"] == u["kakao_id"]:
+            delete_transfer(tid); n += 1
+    return {"deleted": n}
+
+
+ZIP_LIST = 300
+
+
+@app.get("/api/r/{tid}/files/{fid}/zip")
+async def zip_listing(tid: str, fid: int, req: Request):
+    """압축 파일을 받기 전에 안에 든 파일 목록 보기 (풀지 않고 목차만 읽음)"""
+    t = live_transfer(tid)
+    gate(t, req)
+    f = q("SELECT * FROM files WHERE id=? AND tid=?", (fid, tid), one=True)
+    _diag_limit(req, "ziplist", 60, 600)
+    if not f or f["name"].rsplit(".", 1)[-1].lower() != "zip" or f["contig"] < f["size"]:
+        raise HTTPException(404)
+    rem = remote_of(t, f)
+
+    def name_of(i):
+        if i.flag_bits & 0x800:
+            return i.filename
+        try:                                 # 한글 윈도우에서 만든 ZIP: 이름이 CP949
+            return i.orig_filename.encode("cp437").decode("cp949")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            return i.filename
+
+    def run():
+        import zipfile
+        rd = (lambda a, b: storage.read_range(rem[0], rem[1], a, b)) if rem else (lambda a, b: _read_local(fpath(fid), a, b))
+        with zipfile.ZipFile(io.BufferedReader(storage.RangeFile(rd, f["size"]), 1 << 16)) as z:
+            infos = [i for i in z.infolist() if not i.is_dir()]
+            return {"count": len(infos), "total": sum(i.file_size for i in infos), "locked": any(i.flag_bits & 1 for i in infos),
+                    "items": [{"name": name_of(i)[:300], "size": i.file_size} for i in infos[:ZIP_LIST]]}
+    try:
+        return nocache(JSONResponse(await asyncio.to_thread(run)))
+    except Exception:
+        raise HTTPException(422, "압축 파일 목록을 읽지 못했어요.")
+
+
+def _read_local(path, a, b):
+    with open(path, "rb") as fh:
+        fh.seek(a)
+        return fh.read(b - a)
+
+
 @app.delete("/api/transfers/{tid}")
 def remove(tid: str, req: Request):
     owned(tid, require_user(req))
@@ -1676,7 +1812,8 @@ def my(req: Request):
                     "thumbs": [f["id"] for f in fs if t["kind"] == "files" and f["contig"] >= f["size"] and _thumbable(f)][:3],
                     "replies": [dict(text=r["name"], device=r["device"], at=r["at"]) for r in
                                 q("SELECT name, device, at FROM events WHERE tid=? AND kind='reply' ORDER BY id DESC LIMIT 3", (t["id"],))],
-                    "from_name": t["from_name"], "via_req": bool(t["via_req"]), "one_device": bool(t["one_device"])})
+                    "from_name": t["from_name"], "via_req": bool(t["via_req"]), "one_device": bool(t["one_device"]),
+                    "device_used": bool(t["dev_lock"]), "locked": bool(t["pw_hash"]), "note": t["note"]})
     return nocache(JSONResponse({"items": out}))
 
 
@@ -1768,7 +1905,7 @@ async def unlock(tid: str, req: Request):
         raise HTTPException(403, "비밀번호가 맞지 않아요.")
     resp = JSONResponse({"ok": True})
     ttl = max(60, t["expires"] - int(time.time()))
-    set_cookie(resp, "spu_" + tid, make_cookie(tid, ttl), ttl)
+    set_cookie(resp, "spu_" + tid, make_cookie(unlock_tag(t), ttl), ttl)
     return resp
 
 
@@ -3555,6 +3692,10 @@ def _clean_line(v, n):
 
 # ---- 1) 파일 요청 링크: 로그인한 사람이 링크를 만들면, 누구나 로그인 없이 그 사람에게 파일을 올림
 REQ_MAX_ACTIVE = 20
+REQ_KINDS = {
+    "photo": set("jpg jpeg png gif webp bmp heic heif avif dng tif tiff mp4 m4v mov webm 3gp avi mkv".split()),
+    "doc": set("pdf doc docx hwp hwpx xls xlsx ppt pptx txt csv rtf odt ods odp md".split()),
+}
 
 
 def up_token(tid):
@@ -3589,7 +3730,9 @@ async def make_request(req: Request):
     days = max(1, min(int(b.get("days") or 7), 30))
     rid, now = secrets.token_urlsafe(16), int(time.time())
     title = _clean_line(b.get("title"), 60) or None
-    q("INSERT INTO requests(id,owner,title,created,expires) VALUES(?,?,?,?,?)", (rid, u["kakao_id"], title, now, now + days * 86400))
+    accept = b.get("accept") if b.get("accept") in REQ_KINDS else ""
+    q("INSERT INTO requests(id,owner,title,created,expires,accept,need_name,guide) VALUES(?,?,?,?,?,?,?,?)",
+      (rid, u["kakao_id"], title, now, now + days * 86400, accept, 1 if b.get("need_name") else 0, note_of({"note": b.get("guide")})))
     return {"id": rid, "link": f"{BASE_URL}/u/{rid}", "title": title, "expires": now + days * 86400}
 
 
@@ -3598,7 +3741,8 @@ def my_requests(req: Request):
     u = require_user(req)
     rows = q("SELECT * FROM requests WHERE owner=? AND active=1 AND expires>? ORDER BY created DESC", (u["kakao_id"], int(time.time())))
     return nocache(JSONResponse({"items": [dict(id=r["id"], title=r["title"], link=f"{BASE_URL}/u/{r['id']}", expires=r["expires"],
-                                                uploads=r["uploads"], created=r["created"]) for r in rows]}))
+                                                uploads=r["uploads"], created=r["created"], accept=r["accept"],
+                                                need_name=bool(r["need_name"])) for r in rows]}))
 
 
 @app.delete("/api/requests/{rid}")
@@ -3615,6 +3759,8 @@ def request_info(rid: str):
     if not o or o["blocked"]:
         raise HTTPException(404, "없거나 마감된 파일 요청이에요.")
     return nocache(JSONResponse({"id": rid, "title": r["title"], "owner": o["nickname"], "expires": r["expires"],
+                                 "accept": r["accept"], "exts": sorted(REQ_KINDS.get(r["accept"], ())),
+                                 "need_name": bool(r["need_name"]), "guide": r["guide"],
                                  "max_bytes": MAX_TRANSFER, "max_files": MAX_FILES, "chunk_size": CHUNK_SIZE}))
 
 
@@ -3628,6 +3774,11 @@ async def request_upload(rid: str, req: Request):
         raise HTTPException(404, "없거나 마감된 파일 요청이에요.")
     b = await req.json()
     files = b.get("files") or []
+    if r["need_name"] and not _clean_line(b.get("name"), 30):
+        raise HTTPException(400, "이름을 적어 주세요.")
+    ok = REQ_KINDS.get(r["accept"])
+    if ok and any(str(f.get("name", "")).rsplit(".", 1)[-1].lower() not in ok for f in files):
+        raise HTTPException(400, "사진·동영상만 받는 링크예요." if r["accept"] == "photo" else "문서만 받는 링크예요.")
     total = check_space(owner, files)
     now = int(time.time())
     if not active_store(owner["kakao_id"]):   # 링크가 퍼져도 주인의 보관 한도를 절반 넘게 채우지 못하게

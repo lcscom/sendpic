@@ -143,6 +143,43 @@ def read_head(conf: dict, key: str, n: int) -> bytes:
     return client(conf).get_object(Bucket=conf["bucket"], Key=key, Range=f"bytes=0-{n - 1}")["Body"].read()
 
 
+def read_range(conf: dict, key: str, a: int, b: int) -> bytes:
+    return client(conf).get_object(Bucket=conf["bucket"], Key=key, Range=f"bytes={a}-{b - 1}")["Body"].read()
+
+
+class RangeFile(io.RawIOBase):
+    """필요한 부분만 읽는 읽기 전용 파일 (ZIP 목차용). 읽는 양에 상한을 둬 조작된 파일이 메모리를 채우지 못하게 함"""
+    LIMIT = 6 << 20
+
+    def __init__(self, reader, size):
+        self._rd, self._size, self._pos, self._used = reader, size, 0, 0
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def tell(self):
+        return self._pos
+
+    def seek(self, off, whence=0):
+        self._pos = max(0, off + (0 if whence == 0 else self._pos if whence == 1 else self._size))
+        return self._pos
+
+    def readinto(self, buf):
+        n = min(len(buf), self._size - self._pos)
+        if n <= 0:
+            return 0
+        self._used += n
+        if self._used > self.LIMIT:
+            raise OSError("목차가 너무 큼")
+        data = self._rd(self._pos, self._pos + n)
+        buf[:len(data)] = data
+        self._pos += len(data)
+        return len(data)
+
+
 def delete_keys(conf: dict, keys):
     keys = [k for k in keys if k]
     c = client(conf)

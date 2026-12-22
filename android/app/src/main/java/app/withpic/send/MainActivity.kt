@@ -220,7 +220,9 @@ class MainActivity : Activity() {
                 pendingMultiple = params.mode == FileChooserParams.MODE_OPEN_MULTIPLE
                 val accepts = params.acceptTypes?.filter { it.isNotBlank() } ?: emptyList()
                 val canCapture = accepts.isEmpty() || accepts.any { it == "*/*" || it.startsWith("image/") }
-                if (canCapture) {
+                if (canCapture && params.isCaptureEnabled) {
+                    requestCameraThenCapture()      // 웹의 '사진 찍어 보내기': 묻지 않고 바로 카메라
+                } else if (canCapture) {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.attach_title)
                         .setItems(arrayOf(getString(R.string.attach_files), getString(R.string.attach_camera), getString(R.string.cancel))) { _, which ->

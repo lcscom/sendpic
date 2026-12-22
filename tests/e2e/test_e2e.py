@@ -610,6 +610,79 @@ def test_heic_jpg_button_and_resume_upload(base, browser):
     assert not errs, errs
 
 
+def test_edit_after_send_ui(base, browser):
+    """보낸 뒤 바꾸기: 설정·새 링크·파일 빼기·여러 개 삭제, 사진 찍기 버튼, ZIP 목록, 요청 링크 조건"""
+    import io as _io
+    import zipfile as _z
+    errs = []
+    shot = lambda p, n: os.environ.get("SHOTS") and p.screenshot(path=os.path.join(os.environ["SHOTS"], n + ".png"))
+    own = _ctx(browser, "ko-KR", "phone"); op = own.new_page()
+    op.on("pageerror", lambda e: errs.append(str(e))); op.on("dialog", lambda d: d.accept())
+    op.goto(base + "/auth/kakao/login"); op.wait_for_selector("#sendReady:not(.hide)")
+    assert not op.locator("#camBtn").is_visible()                       # 컴퓨터에서는 숨김
+    ph = browser.new_context(user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Mobile/15E148 Safari/604.1",
+                             viewport={"width": 375, "height": 667}, locale="ko-KR", storage_state=own.storage_state())
+    mp = ph.new_page(); mp.goto(base + "/"); mp.click('.ltile[data-go="send"]'); mp.wait_for_selector("#camBtn:not(.hide)")
+    assert mp.get_attribute("#camInput", "capture") == "environment"
+    shot(mp, "send")
+    mp.set_input_files("#camInput", [{"name": "image.png", "mimeType": "image/png", "buffer": _png("#aa2266")}])
+    mp.wait_for_selector("#sending:not(.hide)"); ph.close()
+    buf = _io.BytesIO()
+    with _z.ZipFile(buf, "w") as z:
+        z.writestr("문서/계약서.txt", "x" * 50)
+
+    def make(files):
+        return op.evaluate("""async function(fs){
+          var j=function(m,u,b){return fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})};
+          var t=await j('POST','/api/transfers',{files:fs.map(function(f){return {name:f[0],size:f[1].length}})});
+          for(var i=0;i<fs.length;i++) await fetch('/api/transfers/'+t.id+'/files/'+t.files[i].id+'/chunks/0',{method:'PUT',body:new Uint8Array(fs[i][1])});
+          await fetch('/api/transfers/'+t.id+'/complete',{method:'POST'}); return t.id }""", files)
+    tid = make([["묶음.zip", list(buf.getvalue())], ["메모.txt", list(b"memo")]])
+    extra = [make([["d%d.txt" % i, list(b"dd")]]) for i in range(2)]
+    card = '.mcard[data-id="%s"]' % tid
+    op.goto(base + "/"); op.click('.ltile[data-go="mine"]'); op.wait_for_selector(card)
+    # 설정 바꾸기: 비밀번호 + 횟수
+    op.click(card + ' [data-a="more"]'); op.wait_for_selector('.mlist [data-a="edit"]'); shot(op, "more")
+    op.click('.mlist [data-a="edit"]'); op.wait_for_selector("#edF"); _axe(op, "설정 바꾸기")
+    op.click("#edPwS"); op.fill("#edPw", "open99"); op.click('#edDl [data-v="5"]'); shot(op, "edit")
+    op.click("#edF button[type=submit]"); op.wait_for_selector(card + ' .mbadge:has-text("비밀번호")')
+    assert "0/5번" in op.locator(card).inner_text()
+    # 새 링크: 예전 주소는 404
+    op.click(card + ' [data-a="more"]'); op.click('.mlist [data-a="relink"]'); op.wait_for_selector(card, state="detached")
+    new = op.evaluate("fetch('/api/my').then(function(r){return r.json()}).then(function(r){return r.items.filter(function(x){return x.count===2&&x.first==='묶음.zip'})[0].id})")
+    assert new != tid
+    card = '.mcard[data-id="%s"]' % new
+    # 받는 사람: 새 비밀번호 → ZIP 안 목록
+    guest = _ctx(browser, "ko-KR", "phone"); gp = guest.new_page(); gp.on("pageerror", lambda e: errs.append(str(e)))
+    gp.goto(base + "/r/" + new); gp.fill("#rPw", "open99"); gp.press("#rPw", "Enter")
+    gp.click('.pvbtn:has-text("묶음.zip")'); gp.wait_for_selector('#zpL li:has-text("계약서.txt")'); shot(gp, "zip")
+    _axe(gp, "ZIP 목록")
+    # 파일 하나 빼기
+    op.click(card + ' [data-a="more"]'); op.click('.mlist [data-a="files"]'); op.wait_for_selector("#mfL li"); shot(op, "files")
+    op.click('#mfL [data-n="메모.txt"]'); op.wait_for_selector('#mfL li:has-text("메모.txt")', state="detached"); op.wait_for_selector("#mfL li")
+    assert op.locator("#mfL button").count() == 0                      # 마지막 하나는 못 뺌
+    op.click("#mfX")
+    # 여러 개 선택 삭제
+    op.click("#mineSelBtn"); assert op.locator("#mineSelDel").is_disabled()
+    for e in extra:
+        op.click('.mcard[data-id="%s"] .ck' % e)
+    assert "2개 선택" in op.locator("#mineSelN").inner_text(); shot(op, "select"); _axe(op, "여러 개 선택")
+    op.click("#mineSelDel"); op.wait_for_selector('.mcard[data-id="%s"]' % extra[0], state="detached")
+    assert op.locator(card).count() == 1 and not op.locator("#mineSelBar").is_visible()
+    # 요청 링크 조건
+    op.click("#acctBtn"); op.click("#mReq"); op.fill("#rqT", "졸업 사진"); op.click('#rqK [data-k="photo"]')
+    op.fill("#rqG", "원본으로 올려 주세요"); op.check("#rqN"); shot(op, "reqform"); _axe(op, "요청 링크 만들기")
+    op.click("#rqNew button[type=submit]"); op.wait_for_selector('.rq-row:has-text("졸업 사진")')
+    link = op.evaluate("[].filter.call(document.querySelectorAll('.rq-row'),function(x){return x.textContent.indexOf('졸업')>=0})[0].querySelector('[data-c]').getAttribute('data-c')")
+    gp.goto(link); gp.wait_for_selector("#rqGuide:not(.hide)")
+    gp.set_input_files("#rqInput", [{"name": "p.png", "mimeType": "image/png", "buffer": _png("#22aa66")}, {"name": "x.txt", "mimeType": "text/plain", "buffer": b"x"}])
+    assert gp.locator("#rqFiles li").count() == 1
+    gp.click("#rqGo"); gp.wait_for_selector('#toast:has-text("이름을 적어 주세요")'); shot(gp, "reqview")
+    gp.fill("#rqName", "이손님"); gp.click("#rqGo"); gp.wait_for_selector("#rqDone:not(.hide)", timeout=15000)
+    own.close(); guest.close()
+    assert not errs, errs
+
+
 def test_zz_leave_account(base, browser):
     """회원 탈퇴: 확인을 체크해야 눌리고, 탈퇴하면 로그아웃되고 파일이 사라짐. 개인정보처리방침에서도 바로 감"""
     c = _ctx(browser, "ko-KR", "phone"); pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))

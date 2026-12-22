@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val vCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
-val vName = System.getenv("VERSION_NAME") ?: "1.0.0"
+val vCode = (System.getenv("VERSION_CODE") ?: "2").toInt()
+val vName = System.getenv("VERSION_NAME") ?: "1.0.1"
 val baseUrl = System.getenv("BASE_URL") ?: "https://s.withpic.app"
 
 android {
@@ -57,8 +57,9 @@ android {
     }
 
     lint {
-        abortOnError = false
-        checkReleaseBuilds = false
+        abortOnError = true
+        checkReleaseBuilds = true
+        error += "NewApi"
     }
 
     packaging {

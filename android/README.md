@@ -3,7 +3,7 @@
 `s.withpic.app`(샌드픽 — 6자리 번호/QR/같은 Wi-Fi 파일 전송)을 띄우는 네이티브 WebView 앱입니다.
 
 - 패키지: `app.withpic.send` · 앱 이름: 샌드픽 (영어 로케일: SendPic)
-- `minSdk 26` · `targetSdk 36` · `compileSdk 36` · `versionCode 1` · `versionName "1.0.0"`
+- `minSdk 26` · `targetSdk 36` · `compileSdk 36` · `versionCode 2` · `versionName "1.0.1"`
 - 릴리스 키: 로컬 빌드 시 환경변수 `KS_FILE`, `KS_PASS`, `KS_ALIAS`, `KS_KEY_PASS`로 서명합니다.
   키스토어·비밀번호는 저장소에 넣지 않습니다(`*.jks`는 `.gitignore` 처리).
 

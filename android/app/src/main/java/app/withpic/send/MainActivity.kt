@@ -127,7 +127,9 @@ class MainActivity : Activity() {
             } else {
                 Color.TRANSPARENT
             }
-            window.navigationBarDividerColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 28) {
+                window.navigationBarDividerColor = Color.TRANSPARENT
+            }
         }
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {

@@ -700,6 +700,57 @@ def test_edit_after_send_ui(base, browser):
     assert not errs, errs
 
 
+def test_unstable_network(base, browser):
+    """응답 유실·서버 오류·읽을 수 없는 파일·번호 갱신 실패에서도 멈추지 않고, 전송은 하나만 생김"""
+    errs = []
+    c = browser.new_context(viewport={"width": 390, "height": 800}, locale="ko-KR", service_workers="block"); pg = c.new_page()
+    pg.on("pageerror", lambda e: errs.append(str(e))); pg.on("dialog", lambda d: d.accept())
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    before = len(pg.request.get(base + "/api/my").json()["items"])
+    n = {"create": 0, "chunk": 0, "done": 0, "pin": 0}
+
+    def create(r):                              # 만들기는 됐는데 응답이 끊김
+        n["create"] += 1
+        if n["create"] == 1:
+            r.fetch(); r.abort(); return
+        r.continue_()
+
+    def chunk(r):                               # 첫 두 번은 저장 공간 부족 → 멈추고 버튼, 그 뒤 정상
+        n["chunk"] += 1
+        if n["chunk"] <= 1:
+            r.fulfill(status=507, json={"detail": "서버 저장 공간이 부족합니다."}); return
+        r.continue_()
+
+    def done(r):
+        n["done"] += 1
+        if n["done"] == 1:
+            r.fetch(); r.abort(); return
+        r.continue_()
+    pg.route("**/api/transfers", lambda r: create(r) if r.request.method == "POST" else r.continue_())
+    pg.route("**/chunks/*", chunk); pg.route("**/complete", done)
+    pg.set_input_files("#fileInput", [{"name": "불안정.txt", "mimeType": "text/plain", "buffer": b"hello" * 2000}])
+    pg.wait_for_selector("#sRetry:not(.hide)", timeout=20000)
+    assert "저장 공간" in pg.inner_text("#sStatus"); _axe(pg, "업로드 멈춤")
+    pg.click("#sRetry"); pg.wait_for_selector("#sAdd:not(.hide)", timeout=20000)
+    assert not pg.is_visible("#sRetry") and n["create"] == 2 and n["done"] == 2
+    items = pg.request.get(base + "/api/my").json()["items"]
+    assert len(items) == before + 1 and items[0]["status"] == "ready"
+    # 번호 갱신이 계속 실패해도 서버를 연달아 두드리지 않음
+    def pin(r):
+        n["pin"] += 1; r.abort()
+    pg.route("**/pin", pin); pg.wait_for_function("() => /받지 못했어요/.test(document.querySelector('#sSec').textContent)", timeout=45000)
+    pg.wait_for_timeout(4000); assert n["pin"] <= 3, n
+    pg.unroute("**/pin"); pg.wait_for_function("() => /초 뒤/.test(document.querySelector('#sSec').textContent)", timeout=20000)
+    # 고른 뒤 읽을 수 없게 된 파일: 끝없이 다시 시도하지 않고 알려 줌
+    pg.click("#sHome"); pg.wait_for_selector("#sendReady:not(.hide)")
+    pg.evaluate("FileReader.prototype.readAsArrayBuffer=function(){var t=this;setTimeout(function(){t.onerror&&t.onerror(new Event('error'))},5)}")
+    pg.set_input_files("#fileInput", [{"name": "사라진.txt", "mimeType": "text/plain", "buffer": b"gone"}])
+    pg.wait_for_function("() => /읽을 수 없어요/.test(document.querySelector('#sStatus').textContent)", timeout=15000)
+    assert not pg.is_visible("#sRetry")
+    c.close()
+    assert not errs, errs
+
+
 def test_zz_leave_account(base, browser):
     """회원 탈퇴: 확인을 체크해야 눌리고, 탈퇴하면 로그아웃되고 파일이 사라짐. 개인정보처리방침에서도 바로 감"""
     c = _ctx(browser, "ko-KR", "phone"); pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))

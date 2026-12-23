@@ -44,7 +44,8 @@ User=sendpic
 Group=sendpic
 EnvironmentFile=$ENV_FILE
 WorkingDirectory=$APP_DIR
-ExecStart=$APP_DIR/venv/bin/uvicorn app:app --host 127.0.0.1 --port $PORT --loop uvloop --http httptools --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-keep-alive 75
+ExecStart=$APP_DIR/venv/bin/uvicorn app:app --host 127.0.0.1 --port $PORT --loop uvloop --http httptools --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-keep-alive 75 --timeout-graceful-shutdown 5
+TimeoutStopSec=20
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
@@ -161,8 +162,9 @@ if [ "${UPDATER:-0}" = 1 ]; then
   systemctl enable --now sendpic-autoupdate.timer sendpic-update-now.path >/dev/null 2>&1 || true
 fi
 systemctl restart sendpic
-sleep 2
-curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null && echo "✓ 샌드픽 실행 중: http://127.0.0.1:$PORT" || { echo "✗ 실행 실패: journalctl -u sendpic -n 50"; exit 1; }
+# 느린 VM 에서도 켜질 때까지 최대 40초 기다림 (일찍 실패로 보고 되돌리지 않게)
+for _ in $(seq 40); do curl -fsS -m 3 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break; sleep 1; done
+curl -fsS -m 5 "http://127.0.0.1:$PORT/healthz" >/dev/null && echo "✓ 샌드픽 실행 중: http://127.0.0.1:$PORT" || { echo "✗ 실행 실패: journalctl -u sendpic -n 50"; exit 1; }
 
 if [ "${NEW_ENV:-0}" = 1 ]; then
   echo

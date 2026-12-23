@@ -39,6 +39,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.datastructures import MutableHeaders
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, RedirectResponse,
                                Response, StreamingResponse)
 
@@ -105,6 +106,7 @@ CHUNK_SIZE = int(float(E("SENDPIC_CHUNK_MB", "8")) * 1024 * 1024)  # 병렬 업�
 CHUNK_MIN, CHUNK_LIMIT = 1024 * 1024, 64 * 1024 * 1024            # 파일별 조각 크기 허용 범위 (Cloudflare 100MB 제한 이하)
 FOLLOW_IDLE_SEC = 600                 # 올라오는 대로 받기: 이 시간 동안 새 데이터가 없으면 끊음
 STALE_UPLOAD_SEC = 24 * 3600
+STALE_ADD_SEC = 6 * 3600                 # 보낸 전송에 더하다 멈춘 파일, 요청 링크로 올리다 만 전송
 REDIRECT_URI = BASE_URL + "/auth/kakao/callback"
 
 FILES_DIR = DATA_DIR / "files"
@@ -179,6 +181,10 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("requests", "accept", "TEXT NOT NULL DEFAULT ''"),   # 요청 링크: '' 전부 | photo | doc
                          ("requests", "need_name", "INTEGER NOT NULL DEFAULT 0"),
                          ("requests", "guide", "TEXT"),
+                         ("transfers", "up_at", "INTEGER NOT NULL DEFAULT 0"),    # 마지막으로 조각이 올라온 때 (멈춘 업로드 판단)
+                         ("transfers", "done_at", "INTEGER"),                 # 처음 다 올라온 때. 있으면 이미 받는 사람에게 나간 전송
+                         ("transfers", "ttl", "INTEGER NOT NULL DEFAULT 0"),  # 고른 보관 시간(초)
+                         ("transfers", "cid", "TEXT"),                        # 만들기 요청 번호 (응답만 끊겨 다시 보내도 전송이 두 개 생기지 않게)
                          ("transfers", "via_req", "TEXT"),                    # 파일 요청 링크로 받은 전송 (requests.id)
                          ("transfers", "from_name", "TEXT"),                  # 요청 링크로 올린 사람이 적은 이름
                          ("transfers", "one_device", "INTEGER NOT NULL DEFAULT 0"),  # 처음 연 한 기기에서만 받기
@@ -190,6 +196,8 @@ for _tbl, _col, _ddl in (("files", "chunk_size", "INTEGER NOT NULL DEFAULT 0"),
                          ("users", "picks", "INTEGER NOT NULL DEFAULT 0")):  # 광고 없음 (유료 플랜 대비)
     if _col not in [r[1] for r in _db.execute(f"PRAGMA table_info({_tbl})").fetchall()]:
         _db.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_ddl}")
+        if _col == "done_at":
+            _db.execute("UPDATE transfers SET done_at=created WHERE status='ready' OR id IN (SELECT tid FROM events)")
 
 
 ADMIN_PASSWORD = E("SENDPIC_ADMIN_PASSWORD", "")
@@ -421,7 +429,8 @@ async def lifespan(_app):
         n = 0
         while True:
             try:
-                cleanup()
+                await asyncio.to_thread(cleanup)       # 지울 것이 많아도 다른 요청을 막지 않게
+                await resume_scans()
                 await warn_expiring()
                 if n % 12 == 0:                     # 1시간마다
                     await asyncio.to_thread(auto_backup)
@@ -691,19 +700,41 @@ def pick_packages():
     return out
 
 
+def _wipe(rows):
+    """하나가 실패해도 나머지 정리는 계속 (디스크가 차는 것을 막음)"""
+    for t in rows:
+        try:
+            delete_transfer(t["id"])
+        except Exception as e:  # noqa
+            print("cleanup skip:", t["id"], e)
+
+
+def drop_partial(tid):
+    """다 올라오지 않은 파일만 빼고 전송을 되살림"""
+    for f in q("SELECT id, size FROM files WHERE tid=? AND contig<size", (tid,)):
+        q("DELETE FROM files WHERE id=?", (f["id"],)); q("DELETE FROM chunks WHERE fid=?", (f["id"],))
+        q("UPDATE transfers SET total=MAX(total-?,0) WHERE id=?", (f["size"], tid))
+        fpath(f["id"]).unlink(missing_ok=True)
+    q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
+    if CLAMD:
+        q("UPDATE transfers SET scan='pending' WHERE id=? AND scan<>'infected'", (tid,))
+
+
 def cleanup():
     now = int(time.time())
     enforce_big_ttl()
-    for t in q("SELECT id FROM transfers WHERE expires<? OR (status='uploading' AND created<?)",
-               (now, now - STALE_UPLOAD_SEC)):
-        delete_transfer(t["id"])
+    # 보관 시간이 끝난 전송. 1시간 보관처럼 짧게 골라도 지금 올리는 중이면 하루까지는 기다림
+    _wipe(q("SELECT id FROM transfers WHERE expires<? AND NOT (status='uploading' AND up_at>? AND created>?)", (now, now - 900, now - TTL_SEC)))
+    # 멈춘 업로드. 이미 한 번 나간 전송에 파일을 더하다 멈춘 것이면 덜 올라온 파일만 빼고 원래 전송은 살림
+    for t in q("SELECT * FROM transfers WHERE status='uploading' AND MAX(created, up_at)<?", (now - STALE_ADD_SEC,)):
+        if t["done_at"]:
+            drop_partial(t["id"])
+        elif t["via_req"] or max(t["created"], t["up_at"]) < now - STALE_UPLOAD_SEC:
+            _wipe([t])
     for t in q("""SELECT t.id FROM transfers t WHERE t.max_dl>0 AND t.status='ready'
                   AND NOT EXISTS(SELECT 1 FROM files f WHERE f.tid=t.id AND f.downloads<t.max_dl)
                   AND NOT EXISTS(SELECT 1 FROM events e WHERE e.tid=t.id AND e.kind='file' AND e.at>?)""", (now - 900,)):   # 끊긴 사람이 이어받을 15분
-        delete_transfer(t["id"])
-    # 요청 링크로 올리다 만 전송은 6시간 뒤 정리 (주인의 보관 용량을 차지하지 않게)
-    for t in q("SELECT id FROM transfers WHERE status='uploading' AND via_req IS NOT NULL AND created<?", (now - 6 * 3600,)):
-        delete_transfer(t["id"])
+        _wipe([t])
     q("DELETE FROM pins WHERE expires<?", (now,))
     q("DELETE FROM requests WHERE expires<? OR (active=0 AND created<?)", (now - 30 * 86400, now - 30 * 86400))
     # 탈퇴한 회원의 가명 기록: 픽(결제) 5년, 신고 1년
@@ -711,12 +742,52 @@ def cleanup():
     q("DELETE FROM reports WHERE owner LIKE 'deleted:%' AND at<?", (now - 365 * 86400,))
     # 꺼진 저장소 설정 중 더 이상 쓰는 전송이 없는 것은 지움 (비밀 키를 오래 남기지 않음)
     q("DELETE FROM stores WHERE active=0 AND id NOT IN (SELECT store_id FROM transfers WHERE store_id IS NOT NULL)")
-    for k in [k for k, v in _locks.items() if v[0] < now - 86400]:
-        del _locks[k]   # 하루 동안 조용하면 단계 초기화
+    for k in [k for k, v in list(_locks.items()) if v[0] < now - 86400]:
+        _locks.pop(k, None)   # 하루 동안 조용하면 단계 초기화
     for k in list(_fails):
         _fails[k] = [x for x in _fails[k] if now - x < FAIL_WINDOW]
         if not _fails[k]:
             del _fails[k]
+
+
+async def body_of(req) -> dict:
+    """JSON 요청 본문. 비었거나 깨졌거나 객체가 아니면 서버 오류(500) 대신 400"""
+    try:
+        b = await req.json()
+    except (ValueError, RecursionError):
+        b = None
+    if not isinstance(b, dict):
+        raise HTTPException(400, "잘못된 요청이에요.")
+    return b
+
+
+def num(v, default=0) -> int:
+    try:
+        return int(v or default)
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, "잘못된 요청이에요.")
+
+
+def items_of(v) -> list:
+    """목록이어야 하는 값: 없으면 빈 목록, 다른 형식이면 400"""
+    if v is None or v == "":
+        return []
+    if not isinstance(v, list):
+        raise HTTPException(400, "잘못된 요청이에요.")
+    return v
+
+
+def files_of(b) -> list:
+    """보낼 파일 목록 검사: 이름·크기 형식이 틀리면 전송을 만들기 전에 400"""
+    fs = items_of(b.get("files"))
+    for f in fs:
+        if not isinstance(f, dict):
+            raise HTTPException(400, "잘못된 파일 정보")
+        f["size"] = num(f.get("size", -1)) if f.get("size") is not None else -1
+        f["chunk_size"] = num(f.get("chunk_size"), CHUNK_SIZE)
+        if not 0 <= f["size"] < 1 << 53:
+            raise HTTPException(400, "잘못된 파일 정보")
+    return fs
 
 
 def nocache(resp):
@@ -1086,8 +1157,8 @@ STAT_KEYS = {"p2p_try", "p2p_ok", "p2p_fail", "p2p_host", "p2p_srflx", "p2p_prfl
 async def client_stat(req: Request):
     """브라우저가 알려 주는 전송 통계 (직접 전송 성공률·망 전환 등). 허용된 키만, IP당 시간당 200건"""
     _diag_limit(req, "stat", 200, 3600)
-    body = await req.json()
-    for k in (body.get("k") or [])[:10]:
+    body = await body_of(req)
+    for k in [str(x) for x in items_of(body.get("k"))[:10]]:
         if k in STAT_KEYS:
             bump(k)
     return {"ok": True}
@@ -1097,7 +1168,7 @@ async def client_stat(req: Request):
 async def client_error(req: Request):
     """브라우저 자바스크립트 오류 수집 (같은 오류는 하루 한 줄로 묶어 횟수만 셈). IP당 시간당 30건"""
     _diag_limit(req, "err", 30, 3600)
-    b = await req.json()
+    b = await body_of(req)
     msg = str(b.get("msg") or "")[:500]
     if not msg:
         return {"ok": False}
@@ -1366,24 +1437,32 @@ def rate_check(u):
 @app.post("/api/transfers")
 async def create_transfer(req: Request):
     u = require_user(req)
-    body = await req.json()
+    body = await body_of(req)
+    cid = str(body.get("cid") or "")[:40] or None
+    if cid and (old := q("SELECT * FROM transfers WHERE owner=? AND cid=?", (u["kakao_id"], cid), one=True)):
+        # 만들기는 됐는데 응답이 끊겨 같은 요청이 다시 온 것 → 새로 만들지 않고 그 전송을 돌려줌
+        res = {"id": old["id"], "link": f"{BASE_URL}/r/{old['id']}", "expires": old["expires"], "locked": bool(old["pw_hash"]),
+               "max_downloads": old["max_dl"], "chunk_size": CHUNK_SIZE, "big": is_big(old["total"]),
+               "files": [{"id": f["id"], "chunk_size": f["chunk_size"]} for f in q("SELECT id, chunk_size FROM files WHERE tid=? ORDER BY id", (old["id"],))]}
+        res.update(issue_pin(old["id"]))
+        return res
     rate_check(u)
     if body.get("text") is not None:
         return create_text(u, body)
-    files = body.get("files") or []
+    files = files_of(body)
     if not files or len(files) > MAX_FILES:
         raise HTTPException(400, f"파일은 1~{MAX_FILES}개까지 보낼 수 있습니다.")
     total = check_space(u, files)
-    ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
+    ttl = max(600, min(num(body.get("ttl"), TTL_SEC), TTL_SEC))
     if is_big(total):
         ttl = min(ttl, BIG_TTL)
-    max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
+    max_dl = max(0, min(num(body.get("max_downloads")), 100))
     pw_hash, pw_salt = password_of(body)
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
-    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note,store_id,one_device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note,store_id,one_device,ttl,cid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "uploading", total, max_dl, pw_hash, pw_salt, now if is_big(total) else None, note_of(body),
-       choose_store(u), 1 if body.get("one_device") else 0))
+       choose_store(u), 1 if body.get("one_device") else 0, ttl, cid))
     bump("transfers"); bump("bytes", total); bump_user(u["kakao_id"], sent=1, bytes=total)
     out = insert_files(tid, files)
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": now + ttl, "locked": bool(pw_hash),
@@ -1464,7 +1543,9 @@ async def add_files(tid: str, req: Request):
     t = owned(tid, u)
     if t["kind"] != "files" or t["expires"] < time.time():
         raise HTTPException(400, "파일을 더할 수 없는 전송이에요.")
-    files = (await req.json()).get("files") or []
+    if CLAMD and t["scan"] == "infected":
+        raise HTTPException(400, "파일을 더할 수 없는 전송이에요.")
+    files = files_of(await body_of(req))
     if len(files) + q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"] > MAX_FILES:
         raise HTTPException(400, f"전송 1건에는 파일을 {MAX_FILES}개까지 담을 수 있어요.")
     total = check_space(u, files)
@@ -1472,8 +1553,8 @@ async def add_files(tid: str, req: Request):
     if is_big(t["total"] + total):   # 더해서 커지면 그때부터 큰 전송 보관 시간 안에 삭제
         since = since or int(time.time())
         expires = min(expires, since + BIG_TTL)
-    q("UPDATE transfers SET total=total+?, status='uploading', scan=?, expires=?, big_since=? WHERE id=?",
-      (total, "", expires, since, tid))
+    q("UPDATE transfers SET total=total+?, status='uploading', up_at=?, expires=?, big_since=?, done_at=COALESCE(done_at, CASE WHEN status='ready' THEN created END) WHERE id=?",
+      (total, int(time.time()), expires, since, tid))
     out = insert_files(tid, files)
     res = {"id": tid, "link": f"{BASE_URL}/r/{tid}", "expires": expires, "locked": bool(t["pw_hash"]),
            "max_downloads": t["max_dl"], "chunk_size": CHUNK_SIZE, "files": out, "added": True,
@@ -1492,8 +1573,8 @@ def create_text(u, body):
         raise HTTPException(400, "보낼 내용을 입력하세요.")
     if len(text) > TEXT_MAX:
         raise HTTPException(413, f"텍스트는 {TEXT_MAX:,}자까지 보낼 수 있습니다.")
-    ttl = max(600, min(int(body.get("ttl") or TTL_SEC), TTL_SEC))
-    max_dl = max(0, min(int(body.get("max_downloads") or 0), 100))
+    ttl = max(600, min(num(body.get("ttl"), TTL_SEC), TTL_SEC))
+    max_dl = max(0, min(num(body.get("max_downloads")), 100))
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
     pw_hash, pw_salt = password_of(body)
@@ -1513,7 +1594,7 @@ def create_text(u, body):
 async def find_resumable(req: Request):
     """같은 파일들(지문 일치)을 다시 고르면, 끊긴 업로드를 찾아 이어 올린다 (새로고침·앱 종료 대비)"""
     u = require_user(req)
-    fps = sorted(str(x) for x in ((await req.json()).get("fps") or []))
+    fps = sorted(str(x) for x in items_of((await body_of(req)).get("fps")))
     if not fps or "" in fps:
         return {"found": False}
     now = int(time.time())
@@ -1522,7 +1603,7 @@ async def find_resumable(req: Request):
         fs = q("SELECT * FROM files WHERE tid=? ORDER BY id", (t["id"],))
         if sorted(f["fp"] for f in fs) != fps:
             continue
-        q("UPDATE transfers SET created=? WHERE id=?", (now, t["id"]))   # 미완료 정리 시계 다시 시작
+        q("UPDATE transfers SET up_at=? WHERE id=?", (now, t["id"]))   # 미완료 정리 시계 다시 시작
         out = [{"id": f["id"], "fp": f["fp"], "chunk_size": f["chunk_size"] or CHUNK_SIZE,
                 "chunks": [r["idx"] for r in q("SELECT idx FROM chunks WHERE fid=?", (f["id"],))]} for f in fs]
         res = {"found": True, "id": t["id"], "link": f"{BASE_URL}/r/{t['id']}", "expires": t["expires"],
@@ -1545,7 +1626,10 @@ def _pwrite(path, data, off):
 def _advance(fid):
     """조각 기록 후 받은 바이트·앞에서부터 연속으로 채워진 위치(contig)를 갱신"""
     with _lock:
-        f = _db.execute("SELECT size, chunk_size, contig FROM files WHERE id=?", (fid,)).fetchone()
+        f = _db.execute("SELECT tid, size, chunk_size, contig FROM files WHERE id=?", (fid,)).fetchone()
+        if not f:                            # 올리는 사이에 파일이나 전송이 지워짐
+            _db.execute("DELETE FROM chunks WHERE fid=?", (fid,))
+            return None
         cs = f["chunk_size"] or CHUNK_SIZE
         idx = f["contig"] // cs
         have = {r[0] for r in _db.execute("SELECT idx FROM chunks WHERE fid=? AND idx>=?", (fid, idx))}
@@ -1554,6 +1638,7 @@ def _advance(fid):
         contig = min(f["size"], idx * cs)
         rec = _db.execute("SELECT COALESCE(SUM(len),0) FROM chunks WHERE fid=?", (fid,)).fetchone()[0]
         _db.execute("UPDATE files SET contig=?, received=? WHERE id=?", (contig, rec, fid))
+        _db.execute("UPDATE transfers SET up_at=? WHERE id=?", (int(time.time()), f["tid"]))
     return rec, contig
 
 
@@ -1581,9 +1666,21 @@ async def put_chunk(tid: str, fid: int, idx: int, req: Request):
         got = await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
         if not hmac.compare_digest(got, want):
             raise HTTPException(422, "조각이 전송 중 손상되었어요. 다시 보낼게요.")
-    await asyncio.to_thread(_pwrite, fpath(fid), body, idx * cs)   # 디스크 쓰기는 별도 스레드 → 동시 요청이 서로 막지 않음
+    if f["contig"] >= f["size"]:     # 이미 다 받은 파일: 응답만 끊겨 다시 온 조각. 받는 중인 사람이 있을 수 있어 다시 쓰지 않음
+        return {"received": f["size"], "contig": f["size"]}
+    try:
+        await asyncio.to_thread(_pwrite, fpath(fid), body, idx * cs)
+    except FileNotFoundError:
+        raise HTTPException(404, "파일을 찾을 수 없습니다.")
+    except OSError as e:
+        print("write error:", fid, e)
+        raise HTTPException(507, "서버 저장 공간이 부족합니다.")
+    # 디스크 쓰기는 별도 스레드 → 동시 요청이 서로 막지 않음
     q("INSERT OR REPLACE INTO chunks(fid,idx,len) VALUES(?,?,?)", (fid, idx, expect))
-    rec, contig = _advance(fid)
+    adv = _advance(fid)
+    if not adv:
+        raise HTTPException(404, "파일을 찾을 수 없습니다.")
+    rec, contig = adv
     return {"received": rec, "contig": contig}
 
 
@@ -1596,17 +1693,31 @@ def list_chunks(tid: str, fid: int, req: Request):
 
 @app.post("/api/transfers/{tid}/complete")
 async def complete(tid: str, req: Request):
-    up_auth(tid, req)
+    t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True) if TID_RE.match(tid) else None
+    tok = req.headers.get("x-sp-up", "")
+    if not (tok and t and t["via_req"] and t["status"] == "ready" and hmac.compare_digest(tok, up_token(tid))):
+        t = up_auth(tid, req)
+    if t["status"] == "ready":       # 마무리 응답이 끊겨 다시 온 요청: 알림·통계를 두 번 내지 않음
+        return {"ok": True, "scan": "pending" if CLAMD and t["scan"] == "pending" else None}
     if q("SELECT id FROM files WHERE tid=? AND contig<>size", (tid,)):
         raise HTTPException(400, "아직 업로드되지 않은 파일이 있습니다.")
-    q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
+    now, first = int(time.time()), not t["done_at"]
+    expires = t["expires"]
+    if first and t["ttl"]:           # 보관 시간은 다 올라온 때부터 (느린 망에서 올리다 다 지나가지 않게). 만든 때부터 하루는 넘지 않음
+        expires = min(max(expires, now + t["ttl"]), t["created"] + (min(TTL_SEC, BIG_TTL) if is_big(t["total"]) else TTL_SEC))
+        expires = max(expires, t["expires"])
+    with _lock:                      # 동시에 두 번 와도 한 번만
+        if not _db.execute("UPDATE transfers SET status='ready', done_at=COALESCE(done_at,?), expires=? WHERE id=? AND status='uploading'",
+                           (now, expires, tid)).rowcount:
+            return {"ok": True, "scan": "pending" if CLAMD else None}
     if CLAMD:
         q("UPDATE transfers SET scan='pending', scan_detail=NULL WHERE id=?", (tid,))
         task = asyncio.create_task(scan_transfer(tid))
         _bg_tasks.add(task)                      # 참조를 붙잡아 두어 작업이 중간에 사라지지 않게
         task.add_done_callback(_bg_tasks.discard)
     ht = asyncio.create_task(hash_transfer(tid)); _bg_tasks.add(ht); ht.add_done_callback(_bg_tasks.discard)
-    await after_ready(tid)
+    if first:
+        await after_ready(tid)
     return {"ok": True, "scan": "pending" if CLAMD else None}
 
 
@@ -1640,9 +1751,29 @@ def _clamd_scan(path):
     return reply.rstrip(b"\0").decode(errors="replace")       # "stream: OK" / "stream: Eicar-... FOUND" / "... ERROR"
 
 
+_scanning: set = set()
+
+
+async def resume_scans():
+    """서버가 다시 시작되는 등으로 멈춘 검사를 이어서 함 (받는 사람이 '검사 중'에 갇히지 않게)"""
+    if not CLAMD:
+        return
+    for t in q("SELECT id FROM transfers WHERE scan='pending' AND status='ready'"):
+        if t["id"] not in _scanning:
+            await scan_transfer(t["id"])
+
+
 async def scan_transfer(tid):
+    _scanning.add(tid)
+    try:
+        await _scan_transfer(tid)
+    finally:
+        _scanning.discard(tid)
+
+
+async def _scan_transfer(tid):
     result, detail = "clean", []
-    for f in q("SELECT id, name FROM files WHERE tid=? ORDER BY id", (tid,)):
+    for f in q("SELECT id, name FROM files WHERE tid=? AND rstate='' ORDER BY id", (tid,)):   # 저장소로 옮긴 파일은 옮기기 전에 검사함
         try:
             r = await asyncio.to_thread(_clamd_scan, fpath(f["id"]))
         except Exception as e:  # noqa
@@ -1674,13 +1805,13 @@ async def edit_transfer(tid: str, req: Request):
     t = owned(tid, require_user(req))
     if t["expires"] < time.time():
         raise HTTPException(404, "없거나 만료된 전송입니다.")
-    b = await req.json()
+    b = await body_of(req)
     sets, args = [], []
     if "password" in b:                      # "" 이면 비밀번호 없앰
         h, salt = password_of(b)
         sets += ["pw_hash=?", "pw_salt=?"]; args += [h, salt]
     if "max_downloads" in b:
-        n = max(0, min(int(b.get("max_downloads") or 0), 100))
+        n = max(0, min(num(b.get("max_downloads")), 100))
         used = q("SELECT MAX(downloads) m FROM files WHERE tid=?", (tid,), one=True)["m"] or 0
         if n and n <= used:
             raise HTTPException(400, f"이미 {used}번 받아 갔어요. 그보다 큰 횟수로 정하거나 제한을 없애세요.")
@@ -1717,6 +1848,8 @@ async def relink(tid: str, req: Request):
         except Exception:
             _db.execute("ROLLBACK")
             raise
+    if CLAMD and t["scan"] == "pending":     # 예전 주소로 돌던 검사는 결과를 못 남기므로 새 주소로 다시
+        task = asyncio.create_task(scan_transfer(new)); _bg_tasks.add(task); task.add_done_callback(_bg_tasks.discard)
     return {"id": new, "link": f"{BASE_URL}/r/{new}"}
 
 
@@ -1746,12 +1879,12 @@ async def remove_file(tid: str, fid: int, req: Request):
 async def remove_many(req: Request):
     """여러 전송 한꺼번에 삭제 (내 것만)"""
     u = require_user(req)
-    ids = [str(x) for x in ((await req.json()).get("ids") or [])][:100]
+    ids = [str(x) for x in items_of((await body_of(req)).get("ids"))][:100]
     n = 0
     for tid in ids:
         t = q("SELECT owner FROM transfers WHERE id=?", (tid,), one=True)
         if t and t["owner"] == u["kakao_id"]:
-            delete_transfer(tid); n += 1
+            await asyncio.to_thread(delete_transfer, tid); n += 1
     return {"deleted": n}
 
 
@@ -1832,7 +1965,7 @@ async def human_check(req: Request):
     _diag_limit(req, "human", 20, 600)
     if not turnstile_ready():
         raise HTTPException(400, "사람 확인이 설정되지 않았어요.")
-    token = str((await req.json()).get("token") or "")
+    token = str((await body_of(req)).get("token") or "")
     if not token or len(token) > 4096:
         raise HTTPException(400, "사람 확인을 다시 해 주세요.")
     ip = ip_of(req.headers, req.client)
@@ -1853,7 +1986,7 @@ async def human_check(req: Request):
 @app.post("/api/redeem")
 async def redeem(req: Request):
     bot_gate(req, "redeem")
-    body = await req.json()
+    body = await body_of(req)
     return {"id": redeem_pin(str(body.get("pin", "")).strip(), ip_of(req.headers, req.client))}
 
 
@@ -1906,7 +2039,7 @@ async def unlock(tid: str, req: Request):
     ip = ip_of(req.headers, req.client)
     check_blocked(ip)                                       # 번호와 같은 점진적 잠금 적용
     bot_gate(req, "unlock")
-    pw = str((await req.json()).get("password") or "")
+    pw = str((await body_of(req)).get("password") or "")
     h, _ = await asyncio.to_thread(hash_pw, pw, t["pw_salt"])
     if not hmac.compare_digest(h, t["pw_hash"]):
         record_fail(ip)
@@ -2136,14 +2269,14 @@ def my_storage(req: Request):
 @app.post("/api/storage/test")
 async def my_storage_test(req: Request):
     u = require_user(req)
-    conf = _store_req(await req.json(), u["kakao_id"])
+    conf = _store_req(await body_of(req), u["kakao_id"])
     return await asyncio.to_thread(storage.test, conf)
 
 
 @app.put("/api/storage")
 async def my_storage_save(req: Request):
     u = require_user(req)
-    conf = _store_req(await req.json(), u["kakao_id"])
+    conf = _store_req(await body_of(req), u["kakao_id"])
     res = await asyncio.to_thread(_store_save, u["kakao_id"], conf, f"user:{u['nickname']}")
     return {"ok": True, **res}
 
@@ -2165,14 +2298,14 @@ def admin_storage(req: Request):
 @app.post("/api/admin/storage/test")
 async def admin_storage_test(req: Request):
     require_admin(req)
-    conf = _store_req(await req.json(), ADMIN_STORE)
+    conf = _store_req(await body_of(req), ADMIN_STORE)
     return await asyncio.to_thread(storage.test, conf)
 
 
 @app.put("/api/admin/storage")
 async def admin_storage_save(req: Request):
     who = require_admin(req)
-    conf = _store_req(await req.json(), ADMIN_STORE)
+    conf = _store_req(await body_of(req), ADMIN_STORE)
     res = await asyncio.to_thread(_store_save, ADMIN_STORE, conf, who)
     return {"ok": True, **res}
 
@@ -2282,7 +2415,7 @@ async def push_subscribe(req: Request):
     u = require_user(req)
     if not cfg("push_enabled"):
         raise HTTPException(404, "알림을 쓸 수 없어요.")
-    b = await req.json()
+    b = await body_of(req)
     ep, keys = str(b.get("endpoint", "")), b.get("keys") or {}
     p256dh, auth = str(keys.get("p256dh", "")), str(keys.get("auth", ""))
     try:
@@ -2303,7 +2436,7 @@ async def push_subscribe(req: Request):
 @app.post("/api/push/unsubscribe")
 async def push_unsubscribe(req: Request):
     u = require_user(req)
-    b = await req.json()
+    b = await body_of(req)
     q("DELETE FROM push_subs WHERE endpoint=? AND kakao_id=?", (str(b.get("endpoint", "")), u["kakao_id"]))
     return {"ok": True}
 
@@ -2324,6 +2457,19 @@ async def log_event(tid, fid, kind, name, req_meta, state):
             await push_owner(tid, kind, name, device)
         except Exception as e:   # 알림 실패가 받기를 막지 않게
             print("push error:", e)
+
+
+async def log_done(req, tid, fid, kind, name, meta):
+    """응답을 다 보낸 뒤 실행. 받는 쪽이 중간에 끊었으면 기록하지 않음"""
+    ev = req.scope.get("sp_gone")
+    if not (ev and ev.is_set()):
+        await log_event(tid, fid, kind, name, meta, "done")
+
+
+def to_end(req, size) -> bool:
+    """이 요청이 파일의 끝까지 받는지 (Range 가 없거나, 끝이 열려 있거나, 마지막 바이트를 포함)"""
+    m = re.match(r"bytes=(\d*)-(\d*)$", (req.headers.get("range") or "").strip())
+    return not m or not m.group(1) or not m.group(2) or int(m.group(2)) >= size - 1
 
 
 def meta_of(req: Request):
@@ -2582,29 +2728,47 @@ async def _follow(fid, start=0, piece=1 << 20):
             if data is None:
                 return
             yield data
-    pos, idle_since = start, time.time()
-    while True:
-        f = q("SELECT size, contig FROM files WHERE id=?", (fid,), one=True)
-        if not f:
-            return                                   # 전송 삭제됨
-        if pos >= f["size"]:
-            return
-        if f["contig"] > pos:
-            n = min(piece, f["contig"] - pos)
-            data = await asyncio.to_thread(_pread, fpath(fid), pos, n)
-            pos += len(data)
-            idle_since = time.time()
-            yield data
-            continue
-        if time.time() - idle_since > FOLLOW_IDLE_SEC:
-            return
-        await asyncio.sleep(0.25)
+    pos, idle_since, fh = start, time.time(), None
+    try:
+        while True:
+            f = q("SELECT size, contig FROM files WHERE id=?", (fid,), one=True)
+            if not f:
+                raise CutOff("deleted")              # 전송 삭제됨 → 연결을 끊어 '받기 실패'로 보이게 (잘린 파일을 정상처럼 끝내지 않음)
+            if pos >= f["size"]:
+                return
+            if f["contig"] > pos:
+                n = min(piece, f["contig"] - pos)
+                if fh is None:
+                    try:
+                        fh = open(fpath(fid), "rb")  # 한 번 열어 두면 저장소로 옮기며 서버 사본을 지워도 끝까지 읽힘
+                    except FileNotFoundError:
+                        rem = remote_of_fid(fid)     # 받기 직전에 저장소로 옮겨짐
+                        if not rem:
+                            raise CutOff("missing")
+                        while pos < f["size"]:
+                            data = await asyncio.to_thread(storage.read_range, rem[0], rem[1], pos, min(pos + piece, f["size"]))
+                            if not data:
+                                raise CutOff("short")
+                            pos += len(data)
+                            yield data
+                        return
+                data = await asyncio.to_thread(os.pread, fh.fileno(), n, pos)
+                if not data:
+                    raise CutOff("short")
+                pos += len(data)
+                idle_since = time.time()
+                yield data
+                continue
+            if time.time() - idle_since > FOLLOW_IDLE_SEC:
+                raise CutOff("idle")
+            await asyncio.sleep(0.25)
+    finally:
+        if fh:
+            fh.close()
 
 
-def _pread(path, off, n):
-    with open(path, "rb") as fh:
-        fh.seek(off)
-        return fh.read(n)
+class CutOff(Exception):
+    """흘려보내던 파일이 끝까지 오지 않음"""
 
 
 def _dl_headers(name, size):
@@ -2646,7 +2810,7 @@ async def dl_zip(tid: str, req: Request, ids: str = ""):
         label = f"ZIP {len(rows)}개" + ("" if len(rows) == len(q("SELECT id FROM files WHERE tid=?", (tid,))) else " (골라 받기)")
         m = meta_of(req)
         await log_event(tid, None, "zip", label, m, "start")
-        bg = BackgroundTask(log_event, tid, None, "zip", label, m, "done")   # 스트림을 끝까지 보낸 뒤 실행
+        bg = BackgroundTask(log_done, req, tid, None, "zip", label, m)   # 스트림을 끝까지 보낸 뒤 실행
     return StreamingResponse(_zip_iter(items), background=bg, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="sendpic-{time.strftime("%Y%m%d")}.zip"',
         "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -2711,7 +2875,13 @@ async def dl_file(tid: str, fid: int, req: Request):
     if first:
         m = meta_of(req)
         await log_event(tid, fid, "file", f["name"], m, "start")
-        bg = BackgroundTask(log_event, tid, fid, "file", f["name"], m, "done")   # 끝까지 보낸 뒤에만 '다 받음'
+        if not ranged or to_end(req, f["size"]):
+            bg = BackgroundTask(log_done, req, tid, fid, "file", f["name"], m)   # 끝까지 보낸 뒤에만 '다 받음'
+    elif ranged and not is_owner(t, req.cookies) and to_end(req, f["size"]):      # 끊겼다 이어받아 끝까지 간 경우
+        m = meta_of(req)
+        if q("SELECT 1 FROM events WHERE tid=? AND fid=? AND who=? AND state='start'", (tid, fid, m[1]), one=True) and \
+                not q("SELECT 1 FROM events WHERE tid=? AND fid=? AND who=? AND state='done'", (tid, fid, m[1]), one=True):
+            bg = BackgroundTask(log_done, req, tid, fid, "file", f["name"], m)
     if rem:
         if req.query_params.get("proxy"):
             return StreamingResponse(_follow(fid), media_type="application/octet-stream", background=bg,
@@ -2808,7 +2978,7 @@ def _ad_token(tok, aid=None):
 @app.post("/api/ads/seen")
 async def ad_seen(req: Request):
     """광고가 화면에 절반 이상 1초 넘게 보였을 때만 노출로 집계 (IAB 기준과 같은 방식)"""
-    tok = str((await req.json()).get("tok") or "")
+    tok = str((await body_of(req)).get("tok") or "")
     t = _ad_token(tok)
     if not t or ("imp:" + tok) in _ad_tokens:
         return {"ok": False}
@@ -2886,7 +3056,7 @@ _report_ips: dict = {}
 async def report(tid: str, req: Request):
     bot_gate(req, "report")
     t = live_transfer(tid)
-    body = await req.json()
+    body = await body_of(req)
     reason = body.get("reason")
     if reason not in REPORT_REASONS:
         raise HTTPException(400, "신고 사유를 고르세요.")
@@ -3013,7 +3183,7 @@ async def admin_login(req: Request):
     ip = ip_of(req.headers, req.client)
     check_blocked(ip)
     bot_gate(req, "admin_login")
-    _body = await req.json()
+    _body = await body_of(req)
     pw, _body_otp = str(_body.get("password") or ""), str(_body.get("otp") or "")
     if not admin_pw_ok(pw):
         record_fail(ip)
@@ -3040,7 +3210,7 @@ async def admin_login(req: Request):
 async def admin_change_password(req: Request):
     """관리자 비밀번호 바꾸기 — 지금 비밀번호 확인 후 새 비밀번호를 해시로 저장 (환경변수보다 우선)"""
     who = require_admin(req)
-    body = await req.json()
+    body = await body_of(req)
     cur, new = str(body.get("current") or ""), str(body.get("new") or "")
     if admin_pw_enabled() and not admin_pw_ok(cur):
         ip = ip_of(req.headers, req.client)
@@ -3145,7 +3315,7 @@ def admin_transfers(req: Request, offset: int = 0, limit: int = 500):
 @app.post("/api/admin/transfers/bulk-delete")
 async def admin_bulk_delete(req: Request):
     who = require_admin(req)
-    ids = [i for i in ((await req.json()).get("ids") or []) if isinstance(i, str) and TID_RE.match(i)][:500]
+    ids = [i for i in items_of((await body_of(req)).get("ids")) if isinstance(i, str) and TID_RE.match(i)][:500]
     for tid in ids:
         delete_transfer(tid)
         q("UPDATE reports SET status='done' WHERE tid=? AND status='open'", (tid,))
@@ -3255,7 +3425,7 @@ async def admin_user_update(kid: str, req: Request):
     who = require_admin(req)
     if not q("SELECT kakao_id FROM users WHERE kakao_id=?", (kid,), one=True):
         raise HTTPException(404)
-    body = await req.json()
+    body = await body_of(req)
     me = user_from_cookies(req.cookies)
     if body.get("blocked") and who.startswith("kakao:") and me and me["kakao_id"] == kid:
         raise HTTPException(400, "자기 자신은 차단할 수 없어요.")
@@ -3313,7 +3483,7 @@ async def admin_report_action(rid: int, req: Request):
     r = q("SELECT * FROM reports WHERE id=?", (rid,), one=True)
     if not r:
         raise HTTPException(404)
-    act = (await req.json()).get("action")
+    act = (await body_of(req)).get("action")
     if act == "delete":
         delete_transfer(r["tid"])
         q("UPDATE reports SET status='done' WHERE tid=?", (r["tid"],))
@@ -3380,7 +3550,7 @@ def admin_kakao_check(req: Request):
 @app.put("/api/admin/settings")
 async def admin_settings_save(req: Request):
     who = require_admin(req)
-    body = await req.json()
+    body = await body_of(req)
     changed = []
     for k, v in (body.get("values") or {}).items():
         if k not in SETTINGS:
@@ -3464,13 +3634,13 @@ def _ad_fields(body):
         raise HTTPException(400, "광고 자리를 고르세요.")
     starts = int(body["starts"]) if body.get("starts") else None
     ends = int(body["ends"]) if body.get("ends") else None
-    return title, link, place, max(1, min(int(body.get("weight") or 1), 100)), starts, ends, 1 if body.get("active", True) else 0
+    return title, link, place, max(1, min(num(body.get("weight"), 1), 100)), starts, ends, 1 if body.get("active", True) else 0
 
 
 @app.post("/api/admin/ads")
 async def admin_ad_create(req: Request):
     who = require_admin(req)
-    f = _ad_fields(await req.json())
+    f = _ad_fields(await body_of(req))
     aid = insert("INSERT INTO ads(title,link,placement,weight,starts,ends,active,created) VALUES(?,?,?,?,?,?,?,?)",
                  f + (int(time.time()),))
     audit(who, "광고 등록", aid, f[0])
@@ -3482,7 +3652,7 @@ async def admin_ad_update(aid: int, req: Request):
     who = require_admin(req)
     if not q("SELECT id FROM ads WHERE id=?", (aid,), one=True):
         raise HTTPException(404)
-    f = _ad_fields(await req.json())
+    f = _ad_fields(await body_of(req))
     q("UPDATE ads SET title=?,link=?,placement=?,weight=?,starts=?,ends=?,active=? WHERE id=?", f + (aid,))
     audit(who, "광고 수정", aid, f[0])
     return {"ok": True}
@@ -3732,10 +3902,10 @@ def live_request(rid):
 @app.post("/api/requests")
 async def make_request(req: Request):
     u = require_user(req)
-    b = await req.json()
+    b = await body_of(req)
     if q("SELECT COUNT(*) c FROM requests WHERE owner=? AND active=1 AND expires>?", (u["kakao_id"], int(time.time())), one=True)["c"] >= REQ_MAX_ACTIVE:
         raise HTTPException(400, f"파일 요청은 동시에 {REQ_MAX_ACTIVE}개까지 열 수 있어요.")
-    days = max(1, min(int(b.get("days") or 7), 30))
+    days = max(1, min(num(b.get("days"), 7), 30))
     rid, now = secrets.token_urlsafe(16), int(time.time())
     title = _clean_line(b.get("title"), 60) or None
     accept = b.get("accept") if b.get("accept") in REQ_KINDS else ""
@@ -3780,8 +3950,8 @@ async def request_upload(rid: str, req: Request):
     owner = q("SELECT * FROM users WHERE kakao_id=?", (r["owner"],), one=True)
     if not owner or owner["blocked"]:
         raise HTTPException(404, "없거나 마감된 파일 요청이에요.")
-    b = await req.json()
-    files = b.get("files") or []
+    b = await body_of(req)
+    files = files_of(b)
     if r["need_name"] and not _clean_line(b.get("name"), 30):
         raise HTTPException(400, "이름을 적어 주세요.")
     ok = REQ_KINDS.get(r["accept"])
@@ -3974,7 +4144,7 @@ async def cli_upload(name: str, req: Request):
         delete_transfer(tid)
         raise HTTPException(400, "파일이 끝까지 오지 않았어요. 다시 보내 주세요.")
     q("UPDATE files SET contig=size, received=size, sha256=? WHERE id=?", (h.hexdigest(), fid))
-    q("UPDATE transfers SET status='ready' WHERE id=?", (tid,))
+    q("UPDATE transfers SET status='ready', done_at=? WHERE id=?", (int(time.time()), tid))
     bump("transfers"); bump("bytes", total); bump_user(u["kakao_id"], sent=1, bytes=total)
     if CLAMD:
         q("UPDATE transfers SET scan='pending' WHERE id=?", (tid,))
@@ -3992,7 +4162,7 @@ def gone_id(kid) -> str:
 async def delete_me(req: Request):
     """회원 탈퇴: 보낸 파일·요청 링크·저장소 키·알림·통계·계정 정보를 바로 지움"""
     u = require_user(req)
-    if (await req.json()).get("confirm") is not True:
+    if (await body_of(req)).get("confirm") is not True:
         raise HTTPException(400, "탈퇴 확인이 필요해요.")
     kid, gone = u["kakao_id"], gone_id(u["kakao_id"])
     q("UPDATE users SET api_token=NULL WHERE kakao_id=?", (kid,))     # 먼저 새 업로드부터 막음
@@ -4105,7 +4275,7 @@ def admin_totp_setup(req: Request):
 async def admin_totp_enable(req: Request):
     who = require_admin(req)
     d = _totp_get()
-    st = totp_check(d.get("pending", ""), (await req.json()).get("code"))
+    st = totp_check(d.get("pending", ""), (await body_of(req)).get("code"))
     if not st:
         raise HTTPException(400, "인증 코드가 맞지 않아요. 앱에 보이는 6자리를 넣으세요.")
     codes = [f"{secrets.randbelow(10 ** 10):010d}" for _ in range(8)]
@@ -4118,7 +4288,7 @@ async def admin_totp_enable(req: Request):
 async def admin_totp_disable(req: Request):
     who = require_admin(req)
     d = _totp_get()
-    if d.get("on") and not totp_use(d, (await req.json()).get("code")):
+    if d.get("on") and not totp_use(d, (await body_of(req)).get("code")):
         raise HTTPException(400, "인증 코드가 맞지 않아요.")
     _totp_put({})
     audit(who, "관리자 2단계 인증 끄기")
@@ -4216,7 +4386,7 @@ async def reply(tid: str, req: Request):
         raise HTTPException(400, "내가 보낸 전송에는 답장할 수 없어요.")
     bot_gate(req, "reply")
     _diag_limit(req, "reply:" + tid, 3, 3600)
-    text = _clean_line((await req.json()).get("text"), REPLY_MAX + 1)
+    text = _clean_line((await body_of(req)).get("text"), REPLY_MAX + 1)
     if not text:
         raise HTTPException(400, "답장을 적어 주세요.")
     if len(text) > REPLY_MAX:
@@ -4328,7 +4498,12 @@ async def ws_signal(ws: WebSocket):
             raw = await ws.receive_text()
             if len(raw) > 64 * 1024:
                 continue
-            msg = json.loads(raw)
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
             typ = msg.get("type")
             if typ == "ping":
                 await ws.send_text('{"type":"pong"}')
@@ -4358,7 +4533,7 @@ async def ws_signal(ws: WebSocket):
             if typ in ("request", "accept", "decline", "cancel", "offer", "answer", "ice", "done"):
                 msg["from"] = pid
                 msg["alias"] = peer["alias"]
-                await to["ws"].send_text(json.dumps(msg))
+                await _send(to, msg)        # 상대 연결이 끊겼어도 내 연결은 유지
     except WebSocketDisconnect:
         pass
     except Exception as e:  # noqa
@@ -4389,13 +4564,64 @@ def _cross_site(request: Request) -> bool:
     return origin != _SELF_ORIGIN and urllib.parse.urlsplit(origin).netloc != host
 
 
-@app.middleware("http")
-async def security_headers(request: Request, call_next):
-    if request.method in ("POST", "PUT", "PATCH", "DELETE") and _cross_site(request):
-        return JSONResponse({"detail": tr_detail(req_lang(request), "다른 사이트에서 온 요청은 처리하지 않아요.")}, status_code=403)
-    request.state.csp_nonce = nonce = secrets.token_urlsafe(18)
-    resp = await call_next(request)
-    h = resp.headers
+class _Gone(Exception):
+    """받는 쪽이 중간에 끊음"""
+
+
+class SecurityHeaders:
+    """보안 헤더 + 끊긴 연결 감지. BaseHTTPMiddleware 는 스트림 중간의 오류를 정상 종료처럼 끝내고, 받는 사람이 끊어도
+    '다 보냄'으로 처리해서 순수 ASGI 로 만듦 → 잘린 파일은 받기 실패로 보이고, 끊은 사람은 '다 받음'으로 기록되지 않음"""
+
+    def __init__(self, app_):
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and _cross_site(request):
+            r = JSONResponse({"detail": tr_detail(req_lang(request), "다른 사이트에서 온 요청은 처리하지 않아요.")}, status_code=403)
+            return await r(scope, receive, send)
+        nonce = secrets.token_urlsafe(18)
+        scope.setdefault("state", {})["csp_nonce"] = nonce
+        watch = request.method == "GET" and scope["path"].startswith("/d/")
+        gone, over = asyncio.Event(), [False]
+        scope["sp_gone"] = gone
+
+        async def send2(msg):
+            if msg["type"] == "http.response.start":
+                _secure_headers(MutableHeaders(raw=msg.setdefault("headers", [])), nonce)
+            elif watch and gone.is_set():
+                raise _Gone()
+            if msg["type"] == "http.response.body" and not msg.get("more_body"):
+                over[0] = True               # 마지막 조각: 이 뒤의 연결 종료는 정상
+            await send(msg)
+        if not watch:
+            return await self.app(scope, receive, send2)
+        first = [True]
+
+        async def receive2():
+            if first[0]:
+                first[0] = False
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def listen():
+            while (await receive())["type"] != "http.disconnect":
+                pass
+            if not over[0]:
+                gone.set()
+        lt = asyncio.create_task(listen())
+        try:
+            await self.app(scope, receive2, send2)
+        except _Gone:
+            pass
+        finally:
+            lt.cancel()
+
+
+def _secure_headers(h, nonce):
     h.setdefault("X-Content-Type-Options", "nosniff")
     h.setdefault("Referrer-Policy", "same-origin")
     h.setdefault("X-Frame-Options", "SAMEORIGIN")                     # 다른 사이트가 화면을 몰래 끼워 넣지 못하게 (클릭재킹)
@@ -4411,7 +4637,6 @@ async def security_headers(request: Request, call_next):
     h.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")   # 카카오 공유·광고 새 창은 허용
     if BASE_URL.startswith("https://"):
         h.setdefault("Strict-Transport-Security", "max-age=31536000")
-    return resp
 
 
 @app.get("/{pin}")
@@ -4448,4 +4673,5 @@ class SelectiveGZip:
         return await self.gz(scope, receive, send)
 
 
+app.add_middleware(SecurityHeaders)
 app.add_middleware(SelectiveGZip)

@@ -27,6 +27,8 @@ self.addEventListener("fetch", function (e) {
   } else if (rq.mode === "navigate" && url.pathname === "/") {
     e.respondWith(fetch(rq).then(function (res) {
       if (res.ok) { var cp = res.clone(); caches.open(CACHE).then(function (c) { c.put("/", cp); }); }
+      // 서버가 업데이트로 다시 켜지는 몇 초(502~504, Cloudflare 52x): 오류 화면 대신 저장해 둔 첫 화면
+      if (res.status >= 502) return caches.open(CACHE).then(function (c) { return c.match("/"); }).then(function (hit) { return hit || res; });
       return res;
     }).catch(function () {
       return caches.open(CACHE).then(function (c) { return c.match("/"); }).then(function (hit) { return hit || Response.error(); });

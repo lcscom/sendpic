@@ -1038,6 +1038,8 @@ html.kb .btn{min-height:44px;font-size:15px}
 .zp li span{min-width:0;word-break:break-all}
 .zp li i{flex:0 0 auto;margin-left:12px;font-style:normal;color:var(--ink-3)}
 
+#sRetry{margin-top:12px}
+
 /* >>> flex-gap 대체 (tools/css_compat.py --write 가 만듦. 직접 고치지 마세요) */
 @supports not (inset:0){
 .foot-links>*{margin-right:10px;margin-bottom:10px}

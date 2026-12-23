@@ -76,13 +76,20 @@
     var t = $("toast"); t.textContent = msg; t.className = "toast" + (kind ? " " + kind : ""); show(t, true);
     clearTimeout(toastT); toastT = setTimeout(function () { show(t, false); }, 2600);
   }
+  // 응답이 영영 오지 않는 요청(죽은 모바일 연결)은 끊고 실패로 처리 → 재시도할 수 있게
+  function within(ms, ac, p) {
+    return new Promise(function (resolve, reject) {
+      var t = setTimeout(function () { reject(new Error(T("서버가 응답하지 않아요. 잠시 뒤 다시 시도하세요."))); if (ac) try { ac.abort(); } catch (x) { } }, ms);
+      p.then(function (r) { clearTimeout(t); resolve(r); }, function (e) { clearTimeout(t); reject(e && e.name === "TypeError" ? new Error(T("인터넷 연결을 확인하세요.")) : e); });
+    });
+  }
   function api(method, url, body, retried) {
-    var H = window.SPHuman;
-    return fetch(url, {
-      method: method, credentials: "same-origin",
+    var H = window.SPHuman, ac = window.AbortController ? new AbortController() : null;
+    return within(60000, ac, fetch(url, {
+      method: method, credentials: "same-origin", signal: ac ? ac.signal : undefined,
       headers: H ? H.headers(body ? { "Content-Type": "application/json" } : {}) : (body ? { "Content-Type": "application/json" } : {}),
       body: body ? JSON.stringify(body) : undefined
-    }).then(function (r) {
+    })).then(function (r) {
       // 봇 감지: 서버가 사람 확인을 요구하면 확인 창 → 통과 뒤 같은 요청을 한 번 더
       var key = H && !retried ? H.challengeOf(r) : "";
       if (key) return H.solve(key).then(function () { return api(method, url, body, true); });
@@ -1111,9 +1118,10 @@
       $("shResume").onclick = function () { closeSheet(); enterSending(r, ordered, true); toast(T("남은 {pct}%만 올려요", { pct: 100 - pct })); };
       $("shNew").onclick = function () { closeSheet(); create(); };
     }).catch(function (e) { if (e.status === 401) fail(e); else create(); });
+    var cid = Date.now().toString(36) + Math.random().toString(36).slice(2, 12);   // 응답만 끊겨 다시 보내도 전송이 두 개 생기지 않게
     function create() {
       var pw = pwOpt(); if (pw === false) return;
-      apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw, note: noteOpt(), one_device: oneOpt() })
+      apiRetry("POST", "/api/transfers", { files: meta, ttl: opts.ttl, max_downloads: opts.dl, password: pw, note: noteOpt(), one_device: oneOpt(), cid: cid })
         .then(function (r) { enterSending(r, items, false); }).catch(fail);
     }
     function fail(e) { if (e.status === 401) { toast(T("카카오 로그인이 풀렸어요. 다시 로그인하세요."), "warn"); loadMe(); } else toast(e.message); }
@@ -1273,15 +1281,20 @@
     $("sFuse").style.width = (left / (PIN_TTL * 10)) + "%";
     $("bigF").style.width = (left / (PIN_TTL * 10)) + "%";
     $("sFuse").parentNode.className = "fuse" + (sec <= 5 ? " low" : "");
-    $("sSec").textContent = T("{s}초 뒤 새 번호", { s: sec });
-    if (left <= 0 && !pinBusy && !document.hidden && !S.canceled) {
+    if (left > 0) $("sSec").textContent = T("{s}초 뒤 새 번호", { s: sec });
+    if (left <= 0 && !pinBusy && !document.hidden && !S.canceled && !S.pinStop && Date.now() >= (S.pinNext || 0)) {
       pinBusy = true;
-      api("POST", "/api/transfers/" + S.id + "/pin").then(setPin)
-        .catch(function (e) { $("sSec").textContent = e.status === 410 ? T("보관 기간이 끝났어요") : T("새 번호를 받지 못했어요"); })
+      api("POST", "/api/transfers/" + S.id + "/pin").then(function (r) { S.pinFail = 0; setPin(r); })
+        .catch(function (e) {
+          // 실패하면 간격을 늘려 가며 다시 (3초→최대 30초). 만료·삭제된 전송이면 멈춤
+          S.pinStop = e.status === 410 || e.status === 404 || e.status === 401;
+          S.pinFail = (S.pinFail || 0) + 1; S.pinNext = Date.now() + Math.min(30000, 3000 * Math.pow(2, Math.min(S.pinFail - 1, 4)));
+          $("sSec").textContent = e.status === 410 || e.status === 404 ? T("보관 기간이 끝났어요") : T("새 번호를 받지 못했어요"); })
         .then(function () { pinBusy = false; });
     }
   }
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) tickPin(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { if (S) S.pinNext = 0; tickPin(); } });
+  window.addEventListener("online", function () { if (S) S.pinNext = 0; });
   $("sCopy").onclick = function () { copyText(S.link); };
   var kakaoReady = null;
   function loadKakao() {
@@ -1407,7 +1420,11 @@
     if (!CAN_HASH) return sendChunk(i, c, blob, key, "");
     return readBuf(blob).then(function (buf) {
       return crypto.subtle.digest("SHA-256", buf).then(function (h) { return sendChunk(i, c, buf, key, hex(h)); });
-    }, function () { return sendChunk(i, c, blob, key, ""); });   // 읽기 실패(파일 바뀜 등)는 해시 없이
+    }, function () {   // 고른 뒤 파일이 지워지거나 바뀜(구글 포토·클라우드 파일은 권한이 풀리기도 함): 한 번 더 읽어 보고 안 되면 알려 줌
+      return new Promise(function (ok) { setTimeout(ok, 1200); }).then(function () { return readBuf(S.files[i].slice(0, Math.min(1024, S.files[i].size))); }).then(function () {
+        return sendChunk(i, c, blob, key, "");
+      }, function () { var er = new Error(T("{name} 파일을 읽을 수 없어요. 옮겨졌거나 지워졌을 수 있어요. 새로 보내기로 다시 고르세요.", { name: S.files[i].name })); er.fatal = er.lost = true; throw er; });
+    });
   }
   function sendChunk(i, c, body, key, sha) {
     return new Promise(function (resolve, reject) {
@@ -1480,11 +1497,11 @@
         S.live[key] = { i: job.i, loaded: 0 };
         putChunk(job.i, job.c, f.slice(off, end), key).then(function () {
           delete S.live[key]; active--;
-          S.doneB[job.i] += end - off;
+          S.doneB[job.i] += end - off; S.have[job.i][job.c] = 1;
           adapt(); pump();
         }, function (e) {
           delete S.live[key]; active--;
-          if (e.status === 401 || e.status === 403 || e.status === 404 || e.status === 410 || e.status === 400) return finish(false, e);
+          if (e.fatal || e.status === 507 || e.status === 401 || e.status === 403 || e.status === 404 || e.status === 410 || e.status === 400) return finish(false, e);
           if (e.status === 422 && job.tries >= 5) return finish(false, new Error(T("같은 조각이 계속 손상돼요. 네트워크를 바꿔 다시 시도해 주세요.")));
           if (e.retryAfter) {   // 429/503: 서버·Cloudflare가 알려준 만큼 쉬고 다시 (동시 개수도 줄임)
             S.par = Math.max(1, S.par - 1); retry.push(job);
@@ -1505,7 +1522,13 @@
     });
   }
 
+  $("sRetry").onclick = function () {   // 멈춘 업로드: 남은 조각만 이어서
+    if (!S || S.done || S.running) return;
+    S.live = {}; S.par = 1; S.started = Date.now(); S.startSent = totalSent(); S.lastSent = S.startSent;
+    keepAwake(true); uploadAll();
+  };
   async function uploadAll() {
+    S.running = true; show($("sRetry"), false);
     var ticker = setInterval(function () { updateSendStatus(); renderSendFiles(); }, 400);
     try {
       await uploadParallel();
@@ -1520,8 +1543,12 @@
       if (S.scanning) sendProgress(T("다 올렸어요. 바이러스 검사 중이에요"), 100, "p2p");
       else if (!p2pActive) sendProgress(T("다 올렸어요. 받는 사람이 번호를 넣으면 바로 받아요."), 100, "done");
     } catch (e) {
-      if (e.message !== "canceled") sendProgress(e.message === "net" ? T("올리지 못했어요. 연결을 확인하세요.") : e.message, null, "err");
-    } finally { clearInterval(ticker); }
+      if (e.message !== "canceled") {
+        keepAwake(false);
+        sendProgress(e.message === "net" ? T("올리지 못했어요. 연결을 확인하세요.") : e.status === 401 ? T("로그인이 풀렸어요. 새 탭에서 다시 로그인한 뒤 이어서 올리세요.") : e.message, null, "err");
+        if (!e.lost && e.status !== 404 && e.status !== 410) show($("sRetry"), true);   // 올린 데까지는 서버에 남아 있음
+      }
+    } finally { S.running = false; clearInterval(ticker); }
   }
 
   // ---------------------------------------------------------- 내 전송

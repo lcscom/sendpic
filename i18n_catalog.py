@@ -5,6 +5,7 @@ LANGS = ["ko", "en", "zh", "ja", "es"]
 
 # 서버가 보내는 사용자용 오류 메시지 (한국어 템플릿과 맞춰 응답 직전에 번역)
 SERVER_KEYS = [
+    '잘못된 요청이에요.',
     '이미 {n}번 받아 갔어요. 그보다 큰 횟수로 정하거나 제한을 없애세요.',
     '다 올라온 전송만 새 링크를 만들 수 있어요.',
     '마지막 파일이에요. 전송을 삭제하세요.',
@@ -752,4 +753,9 @@ CATALOG = {
     '보낼 텍스트나 링크': ('Text or link to send', '要发送的文本或链接', '送るテキストやリンク', 'Texto o enlace para enviar'),
     '붙여넣기': ('Paste', '粘贴', '貼り付け', 'Pegar'),
     '텍스트나 링크를 적어 보내기': ('Or type text or a link', '或输入文本、链接', 'テキストやリンクを入力', 'O escribe un texto o enlace'),
+    '서버가 응답하지 않아요. 잠시 뒤 다시 시도하세요.': ("The server isn't responding. Try again in a moment.", '服务器没有响应，请稍后再试。', 'サーバーが応答しません。しばらくしてからもう一度お試しください。', 'El servidor no responde. Inténtalo de nuevo en un momento.'),
+    '인터넷 연결을 확인하세요.': ('Check your internet connection.', '请检查网络连接。', 'インターネット接続を確認してください。', 'Comprueba tu conexión a internet.'),
+    '{name} 파일을 읽을 수 없어요. 옮겨졌거나 지워졌을 수 있어요. 새로 보내기로 다시 고르세요.': ("Can't read {name}. It may have been moved or deleted. Start a new transfer and pick it again.", '无法读取 {name}，文件可能已被移动或删除。请重新发送并再次选择。', '{name} を読み取れません。移動または削除された可能性があります。新しく送るからもう一度選んでください。', 'No se puede leer {name}. Quizá se movió o se eliminó. Empieza un envío nuevo y vuelve a elegirlo.'),
+    '로그인이 풀렸어요. 새 탭에서 다시 로그인한 뒤 이어서 올리세요.': ('You were logged out. Log in again in a new tab, then continue the upload.', '登录已失效。请在新标签页重新登录后继续上传。', 'ログインが切れました。新しいタブでログインし直してから続きをアップロードしてください。', 'Se cerró tu sesión. Inicia sesión en otra pestaña y continúa la subida.'),
+    '잘못된 요청이에요.': ('Invalid request.', '请求无效。', '無効なリクエストです。', 'Solicitud no válida.'),
 }

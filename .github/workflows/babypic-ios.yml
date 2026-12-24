@@ -1,0 +1,155 @@
+name: babypic-ios
+
+# lcscom/babypic-ios(공개 저장소)의 베이비픽 iOS 앱을 이 저장소의 App Store Connect 시크릿으로 빌드·TestFlight 업로드
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MARKETING_VERSION: "2.131.0"
+  BUILD_NUMBER: "184"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: lcscom/babypic-ios
+          ref: main
+
+      - name: Xcode 버전
+        run: xcodebuild -version
+
+      - name: XcodeGen 설치
+        run: brew install xcodegen
+
+      - name: 프로젝트 생성
+        working-directory: ios
+        run: |
+          xcodegen generate
+          test -f BabyPick.xcodeproj/project.pbxproj
+
+      - name: 시뮬레이터 컴파일 (서명 없음)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          if ! xcodebuild -project BabyPick.xcodeproj -scheme BabyPick -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1; then
+            grep -E "error:" build.log | head -60 || true
+            tail -n 80 build.log
+            exit 1
+          fi
+          tail -n 3 build.log
+
+      - name: 시크릿 확인
+        id: sec
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+        run: |
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_P8_B64" ]; then
+            echo "has=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has=false" >> "$GITHUB_OUTPUT"
+            echo "### 시크릿 미설정 — 시뮬레이터 컴파일까지만 완료했어요" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: API 키 준비
+        if: steps.sec.outputs.has == 'true'
+        env:
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s' "$ASC_KEY_P8_B64" | base64 --decode > "$RUNNER_TEMP/asc/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/asc/AuthKey.p8"
+
+      # CI 기계는 매번 새것이라 자동 서명 아카이브는 개발 인증서를 새로 만들어 막힘 →
+      # 아카이브는 서명 없이, 확장에 권한(App Group group.app.withpic.baby)을 담아 임시 서명하고,
+      # 진짜 App Store 배포 서명·프로비저닝은 내보내기 단계에서 Apple 클라우드 배포 인증서로 한다.
+      - name: 아카이브 (서명 없음) + 임시 서명
+        if: steps.sec.outputs.has == 'true'
+        working-directory: ios
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          if ! xcodebuild -project BabyPick.xcodeproj -scheme BabyPick -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/BabyPick.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO archive > archive.log 2>&1; then
+            grep -E "error:" archive.log | head -60 || true
+            tail -n 80 archive.log
+            exit 1
+          fi
+          tail -n 3 archive.log
+          APP=$(ls -d "$RUNNER_TEMP/BabyPick.xcarchive/Products/Applications/"*.app | head -1)
+          echo "APP=$APP"
+          find "$APP" \( -name "*.dylib" -o -name "*.framework" \) | while read -r f; do codesign -f -s - "$f"; done
+          EXT="$APP/PlugIns/BabyQuickWidget.appex"; if [ -d "$EXT" ]; then codesign -f -s - --entitlements BabyQuickWidget/BabyQuickWidget.entitlements "$EXT"; fi
+          EXT="$APP/PlugIns/BabyWidget.appex"; if [ -d "$EXT" ]; then codesign -f -s - --entitlements BabyWidget/BabyWidget.entitlements "$EXT"; fi
+          codesign -f -s - --entitlements BabyPick/BabyPick.entitlements "$APP"
+          codesign -d --entitlements :- "$APP" 2>/dev/null | grep -q "group.app.withpic.baby" || { echo "::error::앱 권한에 App Group 이 없어요"; exit 1; }
+
+      - name: ExportOptions 작성
+        if: steps.sec.outputs.has == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          cat "$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: 서명·업로드 (TestFlight)
+        if: steps.sec.outputs.has == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          if ! xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/BabyPick.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" > export.log 2>&1; then
+            tail -n 120 export.log
+            exit 1
+          fi
+          tail -n 20 export.log
+          rm -rf "$RUNNER_TEMP/asc"
+          echo "### TestFlight 업로드 요청 완료 — BabyPick $MARKETING_VERSION ($BUILD_NUMBER)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 빌드 로그 업로드
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: |
+            ios/build.log
+            ios/archive.log
+            ios/export.log
+          if-no-files-found: ignore
+          retention-days: 7

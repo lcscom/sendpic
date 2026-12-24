@@ -751,6 +751,58 @@ def test_unstable_network(base, browser):
     assert not errs, errs
 
 
+def test_receive_survives_outage_and_card_resume(base, browser):
+    """받는 화면은 서버가 잠깐 끊겨도 목록을 유지. 멈춘 업로드는 내 전송 카드에서 이어 올림. 홈 목록은 실시간으로 바뀜"""
+    errs = []
+    shot = lambda p, n: os.environ.get("SHOTS") and p.screenshot(path=os.path.join(os.environ["SHOTS"], n + ".png"))
+    c = browser.new_context(viewport={"width": 390, "height": 800}, locale="ko-KR", service_workers="block"); pg = c.new_page()
+    pg.on("pageerror", lambda e: errs.append(str(e))); pg.on("dialog", lambda d: d.accept())
+    pg.goto(base + "/auth/kakao/login"); pg.wait_for_selector("#sendReady:not(.hide)")
+    f1 = {"name": "이어받기.txt", "mimeType": "text/plain", "buffer": b"hello" * 3000}
+    pg.set_input_files("#fileInput", [f1]); pg.wait_for_selector("#sAdd:not(.hide)", timeout=20000)
+    tid = pg.request.get(base + "/api/my").json()["items"][0]["id"]
+    # 받는 화면: 3번 연속 502 → 목록 유지 + 안내 → 복구되면 안내 사라짐
+    g = browser.new_context(viewport={"width": 390, "height": 800}, locale="ko-KR", service_workers="block").new_page()
+    g.on("pageerror", lambda e: errs.append(str(e))); g.goto(base + "/r/" + tid); g.wait_for_selector('#rFiles :text("이어받기.txt")')
+    n = [0]
+
+    def bad(r):
+        n[0] += 1
+        r.fulfill(status=502, body="bad gateway") if n[0] <= 3 else r.continue_()
+    g.route("**/api/r/" + tid, bad)
+    g.wait_for_selector('#rNote:has-text("다시 확인하는 중")', timeout=20000)
+    assert g.locator('#rFiles :text("이어받기.txt")').count() >= 1 and "받을 수 없는" not in g.inner_text("#rTitle"); shot(g, "outage")
+    g.wait_for_function("() => !/다시 확인하는 중/.test(document.querySelector('#rNote').textContent)", timeout=20000)
+    # 홈: 누가 받으면 새로고침 없이 목록이 바뀜
+    pg.goto(base + "/"); card = '.mcard[data-id="%s"]' % tid; pg.wait_for_selector(card); pg.wait_for_timeout(800)
+    assert "0번 받음" in pg.inner_text(card)
+    g.evaluate("u=>fetch(u).then(r=>r.arrayBuffer())", g.get_attribute('#rFiles a[href^="/d/"]', "href"))
+    pg.wait_for_function("s => /1번 받음/.test(document.querySelector(s).textContent)", arg=card, timeout=10000)
+    # 업로드 도중 화면을 닫음 → 카드에 멈춤 표시 → 이어서 올리기
+    pg.route("**/chunks/*", lambda r: r.abort())
+    stopf = os.path.join(tempfile.mkdtemp(), "멈춘파일.txt"); open(stopf, "wb").write(b"stop" * 5000)
+    pg.set_input_files("#fileInput", stopf)
+    pg.wait_for_selector("#sending:not(.hide)"); pg.wait_for_timeout(500); pg.unroute("**/chunks/*")
+    st = next(x for x in pg.request.get(base + "/api/my").json()["items"] if x["first"] == "멈춘파일.txt")
+    def stale(r):                                   # 1분 넘게 조용한 것처럼
+        d = r.fetch().json(); [x.update(live=False) for x in d["items"] if "live" in x]; r.fulfill(json=d)
+    pg.route("**/api/my", stale); pg.goto(base + "/"); sc = '.mcard[data-id="%s"]' % st["id"]; pg.wait_for_selector(sc + ' [data-a="resume"]')
+    assert "0%에서 멈춤" in pg.inner_text(sc)
+    pg.evaluate("s => document.querySelector(s).scrollIntoView()", sc); shot(pg, "stalled")
+    pg.click(sc + ' [data-a="resume"]'); pg.wait_for_selector("#rsGo"); assert "멈춘파일.txt" in pg.inner_text(".rs-n"); _axe(pg, "이어서 올리기"); shot(pg, "resume")
+    pg.click("#rsX")
+    with pg.expect_file_chooser() as fc:
+        pg.click(sc + ' [data-a="resume"]'); pg.click("#rsGo")
+    fc.value.set_files([{"name": "다른.txt", "mimeType": "text/plain", "buffer": b"x"}])
+    pg.wait_for_selector('#toast:has-text("처음 고른 파일과 달라요")')
+    with pg.expect_file_chooser() as fc:
+        pg.click(sc + ' [data-a="resume"]'); pg.click("#rsGo")
+    fc.value.set_files(stopf); pg.wait_for_selector("#sAdd:not(.hide)", timeout=20000)
+    assert pg.request.get(base + "/api/r/" + st["id"]).json()["status"] == "ready"
+    c.close(); g.context.close()
+    assert not errs, errs
+
+
 def test_zz_leave_account(base, browser):
     """회원 탈퇴: 확인을 체크해야 눌리고, 탈퇴하면 로그아웃되고 파일이 사라짐. 개인정보처리방침에서도 바로 감"""
     c = _ctx(browser, "ko-KR", "phone"); pg = c.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))

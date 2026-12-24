@@ -228,3 +228,58 @@ def test_garbage_input_never_500(mod):
         mod.q("DELETE FROM requests WHERE id=?", (rid,))
     mod._fails.clear(); mod._locks.clear()
     assert not broken, broken
+
+
+def test_disk_reservation(user, mod, monkeypatch):
+    """올리는 중인 전송이 앞으로 쓸 양까지 빼고 받음 → 여럿이 동시에 올려도 디스크가 넘치지 않음"""
+    base = mod.free_space()
+    t = make(user, [{"name": "a.bin", "size": 20 * MB, "chunk_size": MB}])
+    due = lambda: mod.q("SELECT SUM(f.size-f.received) s FROM files f JOIN transfers t ON t.id=f.tid WHERE t.id=? AND t.status='uploading'", (t["id"],), one=True)["s"]
+    assert due() == 20 * MB and base - mod.free_space() > 15 * MB
+    user.put(f"/api/transfers/{t['id']}/files/{t['files'][0]['id']}/chunks/0", content=b"x" * MB); assert due() == 19 * MB
+    monkeypatch.setattr(mod, "MIN_FREE", mod.free_space() - 5 * MB)
+    assert user.post("/api/transfers", json={"files": [{"name": "b", "size": 9 * MB}]}).status_code == 507
+    mod.delete_transfer(t["id"])
+
+
+def test_corrupt_chunk_not_recorded(user, anon, mod):
+    import hashlib
+    d = b"k" * (3 * MB); t = make(user, [{"name": "a.bin", "size": len(d), "chunk_size": 4 * MB}]); fid = t["files"][0]["id"]
+    u, h = f"/api/transfers/{t['id']}/files/{fid}/chunks/0", {"X-Chunk-SHA256": hashlib.sha256(d).hexdigest()}
+    assert user.put(u, content=b"z" * len(d), headers=h).status_code == 422
+    assert mod.q("SELECT contig, received FROM files WHERE id=?", (fid,), one=True)["received"] == 0
+    assert user.put(u, content=d, headers=h).status_code == 200
+    assert user.put(u, content=b"z" * len(d)).status_code == 200                    # 이미 받은 조각은 덮어쓰지 않음
+    user.post(f"/api/transfers/{t['id']}/complete"); assert anon.get(f"/d/{t['id']}/{fid}").content == d
+
+
+def test_resume_from_card(user, mod):
+    t = make(user, [{"name": "a.txt", "size": 3, "fp": "fa"}]); upload_all(user, t, [b"aaa"]); tid = t["id"]
+    user.post(f"/api/transfers/{tid}/files", json={"files": [{"name": "b.bin", "size": 2 * MB, "chunk_size": MB, "fp": "fb"}]})
+    m = next(x for x in user.get("/api/my").json()["items"] if x["id"] == tid)
+    assert m["status"] == "uploading" and m["live"] and m["left"] == ["b.bin"]
+    r = user.post("/api/transfers/resumable", json={"fps": ["zz"], "tid": tid}).json()
+    assert r == {"found": False, "left": ["b.bin"]}
+    for body in ({"fps": ["fb", "zz"], "tid": tid}, {"fps": ["fb"]}):                # 다른 파일이 섞여도, 새로 보내기에서 골라도
+        r = user.post("/api/transfers/resumable", json=body).json()
+        assert r["found"] and r["id"] == tid and [f["fp"] for f in r["files"]] == ["fb"] and r["total"] == 2 * MB
+    mod.delete_transfer(tid)
+
+
+def test_limited_transfer_not_direct(user, mod):
+    """받기 횟수를 정한 전송은 기기끼리 직접 보내지 않음 (횟수를 셀 수 없음)"""
+    for dl, want in ((0, True), (1, False)):
+        t = make(user, [{"name": "a.bin", "size": 5}], max_downloads=dl)
+        with user.websocket_connect("/ws?device=PC") as me, TestClient(mod.app) as g:
+            me.send_json({"type": "watch", "tid": t["id"]}); me.send_json({"type": "ping"})
+            while me.receive_json()["type"] != "pong":
+                pass
+            with g.websocket_connect(f"/ws?device=iPhone&tid={t['id']}") as w:
+                w.send_json({"type": "ping"})
+                while w.receive_json()["type"] != "pong":
+                    pass
+                me.send_json({"type": "ping"}); got = []
+                while (m := me.receive_json())["type"] != "pong":
+                    got.append(m["type"])
+        assert ("waiting" in got) is want, (dl, got)
+        mod.delete_transfer(t["id"])

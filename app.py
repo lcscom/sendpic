@@ -13,6 +13,7 @@
 - Send/SkySend   : 다운로드 횟수 제한, 보낸 사람 삭제, 내 전송 기록
 """
 import asyncio
+import itertools
 import base64
 import hashlib
 import hmac
@@ -1448,7 +1449,7 @@ async def create_transfer(req: Request):
         return res
     rate_check(u)
     if body.get("text") is not None:
-        return create_text(u, body)
+        return await create_text(u, body)
     files = files_of(body)
     if not files or len(files) > MAX_FILES:
         raise HTTPException(400, f"파일은 1~{MAX_FILES}개까지 보낼 수 있습니다.")
@@ -1457,7 +1458,7 @@ async def create_transfer(req: Request):
     if is_big(total):
         ttl = min(ttl, BIG_TTL)
     max_dl = max(0, min(num(body.get("max_downloads")), 100))
-    pw_hash, pw_salt = password_of(body)
+    pw_hash, pw_salt = await password_of(body)
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
     q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,pw_hash,pw_salt,big_since,note,store_id,one_device,ttl,cid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1486,13 +1487,20 @@ def note_of(body):
     return n or None
 
 
-def password_of(body):
+async def password_of(body):
     pw = str(body.get("password") or "")
     if not pw:
         return None, None
     if not 4 <= len(pw) <= 64:
         raise HTTPException(400, "비밀번호는 4~64자로 정하세요.")
-    return hash_pw(pw)
+    return await asyncio.to_thread(hash_pw, pw)     # 일부러 느린 계산(scrypt) → 다른 요청을 막지 않게
+
+
+def free_space() -> int:
+    """지금 남은 디스크에서, 올리는 중인 파일이 앞으로 더 쓸 양을 뺀 값 (미리 잡은 크기는 희소 파일이라 남은 용량에 안 보임)"""
+    due = q("""SELECT COALESCE(SUM(f.size-f.received),0) s FROM files f JOIN transfers t ON t.id=f.tid
+               WHERE t.status='uploading' AND f.received<f.size""", one=True)["s"]
+    return shutil.disk_usage(FILES_DIR).free - due
 
 
 def check_space(u, files):
@@ -1513,7 +1521,7 @@ def check_space(u, files):
     if used + total > USER_QUOTA:
         raise HTTPException(413, f"보관 용량 한도({USER_QUOTA / 1024**3:g}GB)를 넘어요. 지금 {used / 1024**3:.1f}GB 사용 중이에요. "
                                  "내 전송에서 다 받은 전송을 지우세요.")
-    if shutil.disk_usage(FILES_DIR).free - total < MIN_FREE:
+    if free_space() - total < MIN_FREE:
         raise HTTPException(507, "서버 저장 공간이 부족합니다.")
     return total
 
@@ -1566,7 +1574,7 @@ async def add_files(tid: str, req: Request):
 TEXT_MAX = 100_000
 
 
-def create_text(u, body):
+async def create_text(u, body):
     """텍스트·링크 보내기 (airbridge의 클립보드 공유를 번호 방식으로)"""
     text = str(body.get("text") or "")
     if not text.strip():
@@ -1577,7 +1585,7 @@ def create_text(u, body):
     max_dl = max(0, min(num(body.get("max_downloads")), 100))
     now = int(time.time())
     tid = secrets.token_urlsafe(16)
-    pw_hash, pw_salt = password_of(body)
+    pw_hash, pw_salt = await password_of(body)
     q("INSERT INTO transfers(id,owner,created,expires,status,total,max_dl,kind,text,pw_hash,pw_salt,scan,one_device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
       (tid, u["kakao_id"], now, now + ttl, "ready", len(text.encode()), max_dl, "text", text, pw_hash, pw_salt,
        "clean" if CLAMD else "", 1 if body.get("one_device") else 0))
@@ -1594,20 +1602,30 @@ def create_text(u, body):
 async def find_resumable(req: Request):
     """같은 파일들(지문 일치)을 다시 고르면, 끊긴 업로드를 찾아 이어 올린다 (새로고침·앱 종료 대비)"""
     u = require_user(req)
-    fps = sorted(str(x) for x in items_of((await body_of(req)).get("fps")))
-    if not fps or "" in fps:
+    b = await body_of(req)
+    fps = sorted(str(x) for x in items_of(b.get("fps")))
+    only = str(b.get("tid") or "")           # 내 전송 카드에서 고른 전송. 그때는 남은 파일이 다 들어 있기만 하면 됨
+    if not fps or (not only and "" in fps):
         return {"found": False}
     now = int(time.time())
-    for t in q("SELECT * FROM transfers WHERE owner=? AND status='uploading' AND kind='files' AND expires>? "
-               "ORDER BY created DESC LIMIT 20", (u["kakao_id"], now)):
+    for t in q("SELECT * FROM transfers WHERE owner=? AND status='uploading' AND kind='files' AND expires>? AND (?='' OR id=?) "
+               "ORDER BY created DESC LIMIT 20", (u["kakao_id"], now, only, only)):
         fs = q("SELECT * FROM files WHERE tid=? ORDER BY id", (t["id"],))
-        if sorted(f["fp"] for f in fs) != fps:
-            continue
+        left = [f for f in fs if f["contig"] < f["size"]]
+        if only:
+            if any(f["fp"] not in fps for f in left):
+                return {"found": False, "left": [f["name"] for f in left if f["fp"] not in fps][:3]}
+            fs = left
+        elif sorted(f["fp"] for f in fs) != fps:
+            if not left or sorted(f["fp"] for f in left) != fps:
+                continue
+            fs = left                        # 보낸 전송에 더하다 멈춘 파일만 다시 고른 경우
         q("UPDATE transfers SET up_at=? WHERE id=?", (now, t["id"]))   # 미완료 정리 시계 다시 시작
         out = [{"id": f["id"], "fp": f["fp"], "chunk_size": f["chunk_size"] or CHUNK_SIZE,
                 "chunks": [r["idx"] for r in q("SELECT idx FROM chunks WHERE fid=?", (f["id"],))]} for f in fs]
         res = {"found": True, "id": t["id"], "link": f"{BASE_URL}/r/{t['id']}", "expires": t["expires"],
-               "received": sum(f["received"] for f in fs), "total": t["total"], "files": out}
+               "received": sum(f["received"] for f in fs), "total": sum(f["size"] for f in fs), "files": out,
+               "locked": bool(t["pw_hash"]), "big": is_big(t["total"])}
         res.update(issue_pin(t["id"]))
         return res
     return {"found": False}
@@ -1654,28 +1672,44 @@ async def put_chunk(tid: str, fid: int, idx: int, req: Request):
     if idx < 0 or idx >= count:
         raise HTTPException(400, "잘못된 조각 번호")
     expect = min(cs, f["size"] - idx * cs)
-    body = bytearray()
-    async for part in req.stream():
-        body += part
-        if len(body) > expect:
-            raise HTTPException(413, "조각 크기 초과")
-    if len(body) != expect:
-        raise HTTPException(400, f"조각 크기가 맞지 않습니다 ({len(body)}/{expect})")
+    # 이미 받은 조각: 응답만 끊겨 다시 온 것. 받는 중인 사람이 있을 수 있어 다시 쓰지 않고 흘려버림
+    if f["contig"] >= f["size"] or q("SELECT 1 FROM chunks WHERE fid=? AND idx=?", (fid, idx), one=True):
+        async for _ in req.stream():
+            pass
+        return {"received": f["received"], "contig": f["contig"]}
+    # 조각을 메모리에 모으지 않고 1MB 씩 제자리에 씀 (여럿이 큰 파일을 올려도 메모리가 늘지 않음).
+    # 다 쓰고 크기·해시가 맞을 때만 '받은 조각'으로 기록하므로, 중간에 끊기거나 깨진 조각은 아무도 읽지 않음
+    got, h, buf, base = 0, hashlib.sha256(), bytearray(), idx * cs
     want = (req.headers.get("x-chunk-sha256") or "").lower()
-    if want:   # 보내는 쪽이 계산한 해시와 비교 → 전송 중 손상되면 저장하지 않고 다시 받음
-        got = await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
-        if not hmac.compare_digest(got, want):
-            raise HTTPException(422, "조각이 전송 중 손상되었어요. 다시 보낼게요.")
-    if f["contig"] >= f["size"]:     # 이미 다 받은 파일: 응답만 끊겨 다시 온 조각. 받는 중인 사람이 있을 수 있어 다시 쓰지 않음
-        return {"received": f["size"], "contig": f["size"]}
+
+    async def flush():
+        nonlocal buf
+        data, buf = buf, bytearray()
+
+        def work():
+            _pwrite(fpath(fid), data, base + got - len(data))
+            if want:
+                h.update(data)
+        await asyncio.to_thread(work)
     try:
-        await asyncio.to_thread(_pwrite, fpath(fid), body, idx * cs)
+        async for part in req.stream():
+            got += len(part)
+            if got > expect:
+                raise HTTPException(413, "조각 크기 초과")
+            buf += part
+            if len(buf) >= 1 << 20:
+                await flush()
+        if got != expect:
+            raise HTTPException(400, f"조각 크기가 맞지 않습니다 ({got}/{expect})")
+        if buf:
+            await flush()
     except FileNotFoundError:
         raise HTTPException(404, "파일을 찾을 수 없습니다.")
     except OSError as e:
         print("write error:", fid, e)
         raise HTTPException(507, "서버 저장 공간이 부족합니다.")
-    # 디스크 쓰기는 별도 스레드 → 동시 요청이 서로 막지 않음
+    if want and not hmac.compare_digest(h.hexdigest(), want):   # 전송 중 손상되면 기록하지 않고 다시 받음
+        raise HTTPException(422, "조각이 전송 중 손상되었어요. 다시 보낼게요.")
     q("INSERT OR REPLACE INTO chunks(fid,idx,len) VALUES(?,?,?)", (fid, idx, expect))
     adv = _advance(fid)
     if not adv:
@@ -1808,7 +1842,7 @@ async def edit_transfer(tid: str, req: Request):
     b = await body_of(req)
     sets, args = [], []
     if "password" in b:                      # "" 이면 비밀번호 없앰
-        h, salt = password_of(b)
+        h, salt = await password_of(b)
         sets += ["pw_hash=?", "pw_salt=?"]; args += [h, salt]
     if "max_downloads" in b:
         n = max(0, min(num(b.get("max_downloads")), 100))
@@ -1940,9 +1974,9 @@ def remove(tid: str, req: Request):
 def my(req: Request):
     u = require_user(req)
     out = []
-    for t in q("SELECT * FROM transfers WHERE owner=? AND expires>=? ORDER BY created DESC LIMIT 50",
+    for t in q("SELECT * FROM transfers WHERE owner=? AND expires>=? ORDER BY created DESC LIMIT 300",
                (u["kakao_id"], int(time.time()))):
-        fs = q("SELECT id,name,size,contig,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
+        fs = q("SELECT id,name,size,contig,received,downloads FROM files WHERE tid=? ORDER BY id", (t["id"],))
         last = q("SELECT at, device FROM events WHERE tid=? AND state='done' ORDER BY id DESC LIMIT 1", (t["id"],), one=True)
         out.append({"id": t["id"], "status": t["status"], "created": t["created"], "expires": t["expires"], "kind": t["kind"],
                     "premium": bool(t["premium"]), "big": is_big(t["total"]),
@@ -1950,12 +1984,20 @@ def my(req: Request):
                     "total": t["total"], "max_downloads": t["max_dl"], "count": len(fs),
                     "first": fs[0]["name"] if fs else "", "downloads": max([f["downloads"] for f in fs] or [0]),
                     # 내 전송 목록에 보일 사진 썸네일 (최대 3장, 다 올라온 사진·동영상만)
-                    "thumbs": [f["id"] for f in fs if t["kind"] == "files" and f["contig"] >= f["size"] and _thumbable(f)][:3],
+                    "thumbs": list(itertools.islice((f["id"] for f in fs if t["kind"] == "files" and f["contig"] >= f["size"] and _thumbable(f)), 3)),
                     "replies": [dict(text=r["name"], device=r["device"], at=r["at"]) for r in
                                 q("SELECT name, device, at FROM events WHERE tid=? AND kind='reply' ORDER BY id DESC LIMIT 3", (t["id"],))],
                     "from_name": t["from_name"], "via_req": bool(t["via_req"]), "one_device": bool(t["one_device"]),
-                    "device_used": bool(t["dev_lock"]), "locked": bool(t["pw_hash"]), "note": t["note"]})
+                    "device_used": bool(t["dev_lock"]), "locked": bool(t["pw_hash"]), "note": t["note"],
+                    **(_left_of(t, fs) if t["status"] == "uploading" else {})})
     return nocache(JSONResponse({"items": out}))
+
+
+def _left_of(t, fs):
+    """덜 올라온 전송: 얼마나 올라왔는지, 지금 올리는 중인지, 다시 골라야 할 파일"""
+    left = [f for f in fs if f["contig"] < f["size"]]
+    return {"pct": sum(f["received"] for f in fs) * 100 // max(1, sum(f["size"] for f in fs)),
+            "live": max(t["up_at"], t["created"]) > time.time() - 60, "left": [f["name"] for f in left][:3], "left_n": len(left)}
 
 
 # ---------------------------------------------------------------- 받기 (로그인 불필요)
@@ -2074,11 +2116,18 @@ def who_of(req: Request) -> str:
 
 
 async def notify(tid, payload):
-    for ws in list(_watchers.get(tid, ())):
+    """보낸 사람의 열린 화면에 실시간으로: 그 전송 화면과, 홈을 열어 둔 화면(내 전송 목록이 바로 바뀌게)"""
+    seen, msg = _watchers.get(tid, set()), json.dumps(payload)
+    for ws in list(seen):
         try:
-            await ws.send_text(json.dumps(payload))
+            await ws.send_text(msg)
         except Exception:
             _watchers.get(tid, set()).discard(ws)
+    o = q("SELECT owner FROM transfers WHERE id=?", (tid,), one=True)
+    if o:
+        for p in list(_peers.values()):
+            if p["owner"] == o["owner"] and not p["tid"] and p["ws"] not in seen:
+                await _send(p, payload)
 
 
 # ---------------------------------------------------------------- 외부 저장소 (Cloudflare R2 · AWS S3)
@@ -3982,6 +4031,7 @@ async def after_ready(tid):
     n = q("SELECT COUNT(*) c FROM files WHERE tid=?", (tid,), one=True)["c"]
     q("UPDATE requests SET uploads=uploads+1 WHERE id=?", (t["via_req"],))
     bump_user(t["owner"], inbox=1)
+    await notify(tid, {"type": "mine", "tid": tid})
     try:
         if t["from_name"]:
             await push_user(t["owner"], "{name}님이 파일 요청함에 {n}개를 올렸어요", tid, name=t["from_name"], n=n)
@@ -4478,8 +4528,8 @@ async def ws_signal(ws: WebSocket):
         tid = ""
     if tid:
         _t = q("SELECT * FROM transfers WHERE id=?", (tid,), one=True)
-        if not _t or not unlocked(_t, ws.cookies) or (CLAMD and _t["scan"] == "infected") or not device_ok(_t, ws):
-            tid = ""   # 비밀번호를 풀지 않은 받는 사람에게는 직접 전송하지 않음
+        if not _t or not unlocked(_t, ws.cookies) or (CLAMD and _t["scan"] == "infected") or not device_ok(_t, ws) or _t["max_dl"]:
+            tid = ""   # 비밀번호를 풀지 않았거나, 받기 횟수를 세야 하는 전송은 기기끼리 직접 보내지 않음
     # 주변 기기 목록에는 카카오 닉네임을 쓰지 않음 (같은 통신사 공인 IP 를 쓰는 낯선 사람에게 이름이 보이지 않게)
     fmt_, adj_, noun_ = ALIAS_WORDS.get(req_lang(ws), ALIAS_WORDS["en"])
     alias = fmt_.format(a=secrets.choice(adj_), n=secrets.choice(noun_))

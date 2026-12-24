@@ -6,6 +6,7 @@
   var P2P_MAX = 1024 * 1024 * 1024;  // 직접 전송은 받는 기기 메모리에 모으므로 1GB까지
   var CHUNK = 8 * 1024 * 1024;        // 서버가 정해 주는 조각 크기의 기본값 (Cloudflare 100MB 제한 이하)
   var IS_MOBILE = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  var P2P_IN_MAX = IS_MOBILE ? (navigator.deviceMemory >= 6 ? 700 : 300) * 1024 * 1024 : P2P_MAX;
   var PAR_MAX = IS_MOBILE ? 4 : 6;    // 동시에 올리는 조각 수 상한 (휴대폰은 메모리 고려)
   var PAR_START = IS_MOBILE ? 2 : 3;
   // 파일 크기별 조각 크기: 큰 파일일수록 크게 (요청 수·왕복 감소). 휴대폰은 메모리를 고려해 8MB까지
@@ -467,8 +468,11 @@
 
   // ---------------------------------------------------------- 받기 화면
   var recvData = null, recvTimer = null, p2pGot = {}, p2pActive = false;
+  var recvFail = 0;
   function loadReceive() {
+    clearTimeout(recvTimer);
     api("GET", "/api/r/" + RECV_TID).then(function (d) {
+      if (recvFail) { recvFail = 0; if (!p2pActive) note($("rNote"), "", ""); }
       recvData = d; renderReceive(); loadAd($("adRecv"), RECV_TID); replyPaint(d);
       clearTimeout(recvTimer);
       // 올리는 중·검사 중이면 2초, 준비된 뒤에도 8초마다 확인 (보낸 사람이 파일을 더 보낼 수 있음). 숨겨진 탭에서는 쉼
@@ -477,12 +481,21 @@
         loadReceive();
       }, d.status !== "ready" || d.scan === "pending" || d.scan === "" ? 2000 : 8000);
     }).catch(function (e) {
+      // 잠깐 끊긴 것(망·서버 재시작)이면 보던 목록을 그대로 두고 다시 확인. 정말 없어졌을 때만 '받을 수 없음'
+      if (!e.status || e.status >= 500 || e.status === 429 || e.status === 408) {
+        recvFail++;
+        if (recvFail > 1 || !recvData) note($("rNote"), T("연결이 잠깐 끊겼어요. 다시 확인하는 중이에요."), "");
+        recvTimer = setTimeout(loadReceive, Math.min(20000, 1500 * Math.pow(1.7, Math.min(recvFail, 6))));
+        return;
+      }
+      recvData = null;
       show($("rSkel"), false);
       $("rTitle").textContent = T("받을 수 없는 파일이에요");
       $("rSub").textContent = e.status === 404 ? T("보관 기간이 끝났거나 보낸 사람이 삭제했어요.") : e.message;
       show($("rAll"), false); $("rFiles").innerHTML = "";
     });
   }
+  if (RECV_TID) window.addEventListener("online", function () { if (recvFail) loadReceive(); });
   function note(el, msg, cls) { el.className = "note " + (cls || ""); el.textContent = msg; show(el, !!msg); }
   // 보낸 사람에게 한마디 (받는 사람만, 시간당 3번)
   function replyPaint(d) {
@@ -1137,6 +1150,25 @@
     api("POST", "/api/transfers/" + tid + "/files", { files: meta }).then(function (r) { enterSending(r, items, false); })
       .catch(function (e) { toast(e.message); });
   }
+  // 멈춘 전송 이어 올리기 (내 전송 카드에서). '빠르게'로 줄여 보낸 사진이면 같은 방법으로 줄여서 다시 맞춰 봄
+  var resumeTarget = null;
+  $("resumeInput").addEventListener("change", function () {
+    var items = plainItems(this.files), tid = resumeTarget; this.value = "";
+    if (!items.length || !tid) return;
+    function attempt(list) {
+      var by = {}, fps = list.map(function (x) { var k = fingerprint(x.file, x.path, chunkSizeFor(x.file.size)); by[k] = x; return k; });
+      return api("POST", "/api/transfers/resumable", { fps: fps, tid: tid }).then(function (r) {
+        if (r.found) enterSending(r, r.files.map(function (f) { return by[f.fp]; }), true);
+        return r;
+      });
+    }
+    attempt(items).then(function (r) {
+      if (r.found) return r;
+      return Promise.all(items.map(function (x) { return shrinkOne(x.file, 2560).then(function (f) { return { file: f, path: x.path }; }); })).then(attempt);
+    }).then(function (r) {
+      if (!r.found) toast(r.left && r.left.length ? T("처음 고른 파일과 달라요. {name} 파일을 골라 주세요.", { name: r.left[0] }) : T("이어 올릴 전송이 없어요. 새로 보내 주세요."), "warn");
+    }).catch(function (e) { toast(e.message); });
+  });
   $("sAdd").onclick = function () { addTarget = S.id; $("addInput").click(); };
   $("addInput").addEventListener("change", function () {
     if (this.files.length && addTarget) addFiles(addTarget, plainItems(this.files));
@@ -1601,7 +1633,7 @@
         var thumb = t.thumbs && t.thumbs.length ? '<span class="mthumb stack' + Math.min(t.thumbs.length, 3) + '">' + t.thumbs.map(function (fid) {
           return '<img src="/t/' + t.id + "/" + fid + '?s=240" alt="" loading="lazy">'; }).join("") + "</span>"
           : '<span class="mthumb">' + (t.kind === "text" ? '<span class="ext k-txt">txt</span>' : extTag(t.first)) + "</span>";
-        var badge = (!ready ? '<span class="mbadge warn">' + T("올리다 멈춤") + "</span>" : t.premium ? '<span class="mbadge">' + T("{n}일 보관", { n: C.premiumDays }) + "</span>"
+        var badge = (!ready ? '<span class="mbadge' + (t.live ? "" : " warn") + '">' + (t.live ? T("올리는 중 {pct}%", { pct: t.pct }) : T("{pct}%에서 멈춤", { pct: t.pct })) + "</span>" : t.premium ? '<span class="mbadge">' + T("{n}일 보관", { n: C.premiumDays }) + "</span>"
           : t.big ? '<span class="mbadge warn">' + T("하루 안에 삭제") + "</span>" : "") +
           (t.via_req ? '<span class="mbadge req">' + esc(T("{name}님이 올림", { name: t.from_name || T("누군가") })) + "</span>" : "") +
           (t.one_device ? '<span class="mbadge">' + T("한 기기에서만") + "</span>" : "") +
@@ -1611,9 +1643,9 @@
         return '<li class="mcard" data-id="' + t.id + '">' + (mineSel ? '<button class="ck' + (mineSel[t.id] ? " on" : "") + '" type="button" role="checkbox" aria-checked="' +
           (mineSel[t.id] ? "true" : "false") + '" aria-label="' + esc(T("{name} 고르기", { name: name })) + '" data-a="sel"></button>' : "") + thumb + '<div class="mbody"><div class="mt">' +
           esc(t.kind === "text" ? T("텍스트") : t.first + (t.count > 1 ? " " + T("외 {n}개", { n: t.count - 1 }) : "")) + "</div>" +
-          '<div class="ms">' + (t.kind === "text" ? "" : size(t.total) + " · ") + (ready ? esc(until(t.expires)) : "") + "</div>" +
-          '<div class="ms">' + dl + (t.last_at ? " · " + T("최근 {device} {time}", { device: esc(T(t.last_device)), time: hm(t.last_at) }) : "") + "</div>" + badge + "</div>" +
-          '<div class="mact">' + (ready ? '<button class="chip acc" data-a="pin">' + T("번호 받기") + "</button>" + (t.kind === "files" ? '<button class="chip" data-a="add">+ ' + T("파일 추가") + "</button>" : "") : "") +
+          '<div class="ms">' + (t.kind === "text" ? "" : size(t.total) + (ready ? " · " : "")) + (ready ? esc(until(t.expires)) : "") + "</div>" +
+          '<div class="ms">' + (ready || t.downloads ? dl : "") + (t.last_at ? " · " + T("최근 {device} {time}", { device: esc(T(t.last_device)), time: hm(t.last_at) }) : "") + "</div>" + badge + "</div>" +
+          '<div class="mact">' + (ready ? '<button class="chip acc" data-a="pin">' + T("번호 받기") + "</button>" + (t.kind === "files" ? '<button class="chip" data-a="add">+ ' + T("파일 추가") + "</button>" : "") : !t.live && !t.via_req ? '<button class="chip acc" data-a="resume">' + T("이어서 올리기") + "</button>" : "") +
           '<button class="more" data-a="more" aria-label="' + esc(T("더 보기")) + '"><i></i><i></i><i></i></button></div>' +
           '<div class="livepin" aria-live="polite"></div></li>';
       }).join("");
@@ -1751,13 +1783,19 @@
         .catch(function (er) { toast(er.message); });
     }
     if (a === "add") { addTarget = id; $("addInput").click(); }
+    if (a === "resume") {
+      var u = mineItems[id] || {}, names = (u.left || []).join(", ") + (u.left_n > 3 ? " " + T("외 {n}개", { n: u.left_n - 3 }) : "");
+      openSheet("<h3>" + T("이어서 올리기") + '</h3><p class="sub">' + T("덜 올라온 파일을 다시 고르면 남은 부분만 올려요.") + '</p><p class="rs-n">' + esc(names) + '</p><div class="row"><button class="btn ghost" id="rsX">' + T("닫기") + '</button><button class="btn primary" id="rsGo">' + T("파일 고르기") + "</button></div>");
+      $("rsX").onclick = closeSheet;
+      $("rsGo").onclick = function () { resumeTarget = id; closeSheet(); $("resumeInput").click(); };
+    }
     if (a === "ext") keepLonger(id, function () { loadMine(); });
     if (a === "log") api("GET", "/api/transfers/" + id + "/events").then(function (r) {
       openSheet("<h3>" + T("받은 기록") + "</h3>" + (r.events.length ? '<ul class="log">' + r.events.map(function (e) { return logLine(e, false); }).join("") + "</ul>"
         : '<p class="sub">' + T("아직 아무도 받지 않았어요.") + "</p>") + '<div class="row"><button class="btn ghost" id="shClose2">' + T("닫기") + "</button></div>");
       $("shClose2").onclick = closeSheet;
     }).catch(function (er) { toast(er.message); });
-    if (a === "del" && confirm(T("이 전송을 삭제할까요?"))) api("DELETE", "/api/transfers/" + id).then(loadMine);
+    if (a === "del" && confirm(T("이 전송을 삭제할까요?"))) api("DELETE", "/api/transfers/" + id).then(loadMine).catch(function (er) { toast(er.message); });
     if (a === "pin") api("POST", "/api/transfers/" + id + "/pin").then(function (r) {
       var sp = li.querySelector(".livepin"), left = r.pin_ttl;
       clearInterval(sp._iv);
@@ -1959,7 +1997,7 @@
     try { if (ws) { ws.onclose = null; ws.close(); } } catch (x) { }
     clearInterval(pingT); wsConnect();
   }
-  function wsSend(o) { var s = JSON.stringify(o); if (ws && ws.readyState === 1) ws.send(s); else wsQueue.push(s); }
+  function wsSend(o) { var s = JSON.stringify(o); if (ws && ws.readyState === 1) ws.send(s); else { wsQueue.push(s); if (wsQueue.length > 40) wsQueue.shift(); } }
   function renderPeers() {
     $("peers").innerHTML = peers.map(function (p) {
       var mob = /iPhone|iPad|Android|Tablet|태블릿/.test(p.device);
@@ -2069,8 +2107,22 @@
       if (navigator.vibrate) { try { navigator.vibrate(40); } catch (x) { } }
     }
   }
+  // 홈을 보고 있을 때만 내 전송 목록을 새로 그림 (연달아 와도 한 번)
+  var mineT = null;
+  function mineSoon() {
+    clearTimeout(mineT);
+    mineT = setTimeout(function () {
+      if (me && !S && !RECV_TID && !document.hidden && $("home").className.indexOf("hide") < 0 && !document.querySelector("#mine .pinned")) loadMine();
+    }, 700);
+  }
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) mineSoon(); });
   function onSignal(m) {
-    if (m.type === "dl") { addLog(m); return; }
+    if (m.type === "mine") { mineSoon(); return; }
+    if (m.type === "dl") {
+      if (S && S.id === m.tid) addLog(m);
+      else if (!RECV_TID) { if (m.state === "done") toast(T("{device}에서 {name} 받았어요", { device: T(m.device), name: m.name }), "ok"); mineSoon(); }
+      return;
+    }
     if (m.type === "reply") {
       if (S && m.tid === S.id) { show($("sLogPanel"), true); $("sLog").insertAdjacentHTML("afterbegin", logLine({ kind: "reply", device: m.device, name: m.text, at: m.at }, true)); }
       toast(T("{device}의 답장: {text}", { device: T(m.device), text: m.text }), "ok");
@@ -2217,7 +2269,10 @@
   // 받는 쪽
   function onRequest(m) {
     if (!HAS_RTC) { wsSend({ type: "decline", to: m.from, sid: m.sid, reason: T("상대 브라우저가 바로 받기를 지원하지 않아요") }); return; }
-    var total = 0; m.files.forEach(function (f) { total += f.size; });
+    if (!Array.isArray(m.files) || !m.files.length) return;
+    var total = 0; m.files.forEach(function (f) { total += +f.size || 0; });
+    // 직접 받기는 메모리에 모았다가 저장 → 큰 파일이면 휴대폰 화면이 꺼질 수 있어 서버로 받음
+    if (total > P2P_IN_MAX) { wsSend({ type: "decline", to: m.from, sid: m.sid, reason: T("상대 기기의 메모리가 부족해요. 번호로 보내세요.") }); return; }
     var ss = { sid: m.sid, peer: m.from, ended: false, total: total };
     sessions[m.sid] = ss;
     ss.fail = function (why) {
@@ -2263,6 +2318,8 @@
         var m = JSON.parse(e.data);
         if (m.t === "h") cur = { name: m.name, size: m.size, type: m.type, parts: [] };
         else if (m.t === "e" && cur) {
+          var n = 0; cur.parts.forEach(function (x) { n += x.byteLength; });
+          if (n !== cur.size) { clearInterval(watch); ss.fail(T("바로 받기가 끊겼어요")); return; }     // 빠진 부분이 있으면 온전한 파일인 척 저장하지 않음
           results.push({ name: cur.name, size: cur.size, blob: new Blob(cur.parts, { type: cur.type || "application/octet-stream" }) });
           p2pGot[cur.name + "|" + cur.size] = true; cur = null; prog();
         } else if (m.t === "fin") {

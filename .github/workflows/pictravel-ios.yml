@@ -14,7 +14,9 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-latest(arm64) 러너는 15분 대기 후 취소가 4번 연속이라, 같은 GitHub-hosted macOS 26 +
+    # Xcode 26.6 이면서 대기열이 거의 없는 Intel 러너(macos-26-intel)로 빌드한다.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

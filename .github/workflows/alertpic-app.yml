@@ -15,6 +15,8 @@ env:
 jobs:
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 결과를 alertpic-app-android 브랜치에 남긴다
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +53,12 @@ jobs:
           working-directory: android
           script: |
             adb shell locksettings set-disabled false || true
-            ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true || touch failed
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w -r app.withpic.alert.test/androidx.test.runner.AndroidJUnitRunner > instrument.txt || true
+            grep -v INSTRUMENTATION_STATUS_CODE instrument.txt | head -80
+            grep -q "^OK (" instrument.txt || touch failed
+            adb exec-out screencap -p > last.png || true
             adb pull /sdcard/Android/data/app.withpic.alert/files shots || true
             adb logcat -d -s alertpic AndroidRuntime TestRunner > logcat.txt || true
             test ! -f failed
@@ -65,9 +72,21 @@ jobs:
             android/shots
             android/logcat.txt
             android/app/build/reports/androidTests
+      - name: 결과 남기기
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out" && git init -q
+          for f in android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/bundle/release/app-release.aab android/shots android/last.png android/logcat.txt android/instrument.txt; do cp -R "$GITHUB_WORKSPACE/"$f . 2>/dev/null || true; done
+          echo "run ${{ github.run_number }} / ${{ github.sha }}" > BUILD.txt
+          git add -A && git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "build ${{ github.run_number }}"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" HEAD:refs/heads/alertpic-app-android
 
   ios:
     runs-on: macos-26-intel
+    permissions:
+      contents: write   # 결과를 alertpic-app-ios 브랜치에 남긴다
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -138,3 +157,13 @@ jobs:
             ios/shots
             ios/build.log
             ios/archive.log
+      - name: 결과 남기기
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out" && git init -q
+          for f in ios/shots ios/build.log; do cp -R "$GITHUB_WORKSPACE/"$f . 2>/dev/null || true; done
+          echo "run ${{ github.run_number }} / ${{ github.sha }}" > BUILD.txt
+          git add -A && git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "build ${{ github.run_number }}"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" HEAD:refs/heads/alertpic-app-ios

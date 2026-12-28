@@ -3,5 +3,15 @@
     <style name="Theme.Alertpic" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:colorAccent">#14171F</item>
+        <item name="android:colorPrimary">#14171F</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Theme.Alertpic.Alarm" parent="Theme.Alertpic">
+        <item name="android:windowBackground">@color/alarm</item>
+        <item name="android:statusBarColor">@color/alarm</item>
+        <item name="android:navigationBarColor">@color/alarm</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

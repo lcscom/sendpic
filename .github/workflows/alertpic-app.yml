@@ -33,7 +33,8 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:bundleRelease
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:bundleRelease
+          ./gradlew --no-daemon :app:lintDebug || { grep -A4 'Error:' app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt; exit 1; }
           ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/bundle/release/*.aab
       - name: 에뮬레이터 가속 켜기
         run: |

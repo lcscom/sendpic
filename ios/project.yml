@@ -1,0 +1,58 @@
+# 알림픽 iOS 앱. 맥에서: brew install xcodegen && cd ios && xcodegen generate && open Alertpic.xcodeproj
+name: Alertpic
+options:
+  bundleIdPrefix: app.withpic
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: ko
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  Alertpic:
+    type: application
+    platform: iOS
+    sources:
+      - path: Alertpic
+    info:
+      path: Alertpic/Info.plist
+      properties:
+        CFBundleDisplayName: 알림픽
+        CFBundleName: Alertpic
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: ko
+        CFBundleLocalizations: [ko, en]
+        CFBundleURLTypes:
+          - CFBundleURLName: app.withpic.alert
+            CFBundleURLSchemes: [alertpic]
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIUserInterfaceStyle: Light
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: "그룹 채팅에 보낼 사진과 영상을 찍을 때 카메라를 사용합니다."
+        NSMicrophoneUsageDescription: "그룹 채팅에 보낼 영상을 찍을 때 소리를 함께 녹음합니다."
+        NSPhotoLibraryAddUsageDescription: "채팅에서 받은 사진과 영상을 사진 앱에 저장합니다."
+    entitlements:
+      path: Alertpic/Alertpic.entitlements
+      properties:
+        aps-environment: production
+        com.apple.developer.usernotifications.time-sensitive: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.withpic.alert
+        PRODUCT_NAME: Alertpic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    scheme: {}

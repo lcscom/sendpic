@@ -1,0 +1,11 @@
+ios/*.xcodeproj
+ios/build
+ios/Alertpic/Info.plist
+ios/Alertpic/*.entitlements
+android/**/build
+android/.gradle
+*.jks
+*.keystore
+*.p8
+.env
+key.properties

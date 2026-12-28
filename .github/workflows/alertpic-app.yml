@@ -28,7 +28,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: alertpic-debug-key-1
+          key: alertpic-debug-key-2
+      - name: 시험용 서명 키 준비
+        run: |
+          mkdir -p ~/.android
+          test -f ~/.android/debug.keystore || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -dname "CN=Alertpic Test" -keyalg RSA -keysize 2048 -validity 10000
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep SHA256:
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
       - name: APK와 AAB 빌드
         working-directory: android
         env:
@@ -137,8 +143,13 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/1-server.png
           xcrun simctl terminate "$UDID" app.withpic.alert
           xcrun simctl spawn "$UDID" defaults write app.withpic.alert server http://localhost:8099
-          xcrun simctl launch "$UDID" app.withpic.alert
-          for i in $(seq 60); do grep -q '^/state' shots/requests.txt && break; sleep 2; done; sleep 4
+          # 느린 실행기에서는 웹뷰 프로세스가 응답하지 않을 때가 있어 최대 세 번 다시 연다
+          for t in 1 2 3; do
+            xcrun simctl launch "$UDID" app.withpic.alert
+            for i in $(seq 45); do grep -q '^/state' shots/requests.txt && break 2; sleep 2; done
+            echo "다시 열기 $t"; xcrun simctl terminate "$UDID" app.withpic.alert || true; sleep 5
+          done
+          sleep 4
           xcrun simctl io "$UDID" screenshot shots/2-web.png
           xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "Alertpic"' --style compact 2>/dev/null | grep -iE "error|fail|ATS|secure" | tail -30 > shots/log.txt || true
           cat shots/requests.txt; tail -15 shots/log.txt

@@ -105,7 +105,7 @@ jobs:
           plutil -p "$APP/Info.plist" | grep -E '"CFBundle(ShortVersionString|Version|DisplayName|Name|Identifier)"' || true
           test -f "$APP/ko.lproj/InfoPlist.strings" || { echo "::error::ko.lproj/InfoPlist.strings 가 앱에 없어요"; exit 1; }
           echo "== ko.lproj/InfoPlist.strings =="
-          cat "$APP/ko.lproj/InfoPlist.strings"
+          plutil -p "$APP/ko.lproj/InfoPlist.strings"
           SHORT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
           BNO=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
           DISPLAY=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist")
@@ -113,7 +113,7 @@ jobs:
           test "$SHORT" = "$MARKETING_VERSION" || { echo "::error::CFBundleShortVersionString=$SHORT != $MARKETING_VERSION"; exit 1; }
           test "$BNO" = "$BUILD_NUMBER" || { echo "::error::CFBundleVersion=$BNO != $BUILD_NUMBER"; exit 1; }
           test "$DISPLAY" = "PicTravel" || { echo "::error::CFBundleDisplayName=$DISPLAY != PicTravel"; exit 1; }
-          grep -q '픽트래블' "$APP/ko.lproj/InfoPlist.strings" || { echo "::error::ko.lproj/InfoPlist.strings 에 픽트래블이 없어요"; exit 1; }
+          plutil -p "$APP/ko.lproj/InfoPlist.strings" | grep -q '픽트래블' || { echo "::error::ko.lproj/InfoPlist.strings 에 픽트래블이 없어요"; exit 1; }
 
       - name: ExportOptions 작성
         if: steps.sec.outputs.has == 'true'

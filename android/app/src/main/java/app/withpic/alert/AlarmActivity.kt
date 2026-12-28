@@ -21,7 +21,7 @@ import java.lang.ref.WeakReference
 
 /** 잠금 화면 위에 뜨는 긴급 알람 화면. */
 class AlarmActivity : Activity() {
-    private var tag = ""
+    private var seq = ""
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -35,7 +35,7 @@ class AlarmActivity : Activity() {
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); draw(i) }
 
     private fun draw(i: Intent) {
-        tag = i.getStringExtra("tag") ?: return finish()
+        seq = i.getStringExtra("tag") ?: return finish()
         val ack = i.getStringExtra("ack")
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
@@ -55,16 +55,16 @@ class AlarmActivity : Activity() {
                 addView(text(i.getStringExtra("title")?.removePrefix("긴급 · ") ?: "", 32f, Color.WHITE, true))
                 addView(text(i.getStringExtra("body") ?: "", 18f, Color.WHITE).apply { maxLines = 8; setPadding(0, dp(12), 0, 0) })
             }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            if (ack != null) addView(button("확인", Color.WHITE, red) { sendBroadcast(Intent(context, ActionReceiver::class.java).setAction(ActionReceiver.ACK).putExtra("tag", tag).putExtra("ack", ack)); finish() }.apply { id = View.generateViewId(); contentDescription = "확인" })
-            addView(button("열어 보기", 0xFFAD1F15.toInt(), Color.WHITE) { Alarm.stop(tag); startActivity(Intent(context, MainActivity::class.java).setAction("open.$tag").setData(i.getStringExtra("click")?.let { Uri.parse(it) }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); finish() })
-            addView(button("소리만 끄기", Color.TRANSPARENT, Color.WHITE) { Alarm.stop(tag); finish() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (ack != null) addView(button("확인", Color.WHITE, red) { sendBroadcast(Intent(context, ActionReceiver::class.java).setAction(ActionReceiver.ACK).putExtra("tag", seq).putExtra("ack", ack)); finish() }.apply { id = View.generateViewId(); contentDescription = "확인" })
+            addView(button("열어 보기", 0xFFAD1F15.toInt(), Color.WHITE) { Alarm.stop(seq); startActivity(Intent(context, MainActivity::class.java).setAction("open.$seq").setData(i.getStringExtra("click")?.let { Uri.parse(it) }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); finish() })
+            addView(button("소리만 끄기", Color.TRANSPARENT, Color.WHITE) { Alarm.stop(seq); finish() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         })
     }
 
     companion object {
         private var current: WeakReference<AlarmActivity>? = null
         /** 다른 사람이 확인했거나 해결된 알림이면 화면을 닫는다 */
-        fun closed(tag: String) { current?.get()?.let { if (it.tag == tag && !it.isFinishing) it.finish() } }
+        fun closed(tag: String) { current?.get()?.let { if (it.seq == tag && !it.isFinishing) it.finish() } }
         fun intent(c: Context, m: Msg): Intent = Intent(c, AlarmActivity::class.java).setAction("alarm.${m.tag}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
             .putExtra("tag", m.tag).putExtra("title", m.title).putExtra("body", m.body).putExtra("click", m.click).putExtra("ack", m.ack)
     }

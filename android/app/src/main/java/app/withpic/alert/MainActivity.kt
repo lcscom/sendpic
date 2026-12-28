@@ -5,9 +5,11 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
-import android.app.NotificationManager
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -40,6 +42,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -49,7 +52,11 @@ import java.security.SecureRandom
 
 /** 알림픽 화면. 서버의 웹 화면을 띄우고, 알림·로그인·파일은 폰 기능으로 처리한다. */
 class MainActivity : Activity() {
-    private lateinit var store: Store
+    private lateinit var store: UiStore
+    private var connected = false
+    private val state = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { connected = i.getBooleanExtra("connected", false); report() }
+    }
     private lateinit var root: FrameLayout
     private var web: WebView? = null
     private var picker: ValueCallback<Array<Uri>>? = null
@@ -58,7 +65,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        store = Store(this)
+        store = UiStore(this)
         Notify.channels(this)
         root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
         setContentView(root)
@@ -71,12 +78,12 @@ class MainActivity : Activity() {
         }
         if (store.server == null) setup() else openWeb()
         handle(intent)
-        PushService.start(this)
+        ActionReceiver.tell(this, ActionReceiver.CHECK)
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); handle(i) }
-    override fun onResume() { super.onResume(); PushService.listener = { report() }; web?.onResume(); report() }
-    override fun onPause() { super.onPause(); PushService.listener = null; web?.onPause(); CookieManager.getInstance().flush() }
+    override fun onResume() { super.onResume(); ContextCompat.registerReceiver(this, state, IntentFilter(PushService.STATE), ContextCompat.RECEIVER_NOT_EXPORTED); ActionReceiver.tell(this, ActionReceiver.ASK); web?.onResume(); report() }
+    override fun onPause() { super.onPause(); unregisterReceiver(state); web?.onPause(); CookieManager.getInstance().flush() }
     override fun onDestroy() { web?.destroy(); web = null; super.onDestroy() }
 
     @Deprecated("Deprecated in Java")
@@ -111,7 +118,7 @@ class MainActivity : Activity() {
     }
 
     private fun useServer(s: String) {
-        if (s != store.server) { store.topic = null; store.lastId = null; stopService(Intent(this, PushService::class.java)) }
+        if (s != store.server) ActionReceiver.tell(this, ActionReceiver.UNLINK)
         store.server = s
     }
 
@@ -218,15 +225,14 @@ class MainActivity : Activity() {
                 "start" -> {
                     val t = o.optString("topic")
                     if (!Regex("up[a-f0-9]{32}").matches(t)) return@runOnUiThread
-                    if (t != store.topic) { store.topic = t; store.lastId = null }
-                    PushService.start(this@MainActivity); report()
+                    ActionReceiver.tell(this@MainActivity, ActionReceiver.LINK, base, t); report()
                 }
-                "stop" -> { store.topic = null; store.lastId = null; stopService(Intent(this@MainActivity, PushService::class.java)); getSystemService(NotificationManager::class.java).cancelAll() }
+                "stop" -> ActionReceiver.tell(this@MainActivity, ActionReceiver.UNLINK)
                 "permission" -> askNotify()
                 "battery" -> @SuppressLint("BatteryLife") { safely(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
                 "fullscreen" -> if (Build.VERSION.SDK_INT >= 34) safely(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
                 "settings" -> safely(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
-                "test" -> PushService.deliver(this@MainActivity, Msg("test", "message", "test", "긴급 · 알람 시험", "무음에서도 이렇게 울립니다.", 5, null, null, System.currentTimeMillis()))
+                "test" -> ActionReceiver.tell(this@MainActivity, ActionReceiver.TEST)
                 "state" -> report()
             }
         }
@@ -234,7 +240,7 @@ class MainActivity : Activity() {
 
     private fun report() {
         val s = Store.state(this)
-        val o = JSONObject().put("push", if (s.getBoolean("push")) "granted" else "denied").put("connected", PushService.connected)
+        val o = JSONObject().put("push", if (s.getBoolean("push")) "granted" else "denied").put("connected", connected)
             .put("battery", s.getBoolean("battery")).put("fullscreen", s.getBoolean("full")).put("device", s.getString("device")).put("id", s.getString("id"))
         runOnUiThread { web?.evaluateJavascript("window.alertpicState && alertpicState($o)", null) }
     }

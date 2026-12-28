@@ -52,6 +52,7 @@ class PushService : Service() {
         foreground()
         lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "alertpic:push").apply { setReferenceCounted(false) }
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
+        Alarm.resume(this)
     }
 
     private fun foreground() {
@@ -81,7 +82,7 @@ class PushService : Service() {
         if (connected == on) return
         connected = on
         getSystemService(NotificationManager::class.java).notify(Notify.SERVICE_ID, Notify.service(this, on))
-        listener?.invoke()
+        tellUi(this)
     }
 
     private fun connect() {
@@ -135,7 +136,9 @@ class PushService : Service() {
         private const val TAG = "alertpic"
         private val WAIT = intArrayOf(1, 2, 5, 10, 30, 60, 120)
         @Volatile var connected = false
-        var listener: (() -> Unit)? = null
+        const val STATE = "app.withpic.alert.STATE"
+        /** 화면 프로세스에 연결 상태를 알린다 */
+        fun tellUi(c: Context) = c.sendBroadcast(Intent(STATE).setPackage(c.packageName).putExtra("connected", connected))
         val client: OkHttpClient by lazy { OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(90, TimeUnit.SECONDS).followRedirects(false).build() }
 
         fun start(c: Context) {
@@ -149,7 +152,7 @@ class PushService : Service() {
             if (m.event == "message_clear") { Alarm.stop(m.tag); Notify.cancel(c, m.tag); AlarmActivity.closed(m.tag); return false }
             Notify.show(c, m)
             // 꺼져 있던 사이에 온 오래된 긴급 알림은 목록에만 띄운다
-            if (m.urgent && System.currentTimeMillis() - m.time < 15 * 60_000) Alarm.start(c, m.tag) else if (!m.urgent) { Alarm.stop(m.tag); AlarmActivity.closed(m.tag) }
+            if (m.urgent && System.currentTimeMillis() - m.time < 15 * 60_000) { Store(c).ringing = m.json(); Alarm.start(c, m.tag) } else if (!m.urgent) { Alarm.stop(m.tag); AlarmActivity.closed(m.tag) }
             return Notify.visible(c, m)
         }
 
@@ -167,7 +170,19 @@ class PushService : Service() {
 
 class ActionReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        if (i.action == CHECK) return PushService.start(c)
+        when (i.action) {
+            CHECK -> return PushService.start(c)
+            ASK -> return PushService.tellUi(c)
+            TEST -> { PushService.deliver(c, Msg("test", "message", "test", "긴급 · 알람 시험", "무음에서도 이렇게 울립니다.", 5, null, null, System.currentTimeMillis())); return }
+            LINK, UNLINK -> {
+                val s = Store(c)
+                val server = i.getStringExtra("server")
+                val topic = i.getStringExtra("topic")
+                if (server != s.server || topic != s.topic) { s.server = server; s.topic = topic; s.lastId = null }
+                if (i.action == LINK) PushService.start(c) else { c.stopService(Intent(c, PushService::class.java)); Alarm.stopAll(); c.getSystemService(NotificationManager::class.java).cancelAll() }
+                return
+            }
+        }
         val tag = i.getStringExtra("tag") ?: return
         Alarm.stop(tag)
         AlarmActivity.closed(tag)
@@ -183,6 +198,13 @@ class ActionReceiver : BroadcastReceiver() {
         const val ACK = "ack"
         const val MUTE = "mute"
         const val CHECK = "check"
+        const val ASK = "ask"
+        const val TEST = "test"
+        const val LINK = "link"
+        const val UNLINK = "unlink"
+        /** 화면에서 수신 쪽에 시키는 일 */
+        fun tell(c: Context, what: String, server: String? = null, topic: String? = null) =
+            c.sendBroadcast(Intent(c, ActionReceiver::class.java).setAction(what).addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("server", server).putExtra("topic", topic))
     }
 }
 

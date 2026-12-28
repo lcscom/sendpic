@@ -58,7 +58,8 @@ class AlarmTest {
             }
         }
         server.start()
-        Store(c).apply { this.server = null; topic = null; lastId = null }
+        c.getSharedPreferences("alertpic", 0).edit().clear().commit()
+        Store(c).apply { this.server = null; topic = null; lastId = null; ringing = null }
     }
 
     @After fun down() { Alarm.stopAll(); c.stopService(Intent(c, PushService::class.java)); nm.cancelAll(); server.shutdown() }
@@ -72,7 +73,7 @@ class AlarmTest {
         ui.findObject(By.text("연결")).click()
         until("웹 화면이 주제를 넘겨 연결") { sockets.isNotEmpty() && PushService.connected }
         assertTrue(paths.any { it == "GET /$topic/ws?since=none" })
-        val me = org.json.JSONObject(hello!!); assertEquals(Store(c).phoneId, me.getString("id")); assertTrue(me.getBoolean("push")); assertTrue(hello!!.all { it in ' '..'~' })
+        val me = org.json.JSONObject(hello!!); assertEquals(Store.phoneId(c), me.getString("id")); assertTrue(me.getBoolean("push")); assertTrue(hello!!.all { it in ' '..'~' })
 
         // 주의: 소리 알림만 뜨고 알람은 울리지 않는다
         msg("m1", "a1", 4, "주의 · Datastore 사용량"); until("주의 알림") { nm.activeNotifications.any { it.id == "a1".hashCode() } }; until("도착 보고") { "got a1" in said }
@@ -82,6 +83,8 @@ class AlarmTest {
         ui.sleep(); Thread.sleep(1500)
         msg("m2", "a2", 5, "긴급 · Host connection lost"); until("알람 소리") { Alarm.ringing }
         assertTrue(audio.getStreamVolume(AudioManager.STREAM_ALARM) >= (audio.getStreamMaxVolume(AudioManager.STREAM_ALARM) * 0.7).toInt())
+        // 울리는 도중 구글 플레이 서비스가 재시작해도 알람은 계속 울린다. 전에는 이때 앱 전체가 꺼졌다.
+        ui.executeShellCommand("am force-stop com.google.android.gms"); Thread.sleep(2000); assertTrue("플레이 서비스 재시작 뒤에도 울림", Alarm.ringing)
         assertNotNull("알람 화면", ui.wait(Until.findObject(By.text("Host connection lost")), 15000)); shot("2-alarm")
         ui.findObject(By.pkg(c.packageName).desc("확인")).click()
         until("확인 전송") { paths.contains("POST /$topic/ack/2") }; assertFalse("다른 알림을 확인함", paths.contains("POST /$topic/ack/1")); until("알람 멈춤") { !Alarm.ringing }; until("알림 정리") { nm.activeNotifications.none { it.id == "a2".hashCode() } }
@@ -93,6 +96,11 @@ class AlarmTest {
 
         // 연결이 끊기면 마지막 알림부터 이어서 받는다
         sockets.last().close(1000, null); until("다시 연결") { paths.contains("GET /$topic/ws?since=m4") }
+
+        // 울리다가 앱이 꺼졌으면 다시 켜질 때 이어서 울리고, 오래된 것은 울리지 않는다
+        until("연결됨") { PushService.connected }; c.stopService(Intent(c, PushService::class.java)); until("서비스 종료") { !PushService.connected }
+        Store(c).ringing = Msg("m9", "message", "a9", "긴급 · 이어서 울림", "", 5, null, null, System.currentTimeMillis()).json()
+        PushService.start(c); until("이어서 울림") { Alarm.ringing }; Alarm.stop("a9"); assertNull(Store(c).ringing)
     }
 
     @Test fun serverAddress() {

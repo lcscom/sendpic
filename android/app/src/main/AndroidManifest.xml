@@ -30,6 +30,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:process=":ui"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density|uiMode"
             android:exported="true"
             android:launchMode="singleTask"

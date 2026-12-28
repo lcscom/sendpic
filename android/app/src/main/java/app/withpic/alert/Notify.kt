@@ -14,6 +14,8 @@ import org.json.JSONObject
 data class Msg(val id: String, val event: String, val tag: String, val title: String, val body: String, val priority: Int, val click: String?, val ack: String?, val time: Long) {
     val urgent get() = priority >= 5
     val note get() = tag.hashCode()
+    fun json(): String = JSONObject().put("id", id).put("event", event).put("sequence_id", tag).put("title", title).put("message", body).put("priority", priority).put("click", click).put("time", time / 1000)
+        .apply { if (ack != null) put("actions", org.json.JSONArray().put(JSONObject().put("action", "http").put("url", ack))) }.toString()
 
     companion object {
         fun parse(s: String): Msg? {

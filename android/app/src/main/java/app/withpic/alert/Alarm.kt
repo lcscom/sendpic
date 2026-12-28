@@ -51,6 +51,14 @@ object Alarm {
         @Suppress("DEPRECATION") vibrator(app).vibrate(wave, attr)
     }
 
+    /** 앱이 꺼졌다 켜졌을 때, 울리다 만 알람을 이어서 울린다 */
+    fun resume(c: Context) {
+        val s = Store(c)
+        val m = s.ringing?.let { Msg.parse(it) } ?: return
+        if (ringing) return
+        if (System.currentTimeMillis() - m.time < LIMIT) PushService.deliver(c, m) else s.ringing = null
+    }
+
     @Synchronized
     fun stop(tag: String) {
         note("stop $tag of $tags")
@@ -65,6 +73,7 @@ object Alarm {
         player?.let { try { it.stop() } catch (e: IllegalStateException) { }; it.release() }
         player = null
         ctx?.let { c ->
+            Store(c).ringing = null
             vibrator(c).cancel()
             restore?.let { try { c.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, it, 0) } catch (e: SecurityException) { } }
         }

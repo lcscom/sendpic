@@ -22,10 +22,14 @@ object Alarm {
     private var wake: PowerManager.WakeLock? = null
     private var ctx: Context? = null
     val ringing get() = player != null
+    /** 최근 소리 시작·정지 기록. 문제를 살펴볼 때 쓴다. */
+    val trace = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    private fun note(s: String) { trace.add(s); while (trace.size > 20) trace.pollFirst(); android.util.Log.i("alertpic", "알람 $s") }
     private val timeout = Runnable { stopAll() }
 
     @Synchronized
     fun start(c: Context, tag: String) {
+        note("start $tag")
         tags.add(tag)
         main.removeCallbacks(timeout)
         main.postDelayed(timeout, LIMIT)
@@ -49,11 +53,13 @@ object Alarm {
 
     @Synchronized
     fun stop(tag: String) {
+        note("stop $tag of $tags")
         if (tags.remove(tag) && tags.isEmpty()) stopAll()
     }
 
     @Synchronized
     fun stopAll() {
+        note("stopAll $tags")
         tags.clear()
         main.removeCallbacks(timeout)
         player?.let { try { it.stop() } catch (e: IllegalStateException) { }; it.release() }

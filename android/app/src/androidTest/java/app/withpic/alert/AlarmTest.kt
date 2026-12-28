@@ -38,8 +38,8 @@ class AlarmTest {
     private val sockets = CopyOnWriteArrayList<WebSocket>()
     private val topic = "up" + "a".repeat(32)
 
-    private fun until(what: String, ms: Long = 15000, f: () -> Boolean) { val t = System.currentTimeMillis(); while (!f()) { if (System.currentTimeMillis() - t > ms) throw AssertionError("시간 초과: $what / $paths"); Thread.sleep(50) } }
-    private fun msg(id: String, tag: String, pri: Int, title: String, event: String = "message") = sockets.last().send("""{"id":"$id","time":${System.currentTimeMillis() / 1000},"event":"$event","topic":"$topic","sequence_id":"$tag","title":"$title","message":"esx10.rangers.lab 응답 없음","priority":$pri,"click":"${base()}/#/a/1","actions":[{"id":"1","action":"http","label":"확인","url":"${base()}/$topic/ack/1","method":"POST"}]}""")
+    private fun until(what: String, ms: Long = 15000, f: () -> Boolean) { val t = System.currentTimeMillis(); while (!f()) { if (System.currentTimeMillis() - t > ms) throw AssertionError("시간 초과: $what / $paths / 소리 ${Alarm.trace}"); Thread.sleep(50) } }
+    private fun msg(id: String, tag: String, pri: Int, title: String, event: String = "message") = sockets.last().send("""{"id":"$id","time":${System.currentTimeMillis() / 1000},"event":"$event","topic":"$topic","sequence_id":"$tag","title":"$title","message":"esx10.rangers.lab 응답 없음","priority":$pri,"click":"${base()}/#/a/1","actions":[{"id":"1","action":"http","label":"확인","url":"${base()}/$topic/ack/${tag.drop(1)}","method":"POST"}]}""")
     private fun base() = "http://localhost:${server.port}"
     private fun shot(name: String) { ui.takeScreenshot(File(c.getExternalFilesDir(null), "$name.png")) }
 
@@ -80,8 +80,8 @@ class AlarmTest {
         msg("m2", "a2", 5, "긴급 · Host connection lost"); until("알람 소리") { Alarm.ringing }
         assertTrue(audio.getStreamVolume(AudioManager.STREAM_ALARM) >= (audio.getStreamMaxVolume(AudioManager.STREAM_ALARM) * 0.7).toInt())
         assertNotNull("알람 화면", ui.wait(Until.findObject(By.text("Host connection lost")), 15000)); shot("2-alarm")
-        ui.findObject(By.desc("확인")).click()
-        until("확인 전송") { paths.contains("POST /$topic/ack/1") }; until("알람 멈춤") { !Alarm.ringing }; until("알림 정리") { nm.activeNotifications.none { it.id == "a2".hashCode() } }
+        ui.findObject(By.pkg(c.packageName).desc("확인")).click()
+        until("확인 전송") { paths.contains("POST /$topic/ack/2") }; assertFalse("다른 알림을 확인함", paths.contains("POST /$topic/ack/1")); until("알람 멈춤") { !Alarm.ringing }; until("알림 정리") { nm.activeNotifications.none { it.id == "a2".hashCode() } }
         assertEquals(1, audio.getStreamVolume(AudioManager.STREAM_ALARM))
 
         // 다른 사람이 확인하면 소리와 알림이 함께 사라진다

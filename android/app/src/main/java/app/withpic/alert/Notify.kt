@@ -77,6 +77,13 @@ object Notify {
         c.getSystemService(NotificationManager::class.java).notify(m.note, b.build())
     }
 
+    /** 이 알림이 화면에 뜰 수 있는 상태인지 */
+    fun visible(c: Context, m: Msg): Boolean {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        val ch = nm.getNotificationChannel(if (m.urgent) ALARM else if (m.priority == 4) WARN else INFO)
+        return nm.areNotificationsEnabled() && ch?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     fun cancel(c: Context, tag: String) = c.getSystemService(NotificationManager::class.java).cancel(tag.hashCode())
 
     fun service(c: Context, on: Boolean): Notification = NotificationCompat.Builder(c, SERVICE)

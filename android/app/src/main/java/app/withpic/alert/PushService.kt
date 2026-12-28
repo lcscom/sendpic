@@ -93,7 +93,7 @@ class PushService : Service() {
         drop()
         target = key
         lock?.acquire(30_000)
-        val req = Request.Builder().url("$server/$topic/ws?since=${store.lastId ?: "none"}").build()
+        val req = Request.Builder().url("$server/$topic/ws?since=${store.lastId ?: "none"}").header("X-Alertpic", Store.header(this)).build()
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(s: WebSocket, r: Response) { main.post { if (s === socket) { tries = 0; state(true); lock?.release() } } }
             override fun onMessage(s: WebSocket, text: String) {
@@ -121,7 +121,8 @@ class PushService : Service() {
         if (m.event != "message" && m.event != "message_clear") return
         if (m.id == store.lastId) return
         store.lastId = m.id
-        deliver(this, m)
+        // 화면에 띄운 뒤에야 도착했다고 알린다. 알림이 꺼진 폰은 알리지 않아 서버가 다음 사람을 부른다.
+        if (deliver(this, m) && Regex("[ad]\\d+").matches(m.tag)) socket?.send("got ${m.tag}")
     }
 
     // 절전으로 앱이 멈춘 경우를 대비해 15분마다 깨어나 연결을 확인한다
@@ -143,11 +144,13 @@ class PushService : Service() {
             try { ContextCompat.startForegroundService(c, Intent(c, PushService::class.java)) } catch (e: IllegalStateException) { Log.w(TAG, "백그라운드에서 시작할 수 없음: ${e.message}") }
         }
 
-        fun deliver(c: Context, m: Msg) {
-            if (m.event == "message_clear") { Alarm.stop(m.tag); Notify.cancel(c, m.tag); AlarmActivity.closed(m.tag); return }
+        /** 사용자에게 실제로 보였으면 true */
+        fun deliver(c: Context, m: Msg): Boolean {
+            if (m.event == "message_clear") { Alarm.stop(m.tag); Notify.cancel(c, m.tag); AlarmActivity.closed(m.tag); return false }
             Notify.show(c, m)
             // 꺼져 있던 사이에 온 오래된 긴급 알림은 목록에만 띄운다
             if (m.urgent && System.currentTimeMillis() - m.time < 15 * 60_000) Alarm.start(c, m.tag) else if (!m.urgent) { Alarm.stop(m.tag); AlarmActivity.closed(m.tag) }
+            return Notify.visible(c, m)
         }
 
         /** 알림의 확인 버튼. 우리 서버 주소일 때만 보내고, 실패하면 두 번 더 시도한다. */

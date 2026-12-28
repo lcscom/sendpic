@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  MARKETING_VERSION: "1.0.0"
-  VERSION_NAME: "1.0.0"
+  MARKETING_VERSION: "1.1.0"
+  VERSION_NAME: "1.1.0"
 
 jobs:
   android:
@@ -56,7 +56,8 @@ jobs:
             sleep 25
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            for i in 1 2 3 4 5 6 7 8; do adb shell am instrument -w -r app.withpic.alert.test/androidx.test.runner.AndroidJUnitRunner > instrument.txt || true; grep -E "^OK|^Tests run|stack=" instrument.txt; grep -q "^OK (" instrument.txt || { touch failed; break; }; done
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12; do adb shell am instrument -w -r app.withpic.alert.test/androidx.test.runner.AndroidJUnitRunner > instrument.txt || true; grep -E "^OK|^Tests run|stack=" instrument.txt; grep -q "^OK (" instrument.txt || { touch failed; break; }; done
+            adb shell dumpsys activity exit-info app.withpic.alert | head -80 > exit.txt || true
             adb exec-out screencap -p > last.png || true
             adb pull /sdcard/Android/data/app.withpic.alert/files shots || true
             adb logcat -d -s alertpic AndroidRuntime TestRunner > logcat.txt || true
@@ -78,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out" && git init -q
-          for f in android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/bundle/release/app-release.aab android/shots android/last.png android/logcat.txt android/instrument.txt android/system.txt; do cp -R "$GITHUB_WORKSPACE/"$f . 2>/dev/null || true; done
+          for f in android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/bundle/release/app-release.aab android/shots android/last.png android/logcat.txt android/instrument.txt android/system.txt android/exit.txt; do cp -R "$GITHUB_WORKSPACE/"$f . 2>/dev/null || true; done
           echo "run ${{ github.run_number }} / ${{ github.sha }}" > BUILD.txt
           git add -A && git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "build ${{ github.run_number }}"
           git push -qf "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" HEAD:refs/heads/alertpic-app-android

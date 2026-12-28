@@ -35,9 +35,11 @@ class AlarmTest {
     private val nm = c.getSystemService(NotificationManager::class.java)
     private val server = MockWebServer()
     private val paths = CopyOnWriteArrayList<String>()
+    private val said = CopyOnWriteArrayList<String>()
     private val sockets = CopyOnWriteArrayList<WebSocket>()
     private val topic = "up" + "a".repeat(32)
 
+    @Volatile private var hello: String? = null
     private fun until(what: String, ms: Long = 15000, f: () -> Boolean) { val t = System.currentTimeMillis(); while (!f()) { if (System.currentTimeMillis() - t > ms) throw AssertionError("시간 초과: $what / $paths / 소리 ${Alarm.trace}"); Thread.sleep(50) } }
     private fun msg(id: String, tag: String, pri: Int, title: String, event: String = "message") = sockets.last().send("""{"id":"$id","time":${System.currentTimeMillis() / 1000},"event":"$event","topic":"$topic","sequence_id":"$tag","title":"$title","message":"esx10.rangers.lab 응답 없음","priority":$pri,"click":"${base()}/#/a/1","actions":[{"id":"1","action":"http","label":"확인","url":"${base()}/$topic/ack/${tag.drop(1)}","method":"POST"}]}""")
     private fun base() = "http://localhost:${server.port}"
@@ -47,9 +49,9 @@ class AlarmTest {
         listOf("android.permission.POST_NOTIFICATIONS").forEach { ui.executeShellCommand("pm grant ${c.packageName} $it") }
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(r: RecordedRequest): MockResponse {
-                paths.add("${r.method} ${r.path}")
+                paths.add("${r.method} ${r.path}"); r.getHeader("X-Alertpic")?.let { hello = it }
                 return when {
-                    r.path!!.contains("/ws") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() { override fun onOpen(s: WebSocket, x: Response) { sockets.add(s); s.send("""{"id":"o","time":1,"event":"open","topic":"$topic"}""") } })
+                    r.path!!.contains("/ws") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() { override fun onOpen(s: WebSocket, x: Response) { sockets.add(s); s.send("""{"id":"o","time":1,"event":"open","topic":"$topic"}""") }; override fun onMessage(s: WebSocket, text: String) { said.add(text) } })
                     r.path!!.contains("/ack/") -> MockResponse().setBody("{}")
                     else -> MockResponse().setHeader("content-type", "text/html").setBody("<title>x</title><h1>서버 화면</h1><script>window.alertpicState=s=>document.body.append(JSON.stringify(s));AlertpicNative.post(JSON.stringify({type:'start',topic:'$topic'}))</script>")
                 }
@@ -70,9 +72,10 @@ class AlarmTest {
         ui.findObject(By.text("연결")).click()
         until("웹 화면이 주제를 넘겨 연결") { sockets.isNotEmpty() && PushService.connected }
         assertTrue(paths.any { it == "GET /$topic/ws?since=none" })
+        val me = org.json.JSONObject(hello!!); assertEquals(Store(c).phoneId, me.getString("id")); assertTrue(me.getBoolean("push")); assertTrue(hello!!.all { it in ' '..'~' })
 
         // 주의: 소리 알림만 뜨고 알람은 울리지 않는다
-        msg("m1", "a1", 4, "주의 · Datastore 사용량"); until("주의 알림") { nm.activeNotifications.any { it.id == "a1".hashCode() } }
+        msg("m1", "a1", 4, "주의 · Datastore 사용량"); until("주의 알림") { nm.activeNotifications.any { it.id == "a1".hashCode() } }; until("도착 보고") { "got a1" in said }
         assertEquals(Notify.WARN, nm.activeNotifications.first { it.id == "a1".hashCode() }.notification.channelId); assertFalse(Alarm.ringing)
 
         // 잠긴 화면에서 긴급: 알람이 울리고 화면이 켜진다
@@ -86,7 +89,7 @@ class AlarmTest {
 
         // 다른 사람이 확인하면 소리와 알림이 함께 사라진다
         msg("m3", "a3", 5, "긴급 · 두 번째"); until("두 번째 알람") { Alarm.ringing }
-        msg("m4", "a3", 1, "", "message_clear"); until("함께 멈춤") { !Alarm.ringing && nm.activeNotifications.none { it.id == "a3".hashCode() } }
+        msg("m4", "a3", 1, "", "message_clear"); until("긴급 도착 보고") { "got a2" in said && "got a3" in said }; until("함께 멈춤") { !Alarm.ringing && nm.activeNotifications.none { it.id == "a3".hashCode() } }
 
         // 연결이 끊기면 마지막 알림부터 이어서 받는다
         sockets.last().close(1000, null); until("다시 연결") { paths.contains("GET /$topic/ws?since=m4") }

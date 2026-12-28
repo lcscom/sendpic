@@ -16,7 +16,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
@@ -234,10 +233,9 @@ class MainActivity : Activity() {
     }
 
     private fun report() {
-        val nm = getSystemService(NotificationManager::class.java)
-        val o = JSONObject().put("push", if (nm.areNotificationsEnabled()) "granted" else "denied").put("connected", PushService.connected)
-            .put("battery", getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
-            .put("fullscreen", Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()).put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+        val s = Store.state(this)
+        val o = JSONObject().put("push", if (s.getBoolean("push")) "granted" else "denied").put("connected", PushService.connected)
+            .put("battery", s.getBoolean("battery")).put("fullscreen", s.getBoolean("full")).put("device", s.getString("device")).put("id", s.getString("id"))
         runOnUiThread { web?.evaluateJavascript("window.alertpicState && alertpicState($o)", null) }
     }
 

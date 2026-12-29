@@ -27,6 +27,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -67,10 +68,10 @@ class MainActivity : Activity() {
         super.onCreate(b)
         store = UiStore(this)
         Notify.channels(this)
-        root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        root = FrameLayout(this)
         setContentView(root)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = true; isAppearanceLightNavigationBars = true }
+        paint(false)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, i ->
             val a = i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             v.setPadding(a.left, a.top, a.right, maxOf(a.bottom, i.getInsets(WindowInsetsCompat.Type.ime()).bottom))
@@ -95,6 +96,7 @@ class MainActivity : Activity() {
     /* ───────────── 서버 주소 ───────────── */
 
     private fun setup(preset: String = "") {
+        paint(false)
         web?.destroy(); web = null
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
@@ -147,12 +149,21 @@ class MainActivity : Activity() {
                 override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) { if (r.isForMainFrame) offline() }
             }
             w.webChromeClient = object : WebChromeClient() {
+                // 음성 메시지: 우리 서버 화면이 마이크를 달라고 할 때만, 폰 권한을 확인하고 내준다
+                override fun onPermissionRequest(r: PermissionRequest) = runOnUiThread {
+                    val o = r.origin
+                    val ours = "${o.scheme}://${o.host}${if (o.port > 0) ":${o.port}" else ""}" == store.server
+                    if (!ours || r.resources.any { it != PermissionRequest.RESOURCE_AUDIO_CAPTURE }) r.deny()
+                    else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) r.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                    else { mic?.deny(); mic = r; requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC) }
+                }
+                override fun onPermissionRequestCanceled(r: PermissionRequest) { if (mic === r) mic = null }
                 override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
                     picker?.onReceiveValue(null); picker = cb
                     val i = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-                        .putExtra(Intent.EXTRA_MIME_TYPES, p.acceptTypes.filter { it.contains('/') }.toTypedArray().ifEmpty { arrayOf("image/*", "video/*") })
+                        .putExtra(Intent.EXTRA_MIME_TYPES, p.acceptTypes.filter { it.contains('/') }.toTypedArray().ifEmpty { arrayOf("*/*") })
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
-                    return try { @Suppress("DEPRECATION") startActivityForResult(Intent.createChooser(i, "사진이나 영상 고르기"), PICK); true } catch (e: ActivityNotFoundException) { picker = null; false }
+                    return try { @Suppress("DEPRECATION") startActivityForResult(Intent.createChooser(i, "보낼 파일 고르기"), PICK); true } catch (e: ActivityNotFoundException) { picker = null; false }
                 }
             }
             w.setDownloadListener { url, ua, cd, mime, _ -> download(url, ua, cd, mime, host) }
@@ -234,6 +245,7 @@ class MainActivity : Activity() {
                 "settings" -> safely(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
                 "test" -> ActionReceiver.tell(this@MainActivity, ActionReceiver.TEST)
                 "state" -> report()
+                "theme" -> paint(o.optBoolean("dark"))
             }
         }
     }
@@ -250,8 +262,21 @@ class MainActivity : Activity() {
         else safely(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
     }
     private var asked = false
+    private var mic: PermissionRequest? = null
 
-    override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) { super.onRequestPermissionsResult(code, p, r); report() }
+    override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
+        super.onRequestPermissionsResult(code, p, r)
+        if (code == MIC) { val m = mic; mic = null; if (r.firstOrNull() == PackageManager.PERMISSION_GRANTED) m?.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else m?.deny() }
+        report()
+    }
+
+    /** 웹 화면의 밝기에 맞춰 상태 표시줄과 배경을 칠한다 */
+    private fun paint(dark: Boolean) {
+        root.setBackgroundColor(if (dark) 0xFF12151C.toInt() else Color.WHITE)
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 35) window.navigationBarColor = if (dark) 0xFF12151C.toInt() else Color.WHITE
+        WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+    }
 
     private fun safely(i: Intent) { try { startActivity(i) } catch (e: ActivityNotFoundException) { toast("폰 설정에서 직접 바꿔 주세요") } }
 
@@ -278,5 +303,5 @@ class MainActivity : Activity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
-    companion object { private const val PICK = 1; private const val NOTIFY = 2 }
+    companion object { private const val PICK = 1; private const val NOTIFY = 2; private const val MIC = 4 }
 }

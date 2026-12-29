@@ -8,7 +8,7 @@ options:
   developmentLanguage: ko
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.2.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.9"
     CODE_SIGN_STYLE: Automatic
@@ -39,10 +39,9 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIUserInterfaceStyle: Light
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: "그룹 채팅에 보낼 사진과 영상을 찍을 때 카메라를 사용합니다."
-        NSMicrophoneUsageDescription: "그룹 채팅에 보낼 영상을 찍을 때 소리를 함께 녹음합니다."
+        NSMicrophoneUsageDescription: "그룹 채팅에 음성 메시지를 녹음하고 영상의 소리를 담을 때 마이크를 사용합니다."
         NSPhotoLibraryAddUsageDescription: "채팅에서 받은 사진과 영상을 사진 앱에 저장합니다."
     entitlements:
       path: Alertpic/Alertpic.entitlements

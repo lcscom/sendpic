@@ -14,7 +14,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     var token: String? { didSet { report() } }
     var fragment: String? { web?.url?.fragment }
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+    private var dark = false { didSet { view.backgroundColor = dark ? UIColor(red: 18 / 255, green: 21 / 255, blue: 28 / 255, alpha: 1) : .white; setNeedsStatusBarAppearanceUpdate() } }
+    override var preferredStatusBarStyle: UIStatusBarStyle { dark ? .lightContent : .darkContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -89,6 +90,12 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         }
         if a.targetFrame?.isMainFrame != false, u.scheme != "javascript", u.scheme != "file", u.scheme != "data" { UIApplication.shared.open(u) }
         done(.cancel)
+    }
+
+    /// 음성 메시지: 우리 서버 화면의 마이크 요청만 허용한다. 처음에는 아이폰이 따로 묻는다.
+    func webView(_ w: WKWebView, requestMediaCapturePermissionFor o: WKSecurityOrigin, initiatedByFrame f: WKFrameInfo, type: WKMediaCaptureType, decisionHandler done: @escaping (WKPermissionDecision) -> Void) {
+        guard type == .microphone, f.isMainFrame, let u = f.request.url, ours(u) else { return done(.deny) }
+        done(.grant)
     }
 
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
@@ -174,6 +181,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
                 }
             }
         case "state": registerIfAllowed(); report()
+        case "theme": dark = o["dark"] as? Bool ?? false
         case "stop": UIApplication.shared.unregisterForRemoteNotifications(); token = nil
         default: break
         }

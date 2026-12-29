@@ -46,14 +46,14 @@ class AlarmTest {
     private fun shot(name: String) { ui.takeScreenshot(File(c.getExternalFilesDir(null), "$name.png")) }
 
     @Before fun up() {
-        listOf("android.permission.POST_NOTIFICATIONS").forEach { ui.executeShellCommand("pm grant ${c.packageName} $it") }
+        listOf("android.permission.POST_NOTIFICATIONS", "android.permission.RECORD_AUDIO").forEach { ui.executeShellCommand("pm grant ${c.packageName} $it") }
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(r: RecordedRequest): MockResponse {
                 paths.add("${r.method} ${r.path}"); r.getHeader("X-Alertpic")?.let { hello = it }
                 return when {
                     r.path!!.contains("/ws") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() { override fun onOpen(s: WebSocket, x: Response) { sockets.add(s); s.send("""{"id":"o","time":1,"event":"open","topic":"$topic"}""") }; override fun onMessage(s: WebSocket, text: String) { said.add(text) } })
                     r.path!!.contains("/ack/") -> MockResponse().setBody("{}")
-                    else -> MockResponse().setHeader("content-type", "text/html").setBody("<title>x</title><h1>서버 화면</h1><script>window.alertpicState=s=>document.body.append(JSON.stringify(s));AlertpicNative.post(JSON.stringify({type:'start',topic:'$topic'}))</script>")
+                    else -> MockResponse().setHeader("content-type", "text/html").setBody("<title>x</title><h1>서버 화면</h1><script>window.alertpicState=s=>document.body.append(JSON.stringify(s));AlertpicNative.post(JSON.stringify({type:'theme',dark:true}));navigator.mediaDevices.getUserMedia({audio:true}).then(m=>{m.getTracks().forEach(t=>t.stop());fetch('/mic-ok')},e=>fetch('/mic-'+e.name));AlertpicNative.post(JSON.stringify({type:'start',topic:'$topic'}))</script>")
                 }
             }
         }
@@ -74,6 +74,8 @@ class AlarmTest {
         until("웹 화면이 주제를 넘겨 연결") { sockets.isNotEmpty() && PushService.connected }
         assertTrue(paths.any { it == "GET /$topic/ws?since=none" })
         val me = org.json.JSONObject(hello!!); assertEquals(Store.phoneId(c), me.getString("id")); assertTrue(me.getBoolean("push")); assertTrue(hello!!.all { it in ' '..'~' })
+
+        until("웹 화면의 마이크 사용") { paths.any { it == "GET /mic-ok" } }
 
         // 주의: 소리 알림만 뜨고 알람은 울리지 않는다
         msg("m1", "a1", 4, "주의 · Datastore 사용량"); until("주의 알림") { nm.activeNotifications.any { it.id == "a1".hashCode() } }; until("도착 보고") { "got a1" in said }

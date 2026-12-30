@@ -1,7 +1,6 @@
-# 샌드픽(SendPic) — iOS 앱 (WKWebView 셸, iPhone + iPad 유니버설)
-# 맥에서: brew install xcodegen && cd ios && xcodegen generate && open SendPic.xcodeproj
-# CI: .github/workflows/ios.yml → ios/ci/testflight.sh
-name: SendPic
+# 케어픽(CarePic) — iOS 앱 (WKWebView 셸, iPhone)
+# 맥에서: brew install xcodegen && cd ios && xcodegen generate && open CarePic.xcodeproj
+name: CarePic
 options:
   bundleIdPrefix: app.withpic
   deploymentTarget:
@@ -10,54 +9,43 @@ options:
   developmentLanguage: ko
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.9"
     DEVELOPMENT_TEAM: "S7224PG95Q"     # withpic.app 팀 — CI 자동 서명·아카이브
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 targets:
-  SendPic:
+  CarePic:
     type: application
     platform: iOS
     sources:
-      - path: SendPic
+      - path: CarePic
     info:
-      path: SendPic/Info.plist
+      path: CarePic/Info.plist
       properties:
-        CFBundleDisplayName: 샌드픽
-        CFBundleName: SendPic
+        CFBundleDisplayName: CarePic
+        CFBundleName: CarePic
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDevelopmentRegion: ko
         CFBundleLocalizations: [ko, en]
-        SendPicBaseURL: https://s.withpic.app
+        CarePicBaseURL: https://care.withpic.app
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         UIApplicationSupportsIndirectInputEvents: true
         ITSAppUsesNonExemptEncryption: false
-        NSCameraUsageDescription: "QR 코드를 스캔하거나 사진을 바로 찍어 보내려고 카메라를 사용해요. / Lets you scan QR codes and take photos to send."
-        NSPhotoLibraryUsageDescription: "사진·동영상을 골라 보내려고 사진 보관함에 접근해요. / Lets you pick photos and videos to send."
-        NSPhotoLibraryAddUsageDescription: "받은 사진·동영상을 사진 앱에 저장하려고 사진 보관함에 접근해요. / Lets you save received photos and videos to your photo library."
-        NSLocalNetworkUsageDescription: "같은 Wi-Fi에 있는 기기끼리 서버를 거치지 않고 바로 파일을 보내려고 로컬 네트워크를 사용해요. / Lets devices on the same Wi-Fi send files directly without a server."
-        LSApplicationQueriesSchemes:
-          - kakaotalk
-          - kakaokompassauth
-          - kakaoplus
-          - kakaolink
+        NSLocationWhenInUseUsageDescription: "내 주변 요양보호사 일자리와 공고를 가까운 순서로 보여 주기 위해 위치 권한을 사용합니다. 위치는 거리 계산에만 쓰고 저장하지 않아요. / Used to show nearby caregiver jobs in order of distance. Location is used only for distance and is not stored."
+        NSMicrophoneUsageDescription: "말로 10초 돌봄일지를 기록하기 위해 마이크를 사용합니다. / Used to record a 10-second care log by voice."
+        NSSpeechRecognitionUsageDescription: "말로 10초 돌봄일지를 글로 바꾸기 위해 음성 인식을 사용합니다. / Used to turn your spoken care log into text."
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.withpic.send
-        PRODUCT_NAME: SendPic
-        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: app.withpic.care
+        PRODUCT_NAME: CarePic
+        TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_FILE: SendPic/Info.plist
+        INFOPLIST_FILE: CarePic/Info.plist
         GENERATE_INFOPLIST_FILE: NO
     scheme: {}

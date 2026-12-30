@@ -129,7 +129,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
                  requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo,
                  type: WKMediaCaptureType,
-                 decisionHandler: @escaping (WKMediaCapturePermissionDecision) -> Void) {
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
         let host = origin.host.lowercased()
         if isOwnHost(host) && type == .microphone {
             decisionHandler(.grant)

@@ -10,7 +10,7 @@ permissions:
 
 env:
   MARKETING_VERSION: "1.0"
-  BUILD_NUMBER: "1"
+  BUILD_NUMBER: "2"
 
 jobs:
   build:

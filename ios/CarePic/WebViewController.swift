@@ -11,6 +11,7 @@ import WebKit
 final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
     private var webView: WKWebView!
+    private var speech: SpeechBridge!
     private let baseURL = AppDelegate.baseURL
     private var ownHost: String { (baseURL.host ?? "care.withpic.app").lowercased() }
 
@@ -25,7 +26,12 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.applicationNameForUserAgent = "CarePicIOS/\(AppDelegate.appVersion)"
 
+        let own = ownHost
+        speech = SpeechBridge { $0 == own || $0.hasSuffix("." + own) }
+        speech.install(in: cfg)
+
         webView = WKWebView(frame: .zero, configuration: cfg)
+        speech.attach(webView)
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -104,6 +110,15 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // tel: · sms: · mailto: · geo: 등 시스템 앱
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
         decisionHandler(.cancel)
+    }
+
+    // 메모리가 모자라 웹 화면이 꺼지면 흰 화면으로 남지 않게 다시 연다
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView.url == nil {
+            webView.load(URLRequest(url: baseURL))
+        } else {
+            webView.reload()
+        }
     }
 
     // target=_blank / window.open

@@ -29,6 +29,8 @@
 	<false/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>내 주변 요양보호사 일자리와 공고를 가까운 순서로 보여 주기 위해 위치 권한을 사용합니다. 위치는 거리 계산에만 쓰고 저장하지 않아요. / Used to show nearby caregiver jobs in order of distance. Location is used only for distance and is not stored.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>일지 카드와 확인표, 이력서 그림을 사진첩에 저장할 때 씁니다. 사진을 읽지는 않아요. / Used only to save cards and summaries you create to your photo library.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>말로 10초 돌봄일지를 기록하기 위해 마이크를 사용합니다. / Used to record a 10-second care log by voice.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

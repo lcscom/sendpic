@@ -1,0 +1,158 @@
+name: notepic-ios
+
+# lcscom/notepic-ios(공개 미러 저장소)의 노트픽(NotePic) iOS 앱을
+# 이 저장소의 App Store Connect 시크릿으로 빌드·서명·App Store Connect 업로드
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MARKETING_VERSION: "1.0.0"
+  BUILD_NUMBER: "1"
+
+jobs:
+  build:
+    # macos-latest(arm64) 러너는 대기 후 취소가 잦아, 같은 Xcode 26 이면서 대기열이 거의 없는 Intel 러너로 빌드한다.
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: lcscom/notepic-ios
+          ref: main
+
+      - name: Xcode 버전
+        run: xcodebuild -version
+
+      - name: XcodeGen 설치
+        run: brew install xcodegen
+
+      - name: 프로젝트 생성
+        working-directory: ios
+        run: |
+          xcodegen generate
+          test -f NotePic.xcodeproj/project.pbxproj
+
+      - name: 시뮬레이터 컴파일 (서명 없음)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          if ! xcodebuild -project NotePic.xcodeproj -scheme NotePic -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1; then
+            grep -E "error:" build.log | head -60 || true
+            tail -n 80 build.log
+            exit 1
+          fi
+          tail -n 3 build.log
+
+      - name: 시크릿 확인
+        id: sec
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+        run: |
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_P8_B64" ]; then
+            echo "has=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has=false" >> "$GITHUB_OUTPUT"
+            echo "### 시크릿 미설정 — 시뮬레이터 컴파일까지만 완료했어요" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: API 키 준비
+        if: steps.sec.outputs.has == 'true'
+        env:
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s' "$ASC_KEY_P8_B64" | base64 --decode > "$RUNNER_TEMP/asc/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/asc/AuthKey.p8"
+
+      # CI 기계는 매번 새것이라 자동 서명 아카이브는 개발 인증서를 새로 만들어 막힘 →
+      # 아카이브는 서명 없이 만들고 임시 서명한 뒤,
+      # 진짜 App Store 배포 서명·프로비저닝은 내보내기 단계에서 Apple 클라우드 배포 인증서로 한다.
+      - name: 아카이브 (서명 없음) + 임시 서명 + 버전·이름 확인
+        if: steps.sec.outputs.has == 'true'
+        working-directory: ios
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          if ! xcodebuild -project NotePic.xcodeproj -scheme NotePic -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/NotePic.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO archive > archive.log 2>&1; then
+            grep -E "error:" archive.log | head -60 || true
+            tail -n 80 archive.log
+            exit 1
+          fi
+          tail -n 3 archive.log
+          APP=$(ls -d "$RUNNER_TEMP/NotePic.xcarchive/Products/Applications/"*.app | head -1)
+          echo "APP=$APP"
+          find "$APP" \( -name "*.dylib" -o -name "*.framework" \) | while read -r f; do codesign -f -s - "$f"; done
+          codesign -f -s - "$APP"
+          echo "== 빌드된 앱 Info.plist =="
+          plutil -p "$APP/Info.plist" | grep -E '"CFBundle(ShortVersionString|Version|DisplayName|Name|Identifier)"' || true
+          plutil -p "$APP/Info.plist" | grep -q "NSMicrophoneUsageDescription" || { echo "::error::Info.plist 에 마이크 권한 설명이 없어요"; exit 1; }
+          plutil -p "$APP/Info.plist" | grep -q "NSCameraUsageDescription" || { echo "::error::Info.plist 에 카메라 권한 설명이 없어요"; exit 1; }
+          test -f "$APP/ko.lproj/InfoPlist.strings" || { echo "::error::ko.lproj/InfoPlist.strings 가 앱에 없어요"; exit 1; }
+          echo "== ko.lproj/InfoPlist.strings =="
+          plutil -p "$APP/ko.lproj/InfoPlist.strings"
+          SHORT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BNO=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          DISPLAY=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist")
+          echo "built: version=$SHORT build=$BNO displayName=$DISPLAY"
+          test "$SHORT" = "$MARKETING_VERSION" || { echo "::error::CFBundleShortVersionString=$SHORT != $MARKETING_VERSION"; exit 1; }
+          test "$BNO" = "$BUILD_NUMBER" || { echo "::error::CFBundleVersion=$BNO != $BUILD_NUMBER"; exit 1; }
+          test "$DISPLAY" = "NotePic" || { echo "::error::CFBundleDisplayName=$DISPLAY != NotePic"; exit 1; }
+          plutil -p "$APP/ko.lproj/InfoPlist.strings" | grep -q '노트픽' || { echo "::error::ko.lproj/InfoPlist.strings 에 노트픽이 없어요"; exit 1; }
+
+      - name: ExportOptions 작성
+        if: steps.sec.outputs.has == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cp ios/ExportOptions.plist "$RUNNER_TEMP/ExportOptions.plist"
+          /usr/libexec/PlistBuddy -c "Delete :teamID" "$RUNNER_TEMP/ExportOptions.plist" >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c "Add :teamID string ${APPLE_TEAM_ID}" "$RUNNER_TEMP/ExportOptions.plist"
+          cat "$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: 서명·업로드 (App Store Connect)
+        if: steps.sec.outputs.has == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          if ! xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/NotePic.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" > export.log 2>&1; then
+            tail -n 120 export.log
+            exit 1
+          fi
+          tail -n 20 export.log
+          rm -rf "$RUNNER_TEMP/asc"
+          echo "### 업로드 요청 완료 — NotePic $MARKETING_VERSION ($BUILD_NUMBER)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 빌드 로그 업로드
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: |
+            ios/build.log
+            ios/archive.log
+            ios/export.log
+          if-no-files-found: ignore
+          retention-days: 7

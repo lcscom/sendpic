@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Alertpic" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
-        <item name="android:colorAccent">#14171F</item>
-        <item name="android:colorPrimary">#14171F</item>
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:colorAccent">#161616</item>
+        <item name="android:colorPrimary">#161616</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/white</item>
+        <item name="android:navigationBarColor">@color/paper</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
     <style name="Theme.Alertpic.Alarm" parent="Theme.Alertpic">

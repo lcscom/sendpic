@@ -43,14 +43,14 @@ object Notify {
         fun add(id: String, name: String, level: Int, about: String, f: NotificationChannel.() -> Unit = {}) =
             m.createNotificationChannel(NotificationChannel(id, name, level).apply { description = about; f() })
         // 긴급 소리는 알람 음량으로 직접 재생하므로 채널 소리는 끈다
-        add(ALARM, "긴급 알람", NotificationManager.IMPORTANCE_HIGH, "확인할 때까지 울립니다") {
+        add(ALARM, "긴급 알람", NotificationManager.IMPORTANCE_HIGH, "확인할 때까지 울려요") {
             setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setBypassDnd(true)
         }
-        add(WARN, "주의 알림", NotificationManager.IMPORTANCE_HIGH, "소리와 함께 화면 위에 뜹니다") {
+        add(WARN, "보통 알림", NotificationManager.IMPORTANCE_HIGH, "소리와 함께 화면 위에 떠요") {
             setSound(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
         }
         add(INFO, "정보와 채팅", NotificationManager.IMPORTANCE_DEFAULT, "")
-        add(SERVICE, "연결 유지", NotificationManager.IMPORTANCE_MIN, "알림을 바로 받으려고 서버와 연결해 둡니다. 숨겨도 됩니다.") { setShowBadge(false) }
+        add(SERVICE, "연결 유지", NotificationManager.IMPORTANCE_MIN, "알림을 바로 받으려고 서버와 연결해 둬요. 숨겨도 돼요.") { setShowBadge(false) }
     }
 
     fun open(c: Context, click: String?, code: Int): PendingIntent = PendingIntent.getActivity(

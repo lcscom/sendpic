@@ -173,7 +173,7 @@ class ActionReceiver : BroadcastReceiver() {
         when (i.action) {
             CHECK -> return PushService.start(c)
             ASK -> return PushService.tellUi(c)
-            TEST -> { PushService.deliver(c, Msg("test", "message", "test", "긴급 · 알람 시험", "무음에서도 이렇게 울립니다.", 5, null, null, System.currentTimeMillis())); return }
+            TEST -> { PushService.deliver(c, Msg("test", "message", "test", "긴급 · 알람 시험", "무음에서도 이렇게 울려요.", 5, null, null, System.currentTimeMillis())); return }
             LINK, UNLINK -> {
                 val s = Store(c)
                 val server = i.getStringExtra("server")
@@ -190,7 +190,7 @@ class ActionReceiver : BroadcastReceiver() {
         if (i.action != ACK || url == null) return
         val wait = goAsync()
         PushService.ack(c.applicationContext, url) { ok ->
-            if (ok) Notify.cancel(c, tag) else Notify.show(c, Msg("x", "message", tag, "확인을 보내지 못했습니다", "앱을 열어 다시 확인하세요.", 4, null, null, System.currentTimeMillis()))
+            if (ok) Notify.cancel(c, tag) else Notify.show(c, Msg("x", "message", tag, "확인을 보내지 못했어요", "앱을 열어 다시 확인하세요.", 4, null, null, System.currentTimeMillis()))
             wait.finish()
         }
     }

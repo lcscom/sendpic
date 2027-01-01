@@ -14,12 +14,12 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     var token: String? { didSet { report() } }
     var fragment: String? { web?.url?.fragment }
 
-    private var dark = false { didSet { view.backgroundColor = dark ? UIColor(red: 18 / 255, green: 21 / 255, blue: 28 / 255, alpha: 1) : .white; setNeedsStatusBarAppearanceUpdate() } }
+    private var dark = false { didSet { view.backgroundColor = dark ? UIColor(white: 20 / 255, alpha: 1) : UIColor(white: 244 / 255, alpha: 1); setNeedsStatusBarAppearanceUpdate() } }
     override var preferredStatusBarStyle: UIStatusBarStyle { dark ? .lightContent : .darkContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .white
+        view.backgroundColor = UIColor(white: 244 / 255, alpha: 1)
         if Server.url != nil { load("/") }
     }
 
@@ -113,7 +113,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         let code = (e as NSError).code
         if code == NSURLErrorCancelled || (e as NSError).domain == "WebKitErrorDomain" { return }
         guard presentedViewController == nil else { return }
-        let a = UIAlertController(title: "서버에 연결할 수 없습니다", message: "인터넷 연결을 확인하세요.", preferredStyle: .alert)
+        let a = UIAlertController(title: "서버에 연결할 수 없어요", message: "인터넷 연결을 확인하세요.", preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "다시 시도", style: .default) { [weak self] _ in self?.load("/") })
         a.addAction(UIAlertAction(title: "서버 주소 바꾸기", style: .cancel) { [weak self] _ in self?.askServer() })
         present(a, animated: true)

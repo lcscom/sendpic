@@ -12,7 +12,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         let ack = UNNotificationAction(identifier: "ACK", title: "확인", options: [])
         center.setNotificationCategories([UNNotificationCategory(identifier: "ALERT", actions: [ack], intentIdentifiers: [], options: [])])
         window = UIWindow(frame: UIScreen.main.bounds)
-        window?.backgroundColor = .white
+        window?.backgroundColor = UIColor(white: 244 / 255, alpha: 1)
         window?.rootViewController = web
         window?.makeKeyAndVisible()
         web.registerIfAllowed()
@@ -59,7 +59,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
 
     private func failed() {
         let c = UNMutableNotificationContent()
-        c.title = "확인을 보내지 못했습니다"
+        c.title = "확인을 보내지 못했어요"
         c.body = "앱을 열어 다시 확인하세요."
         c.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))

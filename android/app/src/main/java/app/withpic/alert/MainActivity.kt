@@ -109,7 +109,7 @@ class MainActivity : Activity() {
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), 0, dp(24), 0)
             addView(TextView(context).apply { text = "알림픽"; textSize = 28f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFF14171F.toInt()) })
-            addView(TextView(context).apply { text = "회사나 팀에서 쓰는 알림픽 서버 주소를 입력하세요."; textSize = 16f; setTextColor(0xFF626A7A.toInt()); setPadding(0, dp(8), 0, dp(20)) })
+            addView(TextView(context).apply { text = "알림픽 서버 주소를 입력하세요."; textSize = 16f; setTextColor(0xFF626A7A.toInt()); setPadding(0, dp(8), 0, dp(20)) })
             addView(input, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)))
             addView(Button(context).apply {
                 text = "연결"; isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE); stateListAnimator = null
@@ -181,7 +181,7 @@ class MainActivity : Activity() {
             return false
         }
         if (u.scheme in listOf("javascript", "file", "content", "data", "intent")) return true
-        try { startActivity(Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)) } catch (e: ActivityNotFoundException) { toast("이 주소를 열 앱이 없습니다") }
+        try { startActivity(Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)) } catch (e: ActivityNotFoundException) { toast("이 주소를 열 앱이 없어요") }
         return true
     }
 
@@ -192,7 +192,7 @@ class MainActivity : Activity() {
         store.verifier = v
         val app = Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(v.toByteArray()), b64)
         val url = u.buildUpon().appendQueryParameter("app", app).build()
-        try { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, url) } catch (e: ActivityNotFoundException) { toast("브라우저를 찾을 수 없습니다") }
+        try { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, url) } catch (e: ActivityNotFoundException) { toast("브라우저를 찾을 수 없어요") }
     }
 
     private fun handle(i: Intent) {
@@ -209,7 +209,7 @@ class MainActivity : Activity() {
                 val path = (u.getQueryParameter("path") ?: "/").let { if (it.startsWith("/") && !it.startsWith("//")) it else "/" }
                 val s = u.getQueryParameter("server")?.let { Store.clean(it, debug) }
                 if (s == null || s == base) { if (base != null) openWeb(path) }
-                else AlertDialog.Builder(this).setTitle("이 서버에 연결할까요?").setMessage(Uri.parse(s).host + if (base != null) "\n\n지금 연결된 서버에서는 로그아웃됩니다." else "")
+                else AlertDialog.Builder(this).setTitle("이 서버에 연결할까요?").setMessage(Uri.parse(s).host + if (base != null) "\n\n지금 연결된 서버에서는 로그아웃돼요." else "")
                     .setPositiveButton("연결") { _, _ -> useServer(s); openWeb(path) }.setNegativeButton("취소", null).show()
             }
             base != null && u.toString().startsWith("$base/#") -> { val p = u.fragment ?: "/"; if (web?.progress == 100 && web?.url?.startsWith("$base/") == true) jump(p) else pendingPath = p }
@@ -220,7 +220,7 @@ class MainActivity : Activity() {
 
     private fun offline() {
         val base = store.server ?: return
-        AlertDialog.Builder(this).setTitle("서버에 연결할 수 없습니다").setMessage(Uri.parse(base).host + "\n\n인터넷 연결을 확인하세요.").setCancelable(false)
+        AlertDialog.Builder(this).setTitle("서버에 연결할 수 없어요").setMessage(Uri.parse(base).host + "\n\n인터넷 연결을 확인하세요.").setCancelable(false)
             .setPositiveButton("다시 시도") { _, _ -> openWeb() }.setNegativeButton("서버 주소 바꾸기") { _, _ -> setup(Uri.parse(base).host ?: "") }.show()
     }
 
@@ -272,9 +272,9 @@ class MainActivity : Activity() {
 
     /** 웹 화면의 밝기에 맞춰 상태 표시줄과 배경을 칠한다 */
     private fun paint(dark: Boolean) {
-        root.setBackgroundColor(if (dark) 0xFF12151C.toInt() else Color.WHITE)
+        root.setBackgroundColor(if (dark) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
         @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT < 35) window.navigationBarColor = if (dark) 0xFF12151C.toInt() else Color.WHITE
+        if (Build.VERSION.SDK_INT < 35) window.navigationBarColor = if (dark) 0xFF141414.toInt() else 0xFFF4F4F4.toInt()
         WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
     }
 
@@ -298,7 +298,7 @@ class MainActivity : Activity() {
         val name = URLUtil.guessFileName(url, cd, mime)
         getSystemService(DownloadManager::class.java).enqueue(DownloadManager.Request(u).addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "").addRequestHeader("User-Agent", ua)
             .setMimeType(mime).setTitle(name).setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED).setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Alertpic/$name"))
-        toast("다운로드 폴더에 저장합니다")
+        toast("다운로드 폴더에 저장해요")
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

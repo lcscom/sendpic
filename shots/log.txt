@@ -1,0 +1,30 @@
+2027-01-01 04:44:57.169 Df Alertpic[15268:c8ca] [com.apple.BoardServices:XPCErrors] [C:1] Alloc com.apple.frontboard.systemappservices
+2027-01-01 04:44:57.296 Df Alertpic[15268:c887] [com.apple.BoardServices:XPCErrors] [C:2] Alloc com.apple.backboard.hid-services.xpc
+2027-01-01 04:44:57.310 F  Alertpic[15268:c887] [com.apple.runtime-issues:UIKit App Config] `UIScene` lifecycle will soon be required. Failure to adopt will result in an assert in the future.
+2027-01-01 04:44:57.415 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:57.425 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:57.533 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:57.534 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:57.753 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:58.146 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:58.146 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:58.152 E  Alertpic[15268:c8cc] [com.apple.containermanager:unspecified] _container_query_get_result_at_index: error = 2→(98) NOT_CODESIGNED;
+2027-01-01 04:44:58.152 E  Alertpic[15268:c8cc] [com.apple.containermanager:unspecified] container_system_group_path_for_identifier: error = ((container_error_t)98) NOT_CODESIGNED
+2027-01-01 04:44:58.152 E  Alertpic[15268:c8cc] [com.apple.ManagedConfiguration:MC] Error getting system group container for systemgroup.com.apple.configurationprofiles: 98
+2027-01-01 04:44:58.153 F  Alertpic[15268:c8cc] [com.apple.ManagedConfiguration:MC] Failed to get profile system group container path. Overriding with expected path: /Users/runner/Library/Developer/CoreSimulator/Devices/C64CD6DE-06DF-4E9D-9CE0-084F51672E89/data/Containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles
+2027-01-01 04:44:58.302 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:58.502 E  Alertpic[15268:c903] [com.apple.extensionkit:default] Failed to resolve host network app id to config: bundleID: com.apple.WebKit.Networking instance ID: Optional([_EXExtensionInstanceIdentifier: 12EF786D-1560-403B-9E7F-6B36A6F35784])
+2027-01-01 04:44:58.538 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:58.856 Df Alertpic[15268:c905] [com.apple.securityd:SecWarning] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:44:59.209 Df Alertpic[15268:c887] [com.apple.FrontBoard:SceneExtension] Realizing settings extension SBUISecureRenderingSettingsExtension on FBSSceneSettings
+2027-01-01 04:45:00.420 E  Alertpic[15268:c887] [com.apple.WebKit:ResourceLoadStatistics] Failed to request storage access quirks from WebPrivacy.
+2027-01-01 04:45:00.421 E  Alertpic[15268:c887] [com.apple.WebKit:ResourceLoadStatistics] Failed to request known fingerprinting scripts from WebPrivacy: Error Domain=WebPrivacyErrorDomain Code=1001 "List data not found" UserInfo={NSLocalizedDescription=List data not found}
+2027-01-01 04:45:00.421 E  Alertpic[15268:c887] [com.apple.WebKit:ResourceLoadStatistics] Failed to request storage access user agent string quirks from WebPrivacy.
+2027-01-01 04:45:01.687 Df Alertpic[15268:c887] [com.apple.securityd:SecWarning] WebContent[15321] SecTaskLoadEntitlements failed error=22 cs_flags=200, pid=15268 task=Alertpic[15268]/0#-1 LF=22
+2027-01-01 04:45:01.687 Df Alertpic[15268:c903] [com.apple.xpc:connection] [0x1102078f0] Re-initialization successful; calling out to event handler with XPC_ERROR_CONNECTION_INTERRUPTED
+2027-01-01 04:45:02.098 E  Alertpic[15268:c887] [com.apple.WebKit:ResourceLoadStatistics] Failed to request query parameters from WebPrivacy.
+2027-01-01 04:45:03.146 E  Alertpic[15268:c887] [com.apple.containermanager:unspecified] _container_query_get_result_at_index: error = 2→(98) NOT_CODESIGNED;
+2027-01-01 04:45:03.146 E  Alertpic[15268:c887] [com.apple.containermanager:unspecified] container_system_group_path_for_identifier: error = ((container_error_t)98) NOT_CODESIGNED
+2027-01-01 04:45:05.834 Df Alertpic[15268:c8ca] [com.apple.AppSSO:SOClient] configurationWithCompletion: success = YES, error = (null)
+2027-01-01 04:45:05.996 E  Alertpic[15268:c887] [com.apple.WebKit:ResourceLoadStatistics] Failed to request allowed query parameters from WebPrivacy.
+2027-01-01 04:45:06.153 E  Alertpic[15268:c887] [com.apple.WebKit:ResourceLoadStatistics] Failed to request restricted opener domains from WebPrivacy

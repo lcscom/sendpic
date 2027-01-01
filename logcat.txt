@@ -1,0 +1,365 @@
+--------- beginning of main
+01-01 04:38:11.235   959   959 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+01-01 04:38:44.010  4258  4258 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:38:44.026  4258  4258 I AndroidRuntime: Using default boot image
+01-01 04:38:44.026  4258  4258 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:38:44.266  4258  4258 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:38:47.775  4284  4512 I TestRunner: run started: 2 tests
+01-01 04:38:47.776  4284  4512 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:38:52.665  4284  4284 I alertpic: 알람 stopAll []
+01-01 04:38:54.604  4284  4777 I alertpic: 연결 끊김: Canceled null
+01-01 04:38:55.184  4284  4284 I alertpic: 알람 stop a1 of []
+01-01 04:38:56.823  4284  4284 I alertpic: 알람 start a2
+01-01 04:39:00.152  4284  4284 I alertpic: 알람 stop a2 of [a2]
+01-01 04:39:00.152  4284  4284 I alertpic: 알람 stopAll []
+01-01 04:39:00.696  4284  4284 I alertpic: 알람 start a3
+01-01 04:39:01.354  4284  4284 I alertpic: 알람 stop a3 of [a3]
+01-01 04:39:01.354  4284  4284 I alertpic: 알람 stopAll []
+01-01 04:39:04.660  4284  4785 I alertpic: 연결 끊김: Socket closed null
+01-01 04:39:05.088  4284  4284 I alertpic: 알람 start a9
+01-01 04:39:05.395  4284  4512 I alertpic: 알람 stop a9 of [a9]
+01-01 04:39:05.396  4284  4512 I alertpic: 알람 stopAll []
+01-01 04:39:06.166  4284  4785 I alertpic: 연결 끊김: Canceled null
+01-01 04:39:06.221  4284  4512 I alertpic: 알람 stopAll []
+01-01 04:39:06.369  4284  4512 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:39:06.376  4284  4785 I alertpic: 연결 끊김: unexpected end of stream on http://localhost:33881/... null
+01-01 04:39:07.486  4284  4785 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:33881 null
+01-01 04:39:07.528  4284  4785 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:33881 null
+01-01 04:39:07.599  4284  4512 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:39:08.003  4284  4512 I alertpic: 알람 stopAll []
+01-01 04:39:08.144  4284  4512 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:39:08.145  4284  4512 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:39:08.461  4258  4258 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:39:09.387  5412  5412 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:39:09.464  5412  5412 I AndroidRuntime: Using default boot image
+01-01 04:39:09.464  5412  5412 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:39:09.960  5412  5412 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:39:11.837  5451  5524 I TestRunner: run started: 2 tests
+01-01 04:39:11.838  5451  5524 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:39:16.899  5451  5451 I alertpic: 알람 stopAll []
+01-01 04:39:18.094  5451  5823 I alertpic: 연결 끊김: Canceled null
+01-01 04:39:18.309  5451  5451 I alertpic: 알람 stop a1 of []
+01-01 04:39:19.986  5451  5451 I alertpic: 알람 start a2
+01-01 04:39:24.009  5451  5451 I alertpic: 알람 stop a2 of [a2]
+01-01 04:39:24.009  5451  5451 I alertpic: 알람 stopAll []
+01-01 04:39:25.728  5451  5451 I alertpic: 알람 start a3
+01-01 04:39:26.401  5451  5451 I alertpic: 알람 stop a3 of [a3]
+01-01 04:39:26.516  5451  5451 I alertpic: 알람 stopAll []
+01-01 04:39:29.115  5451  5823 I alertpic: 연결 끊김: Socket closed null
+01-01 04:39:30.128  5451  5451 I alertpic: 알람 start a9
+01-01 04:39:30.318  5451  5524 I alertpic: 알람 stop a9 of [a9]
+01-01 04:39:30.319  5451  5524 I alertpic: 알람 stopAll []
+01-01 04:39:30.817  5451  5524 I alertpic: 알람 stopAll []
+01-01 04:39:30.822  5451  5524 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:39:30.874  5451  5823 I alertpic: 연결 끊김: unexpected end of stream on http://localhost:34461/... null
+01-01 04:39:30.878  5451  5524 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:39:31.049  5451  5524 I alertpic: 알람 stopAll []
+01-01 04:39:31.062  5451  5823 I alertpic: 연결 끊김: Canceled null
+01-01 04:39:31.071  5451  5524 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:39:31.092  5451  5524 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:39:31.142  5412  5412 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:39:31.749  6600  6600 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:39:31.799  6600  6600 I AndroidRuntime: Using default boot image
+01-01 04:39:31.799  6600  6600 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:39:32.293  6600  6600 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:39:33.643  6675  6733 I TestRunner: run started: 2 tests
+01-01 04:39:33.644  6675  6733 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:39:37.032  6675  6675 I alertpic: 알람 stopAll []
+01-01 04:39:38.391  6675  7027 I alertpic: 연결 끊김: Canceled null
+01-01 04:39:38.476  6675  6675 I alertpic: 알람 stop a1 of []
+01-01 04:39:40.327  6675  6675 I alertpic: 알람 start a2
+01-01 04:39:46.637  6675  6675 I alertpic: 알람 stop a2 of [a2]
+01-01 04:39:46.640  6675  6675 I alertpic: 알람 stopAll []
+01-01 04:39:47.665  6675  6675 I alertpic: 알람 start a3
+01-01 04:39:48.419  6675  6675 I alertpic: 알람 stop a3 of [a3]
+01-01 04:39:48.419  6675  6675 I alertpic: 알람 stopAll []
+01-01 04:39:50.730  6675  7028 I alertpic: 연결 끊김: Socket closed null
+01-01 04:39:51.457  6675  6675 I alertpic: 알람 start a9
+01-01 04:39:52.144  6675  6733 I alertpic: 알람 stop a9 of [a9]
+01-01 04:39:52.146  6675  6733 I alertpic: 알람 stopAll []
+01-01 04:39:52.281  6675  6733 I alertpic: 알람 stopAll []
+01-01 04:39:52.302  6675  6733 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:39:52.422  6675  7028 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:48047 null
+01-01 04:39:52.683  6675  7028 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:48047 null
+01-01 04:39:52.712  6675  6733 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:39:52.907  6675  6733 I alertpic: 알람 stopAll []
+01-01 04:39:53.023  6675  6733 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:39:53.033  6675  6733 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:39:53.145  7382  7382 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+01-01 04:39:53.192  6600  6600 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:39:53.710  7518  7518 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:39:53.840  7518  7518 I AndroidRuntime: Using default boot image
+01-01 04:39:53.840  7518  7518 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:39:54.185  7518  7518 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:39:55.552  7571  7651 I TestRunner: run started: 2 tests
+01-01 04:39:55.553  7571  7651 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:39:59.169  7571  7571 I alertpic: 알람 stopAll []
+01-01 04:40:00.279  7571  7833 I alertpic: 연결 끊김: Canceled null
+01-01 04:40:00.335  7571  7571 I alertpic: 알람 stop a1 of []
+01-01 04:40:01.993  7571  7571 I alertpic: 알람 start a2
+01-01 04:40:09.179  7571  7571 I alertpic: 알람 stop a2 of [a2]
+01-01 04:40:09.179  7571  7571 I alertpic: 알람 stopAll []
+01-01 04:40:09.353  7571  7571 I alertpic: 알람 start a3
+01-01 04:40:09.449  7571  7571 I alertpic: 알람 stop a3 of [a3]
+01-01 04:40:09.449  7571  7571 I alertpic: 알람 stopAll []
+01-01 04:40:10.009  7571  7835 I alertpic: 연결 끊김: Socket closed null
+01-01 04:40:10.147  7571  7571 I alertpic: 알람 start a9
+01-01 04:40:10.380  7571  7651 I alertpic: 알람 stop a9 of [a9]
+01-01 04:40:10.380  7571  7651 I alertpic: 알람 stopAll []
+01-01 04:40:10.434  7571  7835 I alertpic: 연결 끊김: Socket closed null
+01-01 04:40:10.445  7571  7651 I alertpic: 알람 stopAll []
+01-01 04:40:10.505  7571  7835 I alertpic: 연결 끊김: Connection reset null
+01-01 04:40:10.521  7571  7651 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:40:10.538  7571  7651 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:10.781  7571  7651 I alertpic: 알람 stopAll []
+01-01 04:40:10.784  7571  7835 I alertpic: 연결 끊김: Canceled null
+01-01 04:40:10.929  7571  7651 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:10.957  7571  7651 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:40:11.022  7518  7518 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:40:11.364  8245  8245 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:40:11.370  8245  8245 I AndroidRuntime: Using default boot image
+01-01 04:40:11.370  8245  8245 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:40:11.861  8245  8245 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:40:12.239  8265  8284 I TestRunner: run started: 2 tests
+01-01 04:40:12.240  8265  8284 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:40:14.778  8265  8265 I alertpic: 알람 stopAll []
+01-01 04:40:15.299  8265  8403 I alertpic: 연결 끊김: Canceled null
+01-01 04:40:15.673  8265  8265 I alertpic: 알람 stop a1 of []
+01-01 04:40:17.247  8265  8265 I alertpic: 알람 start a2
+01-01 04:40:22.067  8265  8265 I alertpic: 알람 stop a2 of [a2]
+01-01 04:40:22.073  8265  8265 I alertpic: 알람 stopAll []
+01-01 04:40:22.554  8265  8265 I alertpic: 알람 start a3
+01-01 04:40:23.053  8265  8265 I alertpic: 알람 stop a3 of [a3]
+01-01 04:40:23.062  8265  8265 I alertpic: 알람 stopAll []
+01-01 04:40:24.520  8265  8404 I alertpic: 연결 끊김: Socket closed null
+01-01 04:40:24.762  8265  8265 I alertpic: 알람 start a9
+01-01 04:40:25.218  8265  8284 I alertpic: 알람 stop a9 of [a9]
+01-01 04:40:25.247  8265  8284 I alertpic: 알람 stopAll []
+01-01 04:40:25.363  8265  8404 I alertpic: 연결 끊김: Socket closed null
+01-01 04:40:25.674  8265  8284 I alertpic: 알람 stopAll []
+01-01 04:40:25.754  8265  8404 I alertpic: 연결 끊김: null null
+01-01 04:40:25.760  8265  8284 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:40:25.761  8265  8284 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:25.821  8265  8284 I alertpic: 알람 stopAll []
+01-01 04:40:25.829  8265  8284 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:25.831  8265  8284 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:40:25.943  8245  8245 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:40:26.366  8797  8797 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:40:26.377  8797  8797 I AndroidRuntime: Using default boot image
+01-01 04:40:26.377  8797  8797 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:40:26.691  8797  8797 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:40:28.078  8823  8871 I TestRunner: run started: 2 tests
+01-01 04:40:28.080  8823  8871 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:40:31.775  8823  8823 I alertpic: 알람 stopAll []
+01-01 04:40:32.479  8823  9058 I alertpic: 연결 끊김: Canceled null
+01-01 04:40:32.631  8823  8823 I alertpic: 알람 stop a1 of []
+01-01 04:40:34.248  8823  8823 I alertpic: 알람 start a2
+01-01 04:40:36.640  8823  8823 I alertpic: 알람 stop a2 of [a2]
+01-01 04:40:36.640  8823  8823 I alertpic: 알람 stopAll []
+01-01 04:40:37.021  8823  8823 I alertpic: 알람 start a3
+01-01 04:40:38.034  8823  8823 I alertpic: 알람 stop a3 of [a3]
+01-01 04:40:38.034  8823  8823 I alertpic: 알람 stopAll []
+01-01 04:40:39.735  8823  9058 I alertpic: 연결 끊김: Socket closed null
+01-01 04:40:39.988  8823  8823 I alertpic: 알람 start a9
+01-01 04:40:40.285  8823  8871 I alertpic: 알람 stop a9 of [a9]
+01-01 04:40:40.286  8823  8871 I alertpic: 알람 stopAll []
+01-01 04:40:40.331  8823  8871 I alertpic: 알람 stopAll []
+01-01 04:40:40.431  8823  9058 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:47467 null
+01-01 04:40:40.450  8823  8871 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:40:40.719  8823  9058 I alertpic: 연결 끊김: Canceled null
+01-01 04:40:41.433  8823  8871 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:41.658  8823  8871 I alertpic: 알람 stopAll []
+01-01 04:40:41.679  8823  8871 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:41.680  8823  8871 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:40:41.852  8823  8823 D AndroidRuntime: Shutting down VM
+--------- beginning of crash
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: FATAL EXCEPTION: main
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: Process: app.withpic.alert, PID: 8823
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: android.app.RemoteServiceException$ForegroundServiceDidNotStartInTimeException: Context.startForegroundService() did not then call Service.startForeground(): ServiceRecord{bef2f72 u0 app.withpic.alert/.PushService}
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.app.ActivityThread.generateForegroundServiceDidNotStartInTimeException(ActivityThread.java:2104)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.app.ActivityThread.throwRemoteServiceException(ActivityThread.java:2075)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.app.ActivityThread.-$$Nest$mthrowRemoteServiceException(Unknown Source:0)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.app.ActivityThread$H.handleMessage(ActivityThread.java:2369)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:106)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.os.Looper.loopOnce(Looper.java:205)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:294)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:8177)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at java.lang.reflect.Method.invoke(Native Method)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:552)
+01-01 04:40:41.859  8823  8823 E AndroidRuntime: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:971)
+01-01 04:40:42.018  8797  8797 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:40:42.580  9452  9452 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:40:42.608  9452  9452 I AndroidRuntime: Using default boot image
+01-01 04:40:42.608  9452  9452 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:40:42.862  9452  9452 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:40:43.285  9483  9505 I TestRunner: run started: 2 tests
+01-01 04:40:43.285  9483  9505 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:40:45.946  9483  9483 I alertpic: 알람 stopAll []
+01-01 04:40:46.432  9483  9627 I alertpic: 연결 끊김: Canceled null
+01-01 04:40:46.555  9483  9483 I alertpic: 알람 stop a1 of []
+01-01 04:40:48.296  9483  9483 I alertpic: 알람 start a2
+01-01 04:40:53.377  9483  9483 I alertpic: 알람 stop a2 of [a2]
+01-01 04:40:53.377  9483  9483 I alertpic: 알람 stopAll []
+01-01 04:40:53.872  9483  9483 I alertpic: 알람 start a3
+01-01 04:40:54.480  9483  9483 I alertpic: 알람 stop a3 of [a3]
+01-01 04:40:54.483  9483  9483 I alertpic: 알람 stopAll []
+01-01 04:40:55.971  9483  9628 I alertpic: 연결 끊김: Socket closed null
+01-01 04:40:56.160  9483  9483 I alertpic: 알람 start a9
+01-01 04:40:56.542  9483  9505 I alertpic: 알람 stop a9 of [a9]
+01-01 04:40:56.542  9483  9505 I alertpic: 알람 stopAll []
+01-01 04:40:56.589  9483  9505 I alertpic: 알람 stopAll []
+01-01 04:40:56.663  9483  9628 I alertpic: 연결 끊김: Socket closed null
+01-01 04:40:56.693  9483  9505 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:40:56.779  9483  9628 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:41111 null
+01-01 04:40:57.290  9483  9505 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:57.576  9483  9505 I alertpic: 알람 stopAll []
+01-01 04:40:57.693  9483  9628 I alertpic: 연결 끊김: Canceled null
+01-01 04:40:57.741  9483  9505 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:40:57.749  9483  9505 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:40:58.001  9452  9452 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:40:58.313 10265 10265 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:40:58.324 10265 10265 I AndroidRuntime: Using default boot image
+01-01 04:40:58.328 10265 10265 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:40:58.478 10265 10265 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:40:59.403 10285 10321 I TestRunner: run started: 2 tests
+01-01 04:40:59.405 10285 10321 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:41:01.935 10285 10285 I alertpic: 알람 stopAll []
+01-01 04:41:02.400 10285 10467 I alertpic: 연결 끊김: Canceled null
+01-01 04:41:02.838 10285 10285 I alertpic: 알람 stop a1 of []
+01-01 04:41:04.462 10285 10285 I alertpic: 알람 start a2
+01-01 04:41:09.405 10285 10285 I alertpic: 알람 stop a2 of [a2]
+01-01 04:41:09.421 10285 10285 I alertpic: 알람 stopAll []
+01-01 04:41:10.004 10285 10285 I alertpic: 알람 start a3
+01-01 04:41:10.732 10285 10285 I alertpic: 알람 stop a3 of [a3]
+01-01 04:41:10.732 10285 10285 I alertpic: 알람 stopAll []
+01-01 04:41:11.970 10285 10468 I alertpic: 연결 끊김: Socket closed null
+01-01 04:41:12.063 10285 10285 I alertpic: 알람 start a9
+01-01 04:41:12.247 10285 10321 I alertpic: 알람 stop a9 of [a9]
+01-01 04:41:12.247 10285 10321 I alertpic: 알람 stopAll []
+01-01 04:41:12.282 10285 10321 I alertpic: 알람 stopAll []
+01-01 04:41:12.323 10285 10468 I alertpic: 연결 끊김: unexpected end of stream on http://localhost:34385/... null
+01-01 04:41:12.325 10285 10321 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:41:12.486 10285 10468 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:34385 null
+01-01 04:41:12.541 10285 10321 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:41:12.771 10285 10321 I alertpic: 알람 stopAll []
+01-01 04:41:12.813 10285 10321 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:41:12.821 10285 10321 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:41:12.906 10265 10265 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:41:12.918 10285 10285 D AndroidRuntime: Shutting down VM
+01-01 04:41:13.267 10853 10853 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:41:13.329 10853 10853 I AndroidRuntime: Using default boot image
+01-01 04:41:13.329 10853 10853 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:41:13.672 10853 10853 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:41:14.116 10875 10904 I TestRunner: run started: 2 tests
+01-01 04:41:14.117 10875 10904 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:41:20.003 10875 10875 I alertpic: 알람 stopAll []
+01-01 04:41:20.426 10875 11112 I alertpic: 연결 끊김: Canceled null
+01-01 04:41:20.507 10875 10875 I alertpic: 알람 stop a1 of []
+01-01 04:41:22.137 10875 10875 I alertpic: 알람 start a2
+01-01 04:41:28.829 10875 10875 I alertpic: 알람 stop a2 of [a2]
+01-01 04:41:28.832 10875 10875 I alertpic: 알람 stopAll []
+01-01 04:41:29.153 10875 10875 I alertpic: 알람 start a3
+01-01 04:41:29.259 10875 10875 I alertpic: 알람 stop a3 of [a3]
+01-01 04:41:29.259 10875 10875 I alertpic: 알람 stopAll []
+01-01 04:41:29.782 10875 11113 I alertpic: 연결 끊김: Socket closed null
+01-01 04:41:29.895 10875 10875 I alertpic: 알람 start a9
+01-01 04:41:29.984 10875 10904 I alertpic: 알람 stop a9 of [a9]
+01-01 04:41:29.984 10875 10904 I alertpic: 알람 stopAll []
+01-01 04:41:30.002 10875 11113 I alertpic: 연결 끊김: Canceled null
+01-01 04:41:30.021 10875 10904 I alertpic: 알람 stopAll []
+01-01 04:41:30.029 10875 10904 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:41:30.031 10875 10904 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:41:30.032 10875 11113 I alertpic: 연결 끊김: Canceled null
+01-01 04:41:30.108 10875 10904 I alertpic: 알람 stopAll []
+01-01 04:41:30.120 10875 10904 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:41:30.125 10875 10904 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:41:30.159 10853 10853 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:41:30.568 11631 11631 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:41:30.582 11631 11631 I AndroidRuntime: Using default boot image
+01-01 04:41:30.583 11631 11631 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:41:31.222 11631 11631 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:41:32.176 11650 11669 I TestRunner: run started: 2 tests
+01-01 04:41:32.177 11650 11669 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:41:35.244 11650 11650 I alertpic: 알람 stopAll []
+01-01 04:41:35.810 11650 11804 I alertpic: 연결 끊김: Canceled null
+01-01 04:41:35.983 11650 11650 I alertpic: 알람 stop a1 of []
+01-01 04:41:37.601 11650 11650 I alertpic: 알람 start a2
+01-01 04:41:40.519 11650 11650 I alertpic: 알람 stop a2 of [a2]
+01-01 04:41:40.523 11650 11650 I alertpic: 알람 stopAll []
+01-01 04:41:41.346 11650 11650 I alertpic: 알람 start a3
+01-01 04:41:42.609 11650 11650 I alertpic: 알람 stop a3 of [a3]
+01-01 04:41:42.636 11650 11650 I alertpic: 알람 stopAll []
+01-01 04:41:44.764 11650 11804 I alertpic: 연결 끊김: Socket closed null
+01-01 04:41:45.284 11650 11650 I alertpic: 알람 start a9
+01-01 04:41:45.588 11650 11669 I alertpic: 알람 stop a9 of [a9]
+01-01 04:41:45.588 11650 11669 I alertpic: 알람 stopAll []
+01-01 04:41:45.683 11650 11669 I alertpic: 알람 stopAll []
+01-01 04:41:45.709 11650 11669 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:41:45.866 11650 11804 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:59129 null
+01-01 04:41:45.988 11650 11804 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:59129 null
+01-01 04:41:46.165 11650 11804 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:59129 null
+01-01 04:41:46.358 11650 11804 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:59129 null
+01-01 04:41:46.424 11650 11669 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:41:46.655 11650 11669 I alertpic: 알람 stopAll []
+01-01 04:41:46.713 11650 11669 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:41:46.717 11650 11669 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:41:46.780 11631 11631 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:41:47.053 12296 12296 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:41:47.060 12296 12296 I AndroidRuntime: Using default boot image
+01-01 04:41:47.063 12296 12296 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:41:47.513 12296 12296 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:41:49.575 12333 12387 I TestRunner: run started: 2 tests
+01-01 04:41:49.578 12333 12387 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:41:53.324 12333 12333 I alertpic: 알람 stopAll []
+01-01 04:41:54.019 12333 12526 I alertpic: 연결 끊김: Canceled null
+01-01 04:41:54.420 12333 12333 I alertpic: 알람 stop a1 of []
+01-01 04:41:56.059 12333 12333 I alertpic: 알람 start a2
+01-01 04:42:01.745 12333 12333 I alertpic: 알람 stop a2 of [a2]
+01-01 04:42:01.745 12333 12333 I alertpic: 알람 stopAll []
+01-01 04:42:02.264 12333 12333 I alertpic: 알람 start a3
+01-01 04:42:03.272 12333 12333 I alertpic: 알람 stop a3 of [a3]
+01-01 04:42:03.289 12333 12333 I alertpic: 알람 stopAll []
+01-01 04:42:04.792 12333 12527 I alertpic: 연결 끊김: Socket closed null
+01-01 04:42:05.214 12333 12333 I alertpic: 알람 start a9
+01-01 04:42:05.768 12333 12387 I alertpic: 알람 stop a9 of [a9]
+01-01 04:42:05.768 12333 12387 I alertpic: 알람 stopAll []
+01-01 04:42:06.004 12333 12527 I alertpic: 연결 끊김: Canceled null
+01-01 04:42:06.246 12333 12387 I alertpic: 알람 stopAll []
+01-01 04:42:06.256 12333 12387 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:42:06.355 12333 12527 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:51661 null
+01-01 04:42:06.499 12333 12387 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:42:06.773 12333 12387 I alertpic: 알람 stopAll []
+01-01 04:42:06.781 12333 12387 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:42:06.832 12333 12387 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:42:06.895 12296 12296 I AndroidRuntime: VM exiting with result code 0.
+01-01 04:42:07.072 13150 13150 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+01-01 04:42:07.080 13150 13150 I AndroidRuntime: Using default boot image
+01-01 04:42:07.080 13150 13150 I AndroidRuntime: Leaving lock profiling enabled
+01-01 04:42:07.455 13150 13150 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+01-01 04:42:08.839 13177 13254 I TestRunner: run started: 2 tests
+01-01 04:42:08.840 13177 13254 I TestRunner: started: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:42:12.326 13177 13177 I alertpic: 알람 stopAll []
+01-01 04:42:12.938 13177 13430 I alertpic: 연결 끊김: Canceled null
+01-01 04:42:13.317 13177 13177 I alertpic: 알람 stop a1 of []
+01-01 04:42:14.906 13177 13177 I alertpic: 알람 start a2
+01-01 04:42:17.218 13177 13177 I alertpic: 알람 stop a2 of [a2]
+01-01 04:42:17.223 13177 13177 I alertpic: 알람 stopAll []
+01-01 04:42:17.439 13177 13177 I alertpic: 알람 start a3
+01-01 04:42:17.726 13177 13177 I alertpic: 알람 stop a3 of [a3]
+01-01 04:42:17.726 13177 13177 I alertpic: 알람 stopAll []
+01-01 04:42:19.670 13177 13431 I alertpic: 연결 끊김: Socket closed null
+01-01 04:42:20.172 13177 13177 I alertpic: 알람 start a9
+01-01 04:42:20.336 13177 13254 I alertpic: 알람 stop a9 of [a9]
+01-01 04:42:20.339 13177 13254 I alertpic: 알람 stopAll []
+01-01 04:42:20.632 13177 13254 I alertpic: 알람 stopAll []
+01-01 04:42:20.645 13177 13254 I TestRunner: finished: wholeFlow(app.withpic.alert.AlarmTest)
+01-01 04:42:20.808 13177 13431 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:51163 null
+01-01 04:42:20.879 13177 13431 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:51163 null
+01-01 04:42:21.064 13177 13431 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:51163 null
+01-01 04:42:21.198 13177 13431 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:51163 null
+01-01 04:42:21.889 13177 13254 I TestRunner: started: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:42:22.077 13177 13254 I alertpic: 알람 stopAll []
+01-01 04:42:22.203 13177 13431 I alertpic: 연결 끊김: Failed to connect to localhost/127.0.0.1:51163 null
+01-01 04:42:22.281 13177 13254 I TestRunner: finished: serverAddress(app.withpic.alert.AlarmTest)
+01-01 04:42:22.285 13177 13254 I TestRunner: run finished: 2 tests, 0 failed, 0 ignored
+01-01 04:42:22.531 13150 13150 I AndroidRuntime: VM exiting with result code 0.

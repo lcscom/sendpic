@@ -1,0 +1,73 @@
+ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)
+Last Timestamp of Persistence Into Persistent Storage: 1970-01-01 00:00:00.000
+  package: app.withpic.alert
+    Historical Process Exit for uid=10192
+        ApplicationExitInfo #0:
+          timestamp=2027-01-01 04:42:22.629 pid=13177 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+          importance=125 pss=70MB rss=165MB description=stop app.withpic.alert due to finished inst state=empty trace=null
+        ApplicationExitInfo #1:
+          timestamp=2027-01-01 04:42:22.480 pid=13725 realUid=99023 packageUid=10192 definingUid=10134 user=0
+          process=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 reason=13 (OTHER KILLS BY SYSTEM) subreason=17 (ISOLATED NOT NEEDED) status=0
+          importance=300 pss=0.00 rss=0.00 description=isolated not needed state=empty trace=null
+        ApplicationExitInfo #2:
+          timestamp=2027-01-01 04:42:22.477 pid=13653 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert:ui reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+          importance=100 pss=0.00 rss=0.00 description=stop app.withpic.alert due to finished inst state=empty trace=null
+        ApplicationExitInfo #3:
+          timestamp=2027-01-01 04:42:15.030 pid=13374 realUid=99022 packageUid=10192 definingUid=10134 user=0
+          process=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 reason=1 (EXIT_SELF) subreason=17 (ISOLATED NOT NEEDED) status=0
+          importance=400 pss=0.00 rss=0.00 description=isolated not needed state=empty trace=null
+        ApplicationExitInfo #4:
+          timestamp=2027-01-01 04:42:14.969 pid=13286 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert:ui reason=12 (DEPENDENCY DIED) subreason=0 (UNKNOWN) status=0
+          importance=325 pss=0.00 rss=0.00 description=depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000) state=empty trace=null
+        ApplicationExitInfo #5:
+          timestamp=2027-01-01 04:42:07.001 pid=12333 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+          importance=125 pss=48MB rss=143MB description=stop app.withpic.alert due to finished inst state=empty trace=null
+        ApplicationExitInfo #6:
+          timestamp=2027-01-01 04:42:06.942 pid=12966 realUid=99021 packageUid=10192 definingUid=10134 user=0
+          process=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 reason=13 (OTHER KILLS BY SYSTEM) subreason=17 (ISOLATED NOT NEEDED) status=0
+          importance=300 pss=0.00 rss=0.00 description=isolated not needed state=empty trace=null
+        ApplicationExitInfo #7:
+          timestamp=2027-01-01 04:42:06.919 pid=12856 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert:ui reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+          importance=100 pss=0.00 rss=0.00 description=stop app.withpic.alert due to finished inst state=empty trace=null
+        ApplicationExitInfo #8:
+          timestamp=2027-01-01 04:41:56.261 pid=12470 realUid=99020 packageUid=10192 definingUid=10134 user=0
+          process=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 reason=1 (EXIT_SELF) subreason=17 (ISOLATED NOT NEEDED) status=0
+          importance=400 pss=0.00 rss=0.00 description=isolated not needed state=empty trace=null
+        ApplicationExitInfo #9:
+          timestamp=2027-01-01 04:41:56.170 pid=12411 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert:ui reason=12 (DEPENDENCY DIED) subreason=0 (UNKNOWN) status=0
+          importance=325 pss=0.00 rss=0.00 description=depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000) state=empty trace=null
+        ApplicationExitInfo #10:
+          timestamp=2027-01-01 04:41:47.053 pid=11650 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+          importance=125 pss=45MB rss=127MB description=stop app.withpic.alert due to finished inst state=empty trace=null
+        ApplicationExitInfo #11:
+          timestamp=2027-01-01 04:41:46.932 pid=12156 realUid=99019 packageUid=10192 definingUid=10134 user=0
+          process=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 reason=1 (EXIT_SELF) subreason=17 (ISOLATED NOT NEEDED) status=0
+          importance=300 pss=0.00 rss=0.00 description=isolated not needed state=empty trace=null
+        ApplicationExitInfo #12:
+          timestamp=2027-01-01 04:41:46.828 pid=12105 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert:ui reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+          importance=100 pss=0.00 rss=0.00 description=stop app.withpic.alert due to finished inst state=empty trace=null
+        ApplicationExitInfo #13:
+          timestamp=2027-01-01 04:41:37.724 pid=11749 realUid=99018 packageUid=10192 definingUid=10134 user=0
+          process=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 reason=1 (EXIT_SELF) subreason=17 (ISOLATED NOT NEEDED) status=0
+          importance=400 pss=0.00 rss=0.00 description=isolated not needed state=empty trace=null
+        ApplicationExitInfo #14:
+          timestamp=2027-01-01 04:41:37.662 pid=11694 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert:ui reason=12 (DEPENDENCY DIED) subreason=0 (UNKNOWN) status=0
+          importance=325 pss=0.00 rss=0.00 description=depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000) state=empty trace=null
+        ApplicationExitInfo #15:
+          timestamp=2027-01-01 04:41:30.195 pid=10875 realUid=10192 packageUid=10192 definingUid=10192 user=0
+          process=app.withpic.alert reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+          importance=125 pss=58MB rss=152MB description=stop app.withpic.alert due to finished inst state=empty trace=null
+    Historical Process Exit for uid=99016
+        ApplicationExitInfo #0:
+          timestamp=2027-01-01 04:41:22.450 pid=11030 realUid=99016 packageUid=10192 definingUid=10134 user=0
+          process=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 reason=1 (EXIT_SELF) subreason=0 (UNKNOWN) status=0
+          importance=400 pss=0.00 rss=0.00 description=null state=empty trace=null

@@ -1,0 +1,80 @@
+01-01 04:41:22.448   516  2713 W ActivityManager: Scheduling restart of crashed service app.withpic.alert/org.chromium.content.app.SandboxedProcessService0:0 in 20057ms for connection
+01-01 04:41:22.457   516   749 I am_proc_died: [0,10927,app.withpic.alert:ui,0,12]
+01-01 04:41:29.830   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<null>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:41:30.172   516  2164 I ActivityManager: Killing 11395:app.withpic.alert:ui/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:41:30.173   516  2164 I am_kill : [0,11395,app.withpic.alert:ui,0,stop app.withpic.alert due to finished inst]
+01-01 04:41:30.191   516  2164 I am_kill : [0,11453,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]
+01-01 04:41:30.192   516  2164 W ActivityTaskManager: Force removing ActivityRecord{7dc3ce1 u0 app.withpic.alert/.MainActivity t24 f}}: app died, no saved state
+01-01 04:41:30.192   516  2164 I wm_finish_activity: [0,131874017,24,app.withpic.alert/.MainActivity,proc died without state saved]
+01-01 04:41:30.195   516  2164 I ActivityManager: Killing 10875:app.withpic.alert/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:41:30.195   516  2164 I am_kill : [0,10875,app.withpic.alert,0,stop app.withpic.alert due to finished inst]
+01-01 04:41:30.538   516   890 I am_proc_died: [0,11453,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,10]
+01-01 04:41:30.797   516  1266 W WindowManager: Exception thrown during dispatchAppVisibility Window{1f8d3e8 u0 app.withpic.alert/app.withpic.alert.MainActivity EXITING}
+01-01 04:41:35.611   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<null>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:41:37.661   516  2164 I am_kill : [0,6091,com.google.android.apps.messaging,700,stop com.google.android.gms due to from pid 11846]
+01-01 04:41:37.662   516  2164 I am_kill : [0,11189,com.google.android.gms.persistent,0,stop com.google.android.gms due to from pid 11846]
+01-01 04:41:37.662   516  2164 I ActivityManager: Killing 11694:app.withpic.alert:ui/u0a192 (adj 0): depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000)
+01-01 04:41:37.662   516  2164 I am_kill : [0,11694,app.withpic.alert:ui,0,depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000)]
+01-01 04:41:37.691   516  2164 I am_kill : [0,11451,com.google.android.gms.unstable,905,stop com.google.android.gms due to from pid 11846]
+01-01 04:41:37.692   516  2164 I am_kill : [0,11297,com.google.android.gms,0,stop com.google.android.gms due to from pid 11846]
+01-01 04:41:37.719   516  1706 I am_proc_died: [0,11694,app.withpic.alert:ui,0,12]
+01-01 04:41:37.722   516  1706 W ActivityManager: Exception when unbinding service app.withpic.alert/org.chromium.content.app.SandboxedProcessService0:0
+01-01 04:41:37.723   133   133 W lowmemorykiller: Failed to open /proc/11749/oom_score_adj; errno=2: process 11749 might have been killed
+01-01 04:41:37.724   516  1706 I am_kill : [0,11749,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,900,isolated not needed]
+01-01 04:41:37.729   516  1834 I am_proc_died: [0,11749,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,900,17]
+01-01 04:41:44.803   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<setPendingIntentAllowlistDuration,reason:NotificationManagerService,pendingintent:u0a168:alarm.a2,reasonCode:NOTIFICATION_SERVICE,duration:30000,callingUid:10168>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:41:46.071   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<setPendingIntentAllowlistDuration,reason:NotificationManagerService,pendingintent:u0a168:alarm.a2,reasonCode:NOTIFICATION_SERVICE,duration:30000,callingUid:10168>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:41:46.828   516  1712 I ActivityManager: Killing 12105:app.withpic.alert:ui/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:41:46.828   516  1712 I am_kill : [0,12105,app.withpic.alert:ui,0,stop app.withpic.alert due to finished inst]
+01-01 04:41:46.932   516  1712 I am_kill : [0,12156,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]
+01-01 04:41:46.934   516  1712 W ActivityTaskManager: Force removing ActivityRecord{b953d9c u0 app.withpic.alert/.MainActivity t26 f}}: app died, no saved state
+01-01 04:41:46.934   516  1712 I wm_finish_activity: [0,194330012,26,app.withpic.alert/.MainActivity,proc died without state saved]
+01-01 04:41:47.053   516  1712 I ActivityManager: Killing 11650:app.withpic.alert/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:41:47.053   516  1712 I am_kill : [0,11650,app.withpic.alert,0,stop app.withpic.alert due to finished inst]
+01-01 04:41:47.079   516  2725 I am_proc_died: [0,12156,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,10]
+01-01 04:41:53.830   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<null>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:41:56.165   516   530 I am_kill : [0,11940,com.google.android.apps.messaging,200,stop com.google.android.gms due to from pid 12622]
+01-01 04:41:56.169   516   530 I am_kill : [0,11851,com.google.android.gms.persistent,0,stop com.google.android.gms due to from pid 12622]
+01-01 04:41:56.169   516   530 I ActivityManager: Killing 12411:app.withpic.alert:ui/u0a192 (adj 0): depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000)
+01-01 04:41:56.170   516   530 I am_kill : [0,12411,app.withpic.alert:ui,0,depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000)]
+01-01 04:41:56.220   516   530 I am_kill : [0,12256,com.google.android.gms.unstable,0,stop com.google.android.gms due to from pid 12622]
+01-01 04:41:56.223   516   530 I am_kill : [0,11922,com.google.android.gms,0,stop com.google.android.gms due to from pid 12622]
+01-01 04:41:56.257   516   890 I am_proc_died: [0,12411,app.withpic.alert:ui,0,12]
+01-01 04:41:56.259   516   890 W ActivityManager: Exception when unbinding service app.withpic.alert/org.chromium.content.app.SandboxedProcessService0:0
+01-01 04:41:56.260   133   133 W lowmemorykiller: Failed to open /proc/12470/oom_score_adj; errno=2: process 12470 might have been killed
+01-01 04:41:56.261   516   890 I am_kill : [0,12470,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,900,isolated not needed]
+01-01 04:41:56.264   516  2686 I am_proc_died: [0,12470,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,900,17]
+01-01 04:42:04.817   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<setPendingIntentAllowlistDuration,reason:NotificationManagerService,pendingintent:u0a168:alarm.a2,reasonCode:NOTIFICATION_SERVICE,duration:30000,callingUid:10168>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:42:06.733   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<setPendingIntentAllowlistDuration,reason:NotificationManagerService,pendingintent:u0a168:alarm.a2,reasonCode:NOTIFICATION_SERVICE,duration:30000,callingUid:10168>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:42:06.919   516  2713 I ActivityManager: Killing 12856:app.withpic.alert:ui/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:42:06.919   516  2713 I am_kill : [0,12856,app.withpic.alert:ui,0,stop app.withpic.alert due to finished inst]
+01-01 04:42:06.947   516  2713 I am_kill : [0,12966,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]
+01-01 04:42:06.952   516  2713 W ActivityTaskManager: Force removing ActivityRecord{c0c54f0 u0 app.withpic.alert/.MainActivity t28 f}}: app died, no saved state
+01-01 04:42:06.952   516  2713 I wm_finish_activity: [0,202134768,28,app.withpic.alert/.MainActivity,proc died without state saved]
+01-01 04:42:07.000   516  2713 I ActivityManager: Killing 12333:app.withpic.alert/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:42:07.001   516  2713 I am_kill : [0,12333,app.withpic.alert,0,stop app.withpic.alert due to finished inst]
+01-01 04:42:07.015   516  1266 I am_proc_died: [0,12966,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,10]
+01-01 04:42:07.223   516   890 W WindowManager: Exception thrown during dispatchAppVisibility Window{f812d4a u0 app.withpic.alert/app.withpic.alert.MainActivity EXITING}
+01-01 04:42:12.764   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<null>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:42:14.968   516  1709 I am_kill : [0,12626,com.google.android.gms.persistent,0,stop com.google.android.gms due to from pid 13472]
+01-01 04:42:14.969   516  1709 I ActivityManager: Killing 13286:app.withpic.alert:ui/u0a192 (adj 0): depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000)
+01-01 04:42:14.969   516  1709 I am_kill : [0,13286,app.withpic.alert:ui,0,depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent (adj -10000)]
+01-01 04:42:14.976   516  1709 I am_kill : [0,13037,com.google.android.gms.unstable,0,stop com.google.android.gms due to from pid 13472]
+01-01 04:42:14.977   516  1709 I am_kill : [0,12730,com.google.android.gms,0,stop com.google.android.gms due to from pid 13472]
+01-01 04:42:14.979   516  1709 I am_kill : [0,12841,com.google.android.apps.youtube.music,905,stop com.google.android.gms due to from pid 13472]
+01-01 04:42:15.029   516   591 I am_proc_died: [0,13286,app.withpic.alert:ui,0,12]
+01-01 04:42:15.029   516   591 W ActivityManager: Exception when unbinding service app.withpic.alert/org.chromium.content.app.SandboxedProcessService0:0
+01-01 04:42:15.030   133   133 W lowmemorykiller: Failed to open /proc/13374/oom_score_adj; errno=2: process 13374 might have been killed
+01-01 04:42:15.030   516   591 I am_kill : [0,13374,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,900,isolated not needed]
+01-01 04:42:15.031   516   957 I am_proc_died: [0,13374,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,900,17]
+01-01 04:42:19.819   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<setPendingIntentAllowlistDuration,reason:NotificationManagerService,pendingintent:u0a168:alarm.a2,reasonCode:NOTIFICATION_SERVICE,duration:30000,callingUid:10168>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:42:20.829   516   545 I am_wtf  : [0,516,system_server,-1,ActivityManager,Background started FGS: Allowed [callingPackage: app.withpic.alert; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=app.withpic.alert/.PushService }; code:PROC_STATE_TOP; tempAllowListReason:<setPendingIntentAllowlistDuration,reason:NotificationManagerService,pendingintent:u0a168:alarm.a2,reasonCode:NOTIFICATION_SERVICE,duration:30000,callingUid:10168>; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null: isBindService:false]]
+01-01 04:42:22.477   516  2695 I ActivityManager: Killing 13653:app.withpic.alert:ui/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:42:22.477   516  2695 I am_kill : [0,13653,app.withpic.alert:ui,0,stop app.withpic.alert due to finished inst]
+01-01 04:42:22.480   516  2695 I am_kill : [0,13725,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]
+01-01 04:42:22.486   516  2695 W ActivityTaskManager: Force removing ActivityRecord{91dc78f u0 app.withpic.alert/.MainActivity t30 f}}: app died, no saved state
+01-01 04:42:22.486   516  2695 I wm_finish_activity: [0,152946575,30,app.withpic.alert/.MainActivity,proc died without state saved]
+01-01 04:42:22.628   516  2695 I ActivityManager: Killing 13177:app.withpic.alert/u0a192 (adj 0): stop app.withpic.alert due to finished inst
+01-01 04:42:22.629   516  2695 I am_kill : [0,13177,app.withpic.alert,0,stop app.withpic.alert due to finished inst]
+01-01 04:42:22.661   516  1712 I am_proc_died: [0,13725,com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,10]
+01-01 04:42:22.856   516   587 W WindowManager: Exception thrown during dispatchAppVisibility Window{af049fd u0 app.withpic.alert/app.withpic.alert.MainActivity EXITING}
